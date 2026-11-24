@@ -190,6 +190,11 @@ def test_shortcuts_switch_between_one_two_and_no_cursor(window):
     window.cursor_mode_two_action.trigger()
     window.cursor_mode_two_action.trigger()
     assert graph.cursor_mode() == "none"
+    # Cursor 2 alone is no shortcut mode: Ctrl+, brings both, it does not hide them.
+    window.cursor2_action.setChecked(True)
+    assert graph.cursor_mode() == "second"
+    window.cursor_mode_two_action.trigger()
+    assert graph.cursor_mode() == "two" and window.cursor1_action.isChecked()
 
 
 def test_graph_settings_change_the_initial_window_and_fit_limit(window, settings, long_log):

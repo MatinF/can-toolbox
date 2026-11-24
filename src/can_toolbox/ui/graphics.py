@@ -486,10 +486,12 @@ class GraphPanel(QWidget):
             line.setVisible(visible)
 
     def cursor_mode(self) -> str:
-        """``"none"``, ``"one"`` (cursor 1 only) or ``"two"`` (both cursors)."""
+        """``"one"`` (cursor 1 only), ``"two"`` (both), ``"none"``, or ``"second"`` (cursor 2 alone)."""
         first, second = self._visible_cursors
-        if second:
+        if first and second:
             return "two"
+        if second:
+            return "second"  # no shortcut mode: either shortcut switches to its own
         return "one" if first else "none"
 
     def _view_centre(self) -> float | None:
