@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tempfile
 from pathlib import Path
 
@@ -12,6 +13,25 @@ import pytest
 # log kernels in the background unless a test asks for it.
 os.environ.setdefault("CAN_TOOLBOX_CACHE_DIR", tempfile.mkdtemp(prefix="can-toolbox-cache-"))
 os.environ.setdefault("CAN_TOOLBOX_WARM_UP", "0")
+
+
+
+@pytest.fixture(autouse=True)
+def _flush_deleted_widgets():
+    """Destroy the widgets a test handed to ``deleteLater``.
+
+    Tests run without an event loop, and ``processEvents`` leaves deferred deletes
+    queued: closed windows pile up, and every later repaint (a theme change) walks
+    all of them. Engine tests never import Qt, so nothing is imported here.
+    """
+    yield
+    if "PySide6.QtWidgets" not in sys.modules:
+        return
+    from PySide6.QtCore import QCoreApplication, QEvent
+
+    if QCoreApplication.instance() is not None:
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
 
 _CONFIG_YAML = """version: 2
 interfaces:
