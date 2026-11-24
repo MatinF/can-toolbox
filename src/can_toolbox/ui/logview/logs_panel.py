@@ -26,6 +26,7 @@ class LogsPanel(QWidget):
     activate_requested = Signal(object)
     export_requested = Signal(object)
     reload_requested = Signal(object)
+    channels_requested = Signal(object)
     close_requested = Signal(list)
 
     def __init__(self, logs: LogSet, binder: TextBinder, parent: QWidget | None = None) -> None:
@@ -65,12 +66,11 @@ class LogsPanel(QWidget):
         active = self.logs.active
         self.table.setRowCount(len(self.logs))
         for row, entry in enumerate(self.logs):
-            channels = entry.channels()
             values = (
                 entry.name,
                 f"{entry.duration:.3f} s",
                 f"{entry.frames:,}",
-                ", ".join(str(channel) for channel in channels) or "-",
+                entry.channel_summary(),
                 entry.path,
             )
             for column, text in enumerate(values):
@@ -115,6 +115,8 @@ class LogsPanel(QWidget):
         menu.addSeparator()
         reload_action = menu.addAction(tr("Reload"))
         reload_action.setEnabled(len(entries) == 1)
+        channels_action = menu.addAction(tr("Channels…"))
+        channels_action.setEnabled(len(entries) == 1)
         close_action = menu.addAction(tr("Close"))
         close_action.setEnabled(bool(entries))
 
@@ -127,5 +129,7 @@ class LogsPanel(QWidget):
             self.export_requested.emit(entries[0])
         elif chosen is reload_action:
             self.reload_requested.emit(entries[0])
+        elif chosen is channels_action:
+            self.channels_requested.emit(entries[0])
         elif chosen is close_action:
             self.close_requested.emit(entries)

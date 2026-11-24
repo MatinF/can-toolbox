@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 
@@ -36,3 +37,16 @@ def application_directory() -> Path:
     if _is_frozen():
         return Path(sys.executable).resolve().parent
     return Path.cwd()
+
+
+CACHE_DIRECTORY_ENV = "CAN_TOOLBOX_CACHE_DIR"
+
+
+def cache_directory() -> Path:
+    """Folder for the frame cache of opened logs (``CAN_TOOLBOX_CACHE_DIR`` overrides it)."""
+    override = os.environ.get(CACHE_DIRECTORY_ENV, "").strip()
+    if override:
+        return Path(override)
+    local = os.environ.get("LOCALAPPDATA", "").strip()
+    base = Path(local) if local else Path.home() / ".cache"
+    return base / "CAN Toolbox" / "cache"

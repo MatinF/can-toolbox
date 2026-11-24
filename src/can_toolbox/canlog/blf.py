@@ -10,9 +10,12 @@ frame. Object types other than CAN, CAN FD and CAN error frames are counted in
 from __future__ import annotations
 
 import datetime
+import os
 import struct
 import zlib
+from collections import deque
 from collections.abc import Callable
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,6 +46,11 @@ _ZLIB_DEFLATE = 2
 _CHUNK_BYTES = 32 * 1024 * 1024
 _MIN_FRAME_OBJECT = 48
 _TYPE_SLOTS = 1024
+# zlib releases the GIL, so containers inflate on worker threads while the main
+# loop keeps reading. Results are consumed in file order; at most this many
+# containers per worker wait in memory.
+_INFLATE_WORKERS = max(1, min(4, (os.cpu_count() or 2) - 1))
+_INFLATE_BACKLOG = 16
 
 OBJECT_TYPE_NAMES = {
     1: "CAN message",
@@ -57,6 +65,8 @@ OBJECT_TYPE_NAMES = {
 
 ProgressCallback = Callable[[int, int], None]
 CancelCallback = Callable[[], bool]
+# Receives every scanned chunk with all channels, before any channel selection.
+ChunkSink = Callable[[FrameTable], None]
 
 
 class BlfError(RuntimeError):
@@ -119,11 +129,16 @@ def read_blf(
     path: Path,
     progress: ProgressCallback | None = None,
     cancel: CancelCallback | None = None,
+    *,
+    channels: frozenset[int] | None = None,
+    sink: ChunkSink | None = None,
 ) -> tuple[FrameTable, BlfInfo]:
     """Read every CAN, CAN FD and CAN error frame of ``path`` in file order.
 
     ``progress(done_bytes, total_bytes)`` reports file position; ``cancel()``
-    returning true raises :class:`ReadCancelled`.
+    returning true raises :class:`ReadCancelled`. ``channels`` keeps only those
+    channels in the returned table (``None`` keeps all); ``sink`` still receives
+    every scanned chunk with all channels, so a cache can hold the whole file.
     """
     path = Path(path)
     total = path.stat().st_size
@@ -132,10 +147,12 @@ def read_blf(
     pending: list[bytes] = []
     pending_size = 0
     tail = b""
+    wanted = None if channels is None else np.asarray(sorted(channels), np.int64)
 
-    with open(path, "rb") as stream:
+    with open(path, "rb") as stream, ThreadPoolExecutor(_INFLATE_WORKERS, "blf-inflate") as pool:
         info, header_size = _read_header(stream, path)
         stream.seek(header_size)
+        inflating: deque[Future[bytes]] = deque()
 
         def flush() -> None:
             nonlocal tail, pending_size
@@ -145,40 +162,62 @@ def read_blf(
             pending.clear()
             pending_size = 0
             table, consumed = _scan_buffer(buffer, info.start_time, skipped, path)
+            tail = buffer[consumed:].tobytes()
+            if not len(table):
+                return
+            if sink is not None:
+                sink(table)
+            if wanted is not None:
+                table = table.take(np.isin(table.channel, wanted))
             if len(table):
                 chunks.append(table)
-            tail = buffer[consumed:].tobytes()
 
-        while True:
-            if cancel is not None and cancel():
-                raise ReadCancelled(f"Reading cancelled: {path}")
-            raw = stream.read(_OBJ_HEADER_BASE.size)
-            if not raw:
-                break
-            if len(raw) < _OBJ_HEADER_BASE.size:
-                break
-            signature, _, _, obj_size, obj_type = _OBJ_HEADER_BASE.unpack(raw)
-            if signature != b"LOBJ":
-                raise BlfError(f"Corrupt BLF: expected an object at byte {stream.tell() - len(raw)} of {path}")
-            body = stream.read(obj_size - _OBJ_HEADER_BASE.size)
-            stream.read(obj_size % 4)
-            if obj_type != LOG_CONTAINER:
-                skipped[min(obj_type, _TYPE_SLOTS - 1)] += 1
-                continue
-            method, _ = _LOG_CONTAINER.unpack_from(body)
-            data = body[_LOG_CONTAINER.size :]
-            if method == _ZLIB_DEFLATE:
-                data = zlib.decompressobj().decompress(data)
-            elif method != _NO_COMPRESSION:
-                skipped[LOG_CONTAINER] += 1
-                continue
+        def collect(data: bytes) -> None:
+            nonlocal pending_size
             pending.append(data)
             pending_size += len(data)
             if pending_size >= _CHUNK_BYTES:
                 flush()
                 if progress is not None:
                     progress(stream.tell(), total)
-        flush()
+
+        try:
+            while True:
+                if cancel is not None and cancel():
+                    raise ReadCancelled(f"Reading cancelled: {path}")
+                raw = stream.read(_OBJ_HEADER_BASE.size)
+                if not raw:
+                    break
+                if len(raw) < _OBJ_HEADER_BASE.size:
+                    break
+                signature, _, _, obj_size, obj_type = _OBJ_HEADER_BASE.unpack(raw)
+                if signature != b"LOBJ":
+                    raise BlfError(f"Corrupt BLF: expected an object at byte {stream.tell() - len(raw)} of {path}")
+                body = stream.read(obj_size - _OBJ_HEADER_BASE.size)
+                stream.read(obj_size % 4)
+                if obj_type != LOG_CONTAINER:
+                    skipped[min(obj_type, _TYPE_SLOTS - 1)] += 1
+                    continue
+                method, _ = _LOG_CONTAINER.unpack_from(body)
+                data = body[_LOG_CONTAINER.size :]
+                if method == _ZLIB_DEFLATE:
+                    future = pool.submit(_inflate, data)
+                elif method == _NO_COMPRESSION:
+                    future = Future()
+                    future.set_result(data)
+                else:
+                    skipped[LOG_CONTAINER] += 1
+                    continue
+                inflating.append(future)
+                while len(inflating) > _INFLATE_WORKERS * _INFLATE_BACKLOG:
+                    collect(inflating.popleft().result())
+            while inflating:
+                collect(inflating.popleft().result())
+            flush()
+        except BaseException:
+            for future in inflating:
+                future.cancel()
+            raise
 
     if progress is not None:
         progress(total, total)
@@ -194,6 +233,12 @@ def read_blf(
         trailing_bytes=len(tail),
     )
     return FrameTable.concat(chunks, start_time=info.start_time) if chunks else FrameTable.empty(info.start_time), info
+
+
+def _inflate(data: bytes) -> bytes:
+    # A decompress object, unlike zlib.decompress, returns what a truncated
+    # container holds instead of raising, as python-can does.
+    return zlib.decompressobj().decompress(data)
 
 
 def _scan_buffer(buffer: np.ndarray, start_time: float, skipped: np.ndarray, path: Path) -> tuple[FrameTable, int]:

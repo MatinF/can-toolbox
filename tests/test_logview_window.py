@@ -1133,3 +1133,134 @@ def test_snapping_never_pulls_a_cursor_off_screen_or_onto_the_other(window, log_
     assert graph.cursor_time[0] == pytest.approx(0.09)
     window.cursor1_action.setChecked(False)
     assert not graph.step_sample(forward=True) and graph.cursor_time[0] == pytest.approx(0.09)
+
+
+# -- channel choice, frame cache and warm-up --------------------------------------------
+
+
+def _scope_dbc(window, log_files, channel):
+    window.dbc_assignments = [(str(log_files[1]), channel)]
+
+
+def test_a_log_loads_only_the_channels_that_have_a_dbc(window, log_files, tmp_path, legacy, app):
+    _scope_dbc(window, log_files, 1)
+    _load(window, log_files[0])
+    entry = window.logs.active
+    assert set(window.view.frames.channel.tolist()) == {1}
+    assert len(window.view.frames) == 41  # the error frame is on channel 1 too
+    assert entry.is_channel_subset() and entry.channel_summary() == "1 / 2"
+    assert "channels 1 / 2 loaded" in window.status_label.text()
+    assert "Channels: 1 / 2" in window.info.toPlainText()
+    assert window.view.log.channel_counts == {1: 41, 2: 40}
+
+    window.set_channel_choice(entry, frozenset({1, 2}))
+    wait_until(lambda: not window.is_busy() and len(window.view.frames) == 81)
+    assert window.view.log.cached
+    assert "Read from the frame cache" in window.info.toPlainText()
+    assert not window.logs.active.is_channel_subset()
+
+    window.save_workspace(tmp_path / "chosen.json")
+    saved = tmp_path / "chosen.cantoolbox.json"
+    assert json.loads(saved.read_text(encoding="utf-8"))["channels"] == [{"log": "drive.blf", "channels": [1, 2]}]
+    other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
+    try:
+        other.open_workspace(saved)
+        wait_until(lambda: not other.is_busy() and other.view is not None)
+        assert len(other.view.frames) == 81
+    finally:
+        other.wait_for_workers()
+        other.close()
+        other.deleteLater()
+        app.processEvents()
+
+
+def test_a_workspace_without_channels_loads_the_default(window, log_files, tmp_path):
+    _scope_dbc(window, log_files, 2)
+    _load(window, log_files[0])
+    window.save_workspace(tmp_path / "plain.json")
+    saved = tmp_path / "plain.cantoolbox.json"
+    data = json.loads(saved.read_text(encoding="utf-8"))
+    assert data["channels"] == []
+    del data["channels"]
+    saved.write_text(json.dumps(data), encoding="utf-8")
+    window.open_workspace(saved)
+    wait_until(lambda: not window.is_busy() and window.view is not None)
+    assert set(window.view.frames.channel.tolist()) == {2}
+
+
+def test_a_new_dbc_scope_reloads_logs_that_follow_the_default(window, log_files):
+    _load(window, log_files[0])
+    assert len(window.view.frames) == 81
+    _scope_dbc(window, log_files, 2)
+    window.apply_databases()
+    wait_until(lambda: not window.is_busy() and len(window.view.frames) == 40)
+    assert set(window.view.frames.channel.tolist()) == {2}
+
+
+def test_channel_dialog_reports_the_default_as_no_choice(window, app):
+    from can_toolbox.ui.logview.dialogs import ChannelDialog, default_channels
+
+    assert default_channels([]) is None
+    assert default_channels([("a.dbc", 0), ("b.dbc", 2)]) is None
+    assert default_channels([("a.dbc", 2)]) == frozenset({0, 2})
+    dialog = ChannelDialog(window, window._binder, "drive.blf", {1: 41, 2: 40}, frozenset({1}),
+                           frozenset({0, 1}))
+    try:
+        assert dialog.boxes[1].isChecked() and not dialog.boxes[2].isChecked()
+        assert dialog.choice() is None
+        dialog.all_button.click()
+        assert dialog.choice() == frozenset({1, 2})
+        dialog.boxes[1].setChecked(False)
+        dialog.boxes[2].setChecked(False)
+        dialog._accept()
+        assert dialog.result() != dialog.DialogCode.Accepted and dialog.error_label.text()
+        dialog.default_button.click()
+        assert dialog.checked() == frozenset({1})
+    finally:
+        dialog.deleteLater()
+
+
+def test_export_dialog_says_which_channels_it_exports(window, log_files, tmp_path):
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    dialog = ExportDialog(window, window._binder, settings=window._settings, duration=1.0, cursors=None,
+                          filtered_count=1, total_count=1, folder=str(tmp_path), base_name="cut",
+                          loaded_channels="1 / 2")
+    try:
+        assert "1 / 2" in dialog.channels_note.text()
+    finally:
+        dialog.deleteLater()
+
+
+def test_cache_settings_round_trip_and_clear(window, log_files, settings):
+    from can_toolbox.ui.settings_dialog import SettingsDialog, cache_enabled, cache_limit_gb, frame_cache
+
+    assert cache_enabled(settings) and cache_limit_gb(settings) == 5
+    _load(window, log_files[0])
+    store = frame_cache(settings)
+    assert store.entry_dir(log_files[0]).is_dir()
+    dialog = SettingsDialog(window, window._binder, gui_language="en", report_language="gui", mode="system",
+                            matlab="", cache=True, cache_limit=7, cache_store=store)
+    try:
+        assert dialog.clear_cache_button.isEnabled()
+        dialog.cache_input.setChecked(False)
+        values = dialog.values()
+        assert values["cache"] == "0" and values["cache_limit"] == "7"
+        dialog.clear_cache_button.click()
+        assert not store.entry_dir(log_files[0]).exists()
+        assert not dialog.clear_cache_button.isEnabled()
+    finally:
+        dialog.deleteLater()
+    settings.setValue("cache/enabled", False)
+    assert frame_cache(settings) is None
+    window.open_log(str(log_files[0]))
+    wait_until(lambda: not window.is_busy())
+    assert not window.view.log.cached and not store.entry_dir(log_files[0]).exists()
+
+
+def test_kernels_warm_up_after_the_window_shows(window, monkeypatch, app):
+    monkeypatch.setenv("CAN_TOOLBOX_WARM_UP", "1")
+    window._laid_out = False
+    window.show()
+    wait_until(lambda: window.warm_worker is not None and window.warm_worker.isFinished())
+    assert "warm-up failed" not in window.info.toPlainText()

@@ -290,6 +290,25 @@ SHELL_VI = {
     "Cannot open the workspace: {error}": "Không mở được workspace: {error}",
     "The workspace log was not found: {path}": "Không tìm thấy log của workspace: {path}",
     "Workspace opened; not found in this log: {signals}": "Đã mở workspace; không có trong log này: {signals}",
+    "Log Loading": "Tải log",
+    "Cache opened logs for a faster reopen": "Lưu cache các log đã mở để mở lại nhanh hơn",
+    "Cache size limit": "Giới hạn dung lượng cache",
+    "Clear Cache": "Xóa cache",
+    "In use: {size}  ·  {folder}": "Đang dùng: {size}  ·  {folder}",
+    "Channels…": "Channel…",
+    "Channels of {name}": "Channel của {name}",
+    "Only the checked channels are loaded into the trace, the graph and Export.":
+        "Chỉ các channel được chọn mới được nạp vào trace, đồ thị và Export.",
+    "No channel": "Không có channel",
+    "{channel}  ({count} frames)": "{channel}  ({count} frame)",
+    "Channels with a DBC": "Channel có DBC",
+    "The default: channels that have a DBC, or all when none is scoped":
+        "Mặc định: các channel có DBC, hoặc tất cả khi không có DBC gán riêng channel",
+    "Check at least one channel.": "Chọn ít nhất một channel.",
+    "{count} frames, {duration} s  ·  {shown} shown  ·  channels {channels} loaded":
+        "{count} frame, {duration} s  ·  hiển thị {shown}  ·  đã nạp channel {channels}",
+    "Read from the frame cache": "Đọc từ frame cache",
+    "Only the loaded channels are exported: {channels}": "Chỉ export các channel đã nạp: {channels}",
 }
 
 VI = {**COMPARE_VI, **SHELL_VI}
