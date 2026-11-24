@@ -33,9 +33,25 @@ class LogEntry:
         return (int(view.frames.time_ns[view.order[-1]]) - view.origin_ns) / 1e9
 
     def channels(self) -> list[int]:
+        """Bus channels with frames in memory."""
         import numpy as np
 
         return [int(channel) for channel in np.unique(self.view.frames.channel) if channel]
+
+    def file_channels(self) -> list[int]:
+        """Bus channels the file holds, loaded or not."""
+        counts = getattr(self.view.log, "channel_counts", None) or {}
+        return sorted(number for number in counts if number) or self.channels()
+
+    def is_channel_subset(self) -> bool:
+        return getattr(self.view.log, "channels", None) is not None and self.channels() != self.file_channels()
+
+    def channel_summary(self) -> str:
+        """``1, 3`` when every channel is loaded, ``1, 3 of 6`` when some were left out."""
+        loaded = ", ".join(str(channel) for channel in self.channels()) or "-"
+        if not self.is_channel_subset():
+            return loaded
+        return f"{loaded} / {len(self.file_channels())}"
 
     def signal_source(self):
         """Decode signals of this log; one source per log, kept for its lifetime."""
@@ -96,13 +112,18 @@ class LogSet(QObject):
     # -- editing -------------------------------------------------------------------
 
     def add(self, path: str, view) -> LogEntry:
-        """Add a log, or replace the frames of one that is already open."""
+        """Add a log and make it active, or replace the frames of one already open.
+
+        A replaced log (a reload) keeps whichever log is active, so reloading
+        several logs in a row does not leave the last one on screen.
+        """
         entry = self.find(path)
         if entry is not None:
             entry.set_view(view)
-        else:
-            entry = LogEntry(str(Path(path)), view)
-            self.entries.append(entry)
+            self.changed.emit()
+            return entry
+        entry = LogEntry(str(Path(path)), view)
+        self.entries.append(entry)
         self.changed.emit()
         self.set_active(entry)
         return entry

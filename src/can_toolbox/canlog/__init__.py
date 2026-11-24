@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["FrameTable", "LogFile", "open_log"]
+__all__ = ["FrameTable", "LogFile", "open_log", "warm_up"]
 
 
 def __getattr__(name: str) -> Any:
@@ -17,6 +17,10 @@ def __getattr__(name: str) -> Any:
         from can_toolbox.canlog import reader
 
         return getattr(reader, name)
+    if name == "warm_up":
+        from can_toolbox.canlog.warmup import warm_up
+
+        return warm_up
     if name == "FrameTable":
         from can_toolbox.canlog.table import FrameTable
 

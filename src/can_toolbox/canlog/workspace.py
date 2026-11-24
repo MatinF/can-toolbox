@@ -12,7 +12,8 @@ from can_toolbox.canlog.refs import SignalRef
 SUFFIX = ".cantoolbox.json"
 FORMAT = "can-toolbox-workspace"
 # 2: the graph keeps groups, per-signal visibility and colours.
-# 3: several logs can be open at once.
+# 3: several logs can be open at once. Files without "channels" load the
+#    default channels (those with a DBC); older releases ignore the key.
 VERSION = 3
 
 
@@ -53,6 +54,8 @@ class Workspace:
     cursors: tuple[float, float] = (0.0, 0.0)
     measure: bool = False
     plot_mode: bool = False
+    # Channels the user chose to load, per log path; logs not listed load the default.
+    channels: tuple[tuple[str, tuple[int, ...]], ...] = ()
 
 
 def _signal_data(plotted: PlottedSignal) -> dict:
@@ -102,6 +105,10 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
         "logs": [_portable(log, base) for log in (workspace.logs or ((workspace.log,) if workspace.log else ()))],
         "active": workspace.active,
         "dbcs": [{"path": _portable(dbc, base), "channel": channel} for dbc, channel in workspace.dbcs],
+        "channels": [
+            {"log": _portable(log, base), "channels": sorted(int(number) for number in numbers)}
+            for log, numbers in workspace.channels
+        ],
         "trace": {
             "filter": workspace.filter,
             "channel": workspace.channel,
@@ -176,6 +183,10 @@ def load_workspace(path: Path) -> Workspace:
             cursors=tuple((cursors + [0.0, 0.0])[:2]),
             measure=bool(graph.get("measure", False)),
             plot_mode=bool(graph.get("plot_mode", False)),
+            channels=tuple(
+                (_resolve(str(item["log"]), base), tuple(sorted(int(number) for number in item["channels"])))
+                for item in data.get("channels", [])
+            ),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise WorkspaceError(f"Workspace {path.name} has an invalid entry: {exc}") from exc

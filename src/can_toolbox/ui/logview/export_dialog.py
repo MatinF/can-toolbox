@@ -62,6 +62,7 @@ class ExportDialog(QDialog):
         folder: str,
         base_name: str,
         dbc_paths: tuple[tuple[Path, int], ...] = (),
+        loaded_channels: str = "",
     ) -> None:
         super().__init__(parent)
         self._binder = binder
@@ -69,6 +70,7 @@ class ExportDialog(QDialog):
         self._settings = settings
         self._cursors = cursors
         self._dbc_paths = dbc_paths
+        self._loaded_channels = loaded_channels
         self._default_config = _default_config()
         self.job = None
         tr = self._tr
@@ -133,6 +135,13 @@ class ExportDialog(QDialog):
                                            shown=f"{filtered_count:,}", total=f"{total_count:,}"))
         self.filtered_input.setChecked(filtered_count != total_count)
         grid.addWidget(self.filtered_input, 3, 0, 1, 2)
+        if self._loaded_channels:
+            # Export cuts the frames in memory; channels left out at load are not there.
+            self.channels_note = QLabel(tr("Only the loaded channels are exported: {channels}",
+                                           channels=self._loaded_channels))
+            self.channels_note.setObjectName("hintLabel")
+            self.channels_note.setWordWrap(True)
+            grid.addWidget(self.channels_note, 5, 0, 1, 2)
 
         options = QFormLayout()
         self.channel_map_input = QLineEdit()

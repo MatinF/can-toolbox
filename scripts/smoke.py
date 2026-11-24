@@ -156,6 +156,19 @@ def stage_logview(workdir: Path) -> None:
         raise AssertionError(f"capture.trc: {trace.format}, {len(trace.frames)} frames")
     print(f"logview/csv+trc: {len(reopened.frames)} and {len(trace.frames)} frames reopened")
 
+    # A log read through the frame cache comes back from it, also for one channel.
+    from can_toolbox.canlog import warm_up
+    from can_toolbox.canlog.frame_cache import FrameCache, cache_version
+
+    warm_up()
+    cache = FrameCache(root / "cache", cache_version())
+    blf = root / "capture.blf"
+    first = open_log(blf, cache=cache)
+    again = open_log(blf, cache=cache, channels=frozenset({1}))
+    if first.cached or not again.cached or len(again.frames) != len(first.frames):
+        raise AssertionError(f"frame cache: cached={first.cached}/{again.cached}, {len(again.frames)} frames")
+    print(f"logview/cache: {len(again.frames)} frames from the cache")
+
 
 def stage_gui(_workdir: Path) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

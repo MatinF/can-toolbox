@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, Signal
+from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -25,7 +26,14 @@ from PySide6.QtWidgets import (
 )
 
 from can_toolbox.canlog.workspace import PlottedSignal, SignalGroup
-from can_toolbox.ui.logview.dialogs import LOG_FILTER, LOG_SUFFIXES, WORKSPACE_FILTER, DbcDialog
+from can_toolbox.ui.logview.dialogs import (
+    LOG_FILTER,
+    LOG_SUFFIXES,
+    WORKSPACE_FILTER,
+    ChannelDialog,
+    DbcDialog,
+    default_channels,
+)
 from can_toolbox.ui.logview.export_dialog import ExportDialog
 from can_toolbox.ui.logview.log_set import LogSet
 from can_toolbox.ui.logview.logs_panel import LogsPanel
@@ -56,6 +64,8 @@ ZOOM_STEP = 1.6
 RECENT_LOGS = 8
 # Expanding more rows than this asks first: every one of them is decoded.
 EXPAND_CONFIRM_ROWS = 100_000
+# "0" turns off compiling the log kernels after the window shows (tests set it).
+WARM_UP_ENV = "CAN_TOOLBOX_WARM_UP"
 
 
 def _frame_index(index):
@@ -92,6 +102,11 @@ class LogViewerWindow(QMainWindow):
         self.worker: Task | None = None
         self._queue: list[str] = []
         self.stats_worker: Task | None = None
+        self.warm_worker: Task | None = None
+        # Channels the user chose per log path; a log not listed loads the default.
+        self.channel_choices: dict[str, frozenset[int]] = {}
+        # The DBC set the running load was started with.
+        self._loading_dbcs: list[tuple[str, int]] = []
         # Superseded statistics threads stay referenced until they finish; a
         # QThread destroyed while running aborts the process.
         self._retired: list[Task] = []
@@ -329,6 +344,7 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.activate_requested.connect(self.logs.set_active)
         self.logs_panel.export_requested.connect(self.export_log)
         self.logs_panel.reload_requested.connect(self.reload_log)
+        self.logs_panel.channels_requested.connect(self.choose_channels)
         self.logs_panel.close_requested.connect(self.close_logs)
         self.trace.selectionModel().currentRowChanged.connect(self._trace_moved)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
@@ -408,13 +424,13 @@ class LogViewerWindow(QMainWindow):
         return bool(self.worker and self.worker.isRunning())
 
     def stop_workers(self) -> None:
-        for worker in (self.worker, self.stats_worker, *self._retired):
+        for worker in (self.worker, self.stats_worker, self.warm_worker, *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
-        for worker in (self.worker, self.stats_worker, *self._retired):
+        for worker in (self.worker, self.stats_worker, self.warm_worker, *self._retired):
             if worker:
                 worker.wait(timeout_ms)
 
@@ -494,6 +510,19 @@ class LogViewerWindow(QMainWindow):
             self._laid_out = True
             if not self._restored_layout:
                 self._apply_default_dock_sizes()
+            if os.environ.get(WARM_UP_ENV, "1") != "0":
+                QTimer.singleShot(0, self._warm_up)
+
+    def _warm_up(self) -> None:
+        """Compile the log kernels in the background so the first log opens without that wait."""
+        if self.warm_worker is not None:
+            return
+        from can_toolbox.canlog import warm_up
+
+        self.warm_worker = Task(lambda _task: warm_up())
+        self.warm_worker.failed.connect(
+            lambda message: self.info.appendPlainText(f"[!] Kernel warm-up failed: {message}"))
+        self.warm_worker.start()
 
     def _save_window_state(self) -> None:
         self._settings.setValue("window/geometry", self.saveGeometry())
@@ -611,7 +640,11 @@ class LogViewerWindow(QMainWindow):
 
     def open_logs(self, paths) -> None:
         """Open several logs: one worker at a time, in the order they were given."""
-        queued = [str(Path(path)) for path in paths if path]
+        queued = []
+        for path in paths:
+            # A log already waiting is read once, at its first place in the queue.
+            if path and str(Path(path)) not in queued and str(Path(path)) not in self._queue:
+                queued.append(str(Path(path)))
         if not queued:
             return
         if self.is_busy():
@@ -631,9 +664,14 @@ class LogViewerWindow(QMainWindow):
         self._settings.setValue(SETTINGS_PREFIX + "last_log", self.log_path)
         self._remember_log(self.log_path)
         self._update_file_label()
+        from can_toolbox.ui.settings_dialog import frame_cache
+
         assignments = self._assignments()
+        self._loading_dbcs = list(self.dbc_assignments)
         log_path = Path(self.log_path)
-        self.worker = Task(lambda task: load_view(log_path, assignments, task))
+        channels = self.channels_for(self.log_path)
+        cache = frame_cache(self._settings)
+        self.worker = Task(lambda task: load_view(log_path, assignments, task, channels=channels, cache=cache))
         self.worker.progress.connect(self.progress.setValue)
         self.worker.succeeded.connect(self._on_loaded)
         self.worker.failed.connect(self._on_failed)
@@ -646,7 +684,46 @@ class LogViewerWindow(QMainWindow):
         self.busy_changed.emit(True)
         self._set_controls_enabled()
 
+    def channels_for(self, path: str) -> frozenset[int] | None:
+        """Channels to load for ``path``: the user's choice, else those with a DBC (``None`` = all)."""
+        chosen = self.channel_choices.get(str(Path(path)))
+        return chosen if chosen is not None else default_channels(self.dbc_assignments)
+
+    def choose_channels(self, entry) -> None:
+        """Ask which channels of one log to load, then load them (from the frame cache when it has the log)."""
+        if entry is None or self.is_busy():
+            return
+        log = entry.view.log
+        counts = dict(log.channel_counts) or {channel: len(entry.view.frames) for channel in entry.channels()}
+        dialog = ChannelDialog(self, self._binder, entry.name, counts, log.channels,
+                               default_channels(self.dbc_assignments))
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            choice = dialog.choice()
+        finally:
+            dialog.deleteLater()
+        self.set_channel_choice(entry, choice)
+
+    def set_channel_choice(self, entry, choice: frozenset[int] | None) -> None:
+        """Remember the channels of one log (``None``: the default) and reload it if that changes them."""
+        key = str(Path(entry.path))
+        if choice is None:
+            self.channel_choices.pop(key, None)
+        else:
+            self.channel_choices[key] = frozenset(choice)
+        if self.channels_for(entry.path) != entry.view.log.channels:
+            self.open_log(entry.path)
+
     def _on_loaded(self, view) -> None:
+        if self._loading_dbcs != self.dbc_assignments:
+            # The DBCs changed while this log was read: give it the current set,
+            # and read it again if that changes which channels it should hold.
+            from can_toolbox.canlog.database import LogDatabase
+
+            view.set_database(LogDatabase.load(self._assignments()))
+            if self.channels_for(self.log_path) != view.log.channels and self.log_path not in self._queue:
+                self._queue.insert(0, self.log_path)
         self.logs.add(self.log_path, view)
         self._settings.setValue(SETTINGS_PREFIX + "last_logs", json.dumps(self.logs.paths()))
         # A reload of the log already shown changes no active entry, so bind again here.
@@ -670,6 +747,8 @@ class LogViewerWindow(QMainWindow):
             return
         self.log_path = self.logs.active.path
         self._loaded_summary = {"count": f"{len(view.frames):,}", "duration": f"{self.duration():.3f}"}
+        if self.logs.active.is_channel_subset():
+            self._loaded_summary["channels"] = self.logs.active.channel_summary()
         self._populate_channels()
         self._stats_dirty = True
         self._apply_filter()
@@ -715,6 +794,10 @@ class LogViewerWindow(QMainWindow):
         for assignment in view.database.assignments:
             scope = self._tr("All channels") if not assignment.channel else f"CAN {assignment.channel}"
             lines.append(f"DBC [{scope}]: {assignment.path}")
+        if view.log.channels is not None and self.logs.active is not None:
+            lines.append(f"{self._tr('Channels')}: {self.logs.active.channel_summary()}")
+        if view.log.cached:
+            lines.append(self._tr("Read from the frame cache"))
         lines += [f"[!] {warning}" for warning in view.log.warnings]
         lines += [f"[DBC] {error}" for error in view.database.errors]
         self.info.setPlainText("\n".join(lines))
@@ -745,6 +828,10 @@ class LogViewerWindow(QMainWindow):
         self._apply_filter()
         self._show_info()
         self._reset_signals()
+        # A log loaded with the channels that have a DBC follows a new DBC set;
+        # the frame cache makes that reload cheap.
+        stale = [entry.path for entry in self.logs if self.channels_for(entry.path) != entry.view.log.channels]
+        self.open_logs(stale)
 
     # -- export --------------------------------------------------------------------
 
@@ -768,6 +855,7 @@ class LogViewerWindow(QMainWindow):
             filtered_count=len(view.rows), total_count=len(view.order),
             folder=folder or str(log_path.parent), base_name=f"{log_path.stem}_cut",
             dbc_paths=tuple((Path(path), int(channel)) for path, channel in self.dbc_assignments),
+            loaded_channels=entry.channel_summary() if entry.is_channel_subset() else "",
         )
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -848,6 +936,10 @@ class LogViewerWindow(QMainWindow):
             cursors=tuple(self.graph.cursor_time),
             measure=self.graph.measuring,
             plot_mode=self.signal_panel.plot_mode,
+            channels=tuple(
+                (entry.path, tuple(sorted(self.channel_choices[str(Path(entry.path))])))
+                for entry in self.logs if str(Path(entry.path)) in self.channel_choices
+            ),
         )
 
     def _save_workspace_as(self) -> None:
@@ -896,6 +988,7 @@ class LogViewerWindow(QMainWindow):
         self._settings.setValue(SETTINGS_PREFIX + "last_workspace", str(path))
         self.dbc_assignments = list(workspace.dbcs)
         self._save_assignments()
+        self.channel_choices = {str(Path(log)): frozenset(numbers) for log, numbers in workspace.channels}
         self.filters.restore_display_modes(workspace.mode, workspace.time)
         if not workspace.log or not Path(workspace.log).is_file():
             self._update_file_label()
@@ -952,7 +1045,10 @@ class LogViewerWindow(QMainWindow):
         self._stats_dirty = True
         self._refresh_statistics()
         shown = self.model.rowCount()
-        if self._loaded_summary:
+        if "channels" in self._loaded_summary:
+            self._set_status("{count} frames, {duration} s  ·  {shown} shown  ·  channels {channels} loaded",
+                             shown=f"{shown:,}", **self._loaded_summary)
+        elif self._loaded_summary:
             self._set_status("{count} frames, {duration} s  ·  {shown} shown", shown=f"{shown:,}",
                              **self._loaded_summary)
 
@@ -1117,4 +1213,8 @@ class LogViewerWindow(QMainWindow):
         self._save_window_state()
         if self.is_busy():
             self.stop_workers()
+        if self.warm_worker is not None:
+            # Compiling cannot be interrupted, and a QThread destroyed while it
+            # runs aborts the process: let it finish.
+            self.warm_worker.wait()
         event.accept()

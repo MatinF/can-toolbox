@@ -36,8 +36,8 @@ class Task(QThread):
             self.succeeded.emit(result)
 
 
-def load_view(path: Path, assignments, task: Task | None = None):
-    """Read a log, sort it and attach DBCs: everything the trace needs (Qt-free work)."""
+def load_view(path: Path, assignments, task: Task | None = None, *, channels=None, cache=None):
+    """Read a log (only ``channels`` when given, through ``cache`` when set), sort it and attach DBCs."""
     from can_toolbox.canlog import open_log
     from can_toolbox.canlog.database import LogDatabase
     from can_toolbox.canlog.view import LogView
@@ -46,5 +46,7 @@ def load_view(path: Path, assignments, task: Task | None = None):
         path,
         progress=task.report if task else None,
         cancel=task.cancelled.is_set if task else None,
+        channels=channels,
+        cache=cache,
     )
     return LogView(log, LogDatabase.load(assignments))

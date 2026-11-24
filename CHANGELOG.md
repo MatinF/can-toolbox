@@ -8,6 +8,18 @@ under `## [Unreleased]` as they are merged; cutting a release moves them under a
 heading with its date. See [Build and Release](docs/architecture.md#build-and-release)
 for the procedure.
 
+## [Unreleased]
+
+### Added
+
+- **Long logs open faster.** A log opened once is kept in a cache on disk, so opening it again skips reading the file; the cache follows the file and is rebuilt when the log changes. **Settings → Log Loading** turns it off, sets its size (5 GB by default, oldest logs dropped first) and clears it. Compressed BLF data is now unpacked on several cores.
+- **Load only the buses you debug.** A log loads only the channels that have a DBC, or every channel when a DBC covers all of them. **Channels…** in the Logs tab picks others (with the frame count of each), the status bar says which were loaded, and a workspace remembers the choice. Export writes the loaded channels.
+- The first log after start-up no longer waits for the decoder to compile; that happens in the background once the window is open.
+
+### Changed
+
+- **Logs no longer load every bus when your DBCs name channels.** With DBCs assigned only to some channels, the other channels are left out of the trace, the graph and Export (raw BLF/ASC/MF4 cuts included). Open **Channels…** in the Logs tab and press **All** to load everything again for that log; the choice is kept in the workspace. Nothing changes while a DBC is assigned to all channels or none is loaded.
+
 ## [2.3.0] - 2026-11-19
 
 ### Added
