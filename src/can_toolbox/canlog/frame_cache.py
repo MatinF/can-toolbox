@@ -20,6 +20,8 @@ import os
 import shutil
 import time
 import uuid
+import zlib
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,7 +30,8 @@ import numpy as np
 from can_toolbox.canlog.table import FrameTable
 
 # Bump when the folder layout or meta.json changes.
-CACHE_FORMAT = 1
+# 2: meta.json carries a CRC-32 per column.
+CACHE_FORMAT = 2
 # Bump when any reader returns different frames for the same file: cached logs
 # written by an older reader are then read again.
 READER_VERSION = 1
@@ -36,6 +39,8 @@ META = "meta.json"
 _TEMPORARY = ".tmp-"
 # A temporary folder this old belongs to no running write (a killed process left it).
 _STALE_TEMPORARY_S = 3600
+# Columns are checked and copied in slices this large, so a cancel is seen quickly.
+_SLICE_BYTES = 64 * 1024 * 1024
 _COLUMNS = {
     "time_ns": np.int64,
     "arbitration_id": np.uint32,
@@ -101,10 +106,13 @@ class FrameCache:
 
     # -- reading -------------------------------------------------------------------
 
-    def load(self, path: Path, channels: frozenset[int] | None = None) -> CachedLog | None:
+    def load(self, path: Path, channels: frozenset[int] | None = None,
+             cancel: Callable[[], bool] | None = None) -> CachedLog | None:
         """The cached frames of ``path`` (only ``channels`` when given), or ``None`` on a miss.
 
-        Raises :class:`CacheCorrupt` when an entry with the right identity is damaged.
+        Every column must match the CRC-32 written with it. Raises :class:`CacheCorrupt`
+        when an entry with the right identity is damaged, and ``ReadCancelled`` once
+        ``cancel()`` returns true.
         """
         path = Path(path).resolve()
         folder = self.entry_dir(path)
@@ -135,7 +143,13 @@ class FrameCache:
             if int(offsets[0]) != 0 or int(offsets[-1]) != payload_size or \
                     (count and not bool(np.all(np.diff(offsets) >= 0))):
                 raise CacheCorrupt("payload offsets are inconsistent")
+            checksums = meta["crc32"]
+            for name, column in maps.items():
+                if _crc32(column, cancel) != int(checksums[name]):
+                    raise CacheCorrupt(f"column {name} does not match its checksum")
+            _check_cancel(cancel)
             frames = _copy_table(maps, float(meta["start_time"]), channels)
+            _check_cancel(cancel)
             del maps
             counts = {int(key): int(value) for key, value in meta["channel_counts"].items()}
             cached = CachedLog(frames, str(meta["format"]), tuple(str(item) for item in meta["warnings"]), counts)
@@ -224,7 +238,8 @@ class CacheWriter:
         self._folder = cache.root / f"{_TEMPORARY}{uuid.uuid4().hex}"
         self._folder.mkdir()
         self._files = {name: open(self._folder / f"{name}.bin", "wb") for name in _COLUMNS}
-        self._files["offsets"].write(np.zeros(1, np.int64).tobytes())
+        self._crc = dict.fromkeys(_COLUMNS, 0)
+        self._write("offsets", np.zeros(1, np.int64).tobytes())
         self._frames = 0
         self._payload = 0
         self._bytes = 0
@@ -240,8 +255,8 @@ class CacheWriter:
         elif table.start_time != self._start_time:
             raise ValueError("Cached chunks must share one start time")
         for name in ("time_ns", "arbitration_id", "channel", "dlc", "flags", "payload"):
-            self._files[name].write(np.ascontiguousarray(getattr(table, name), _COLUMNS[name]).tobytes())
-        self._files["offsets"].write((table.offsets[1:] + self._payload).astype(np.int64).tobytes())
+            self._write(name, np.ascontiguousarray(getattr(table, name), _COLUMNS[name]).tobytes())
+        self._write("offsets", (table.offsets[1:] + self._payload).astype(np.int64).tobytes())
         self._frames += len(table)
         self._payload += len(table.payload)
         self._bytes += table.nbytes
@@ -254,6 +269,10 @@ class CacheWriter:
             self._counts = counts
         else:
             self._counts[: len(counts)] += counts
+
+    def _write(self, name: str, data: bytes) -> None:
+        self._files[name].write(data)
+        self._crc[name] = zlib.crc32(data, self._crc[name])
 
     @property
     def channel_counts(self) -> dict[int, int]:
@@ -273,6 +292,7 @@ class CacheWriter:
                 "format": format_name,
                 "warnings": list(warnings),
                 "channel_counts": {str(key): value for key, value in self.channel_counts.items()},
+                "crc32": self._crc,
                 "written": time.time(),
             }
             # The columns are on disk before meta.json says the entry is complete.
@@ -307,6 +327,23 @@ class CacheWriter:
                     os.fsync(handle.fileno())
             finally:
                 handle.close()
+
+
+def _check_cancel(cancel: Callable[[], bool] | None) -> None:
+    if cancel is not None and cancel():
+        from can_toolbox.canlog.blf import ReadCancelled
+
+        raise ReadCancelled("Reading cancelled")
+
+
+def _crc32(column: np.ndarray, cancel: Callable[[], bool] | None) -> int:
+    """CRC-32 of a column's bytes, slice by slice."""
+    data = memoryview(np.ascontiguousarray(column)).cast("B") if len(column) else memoryview(b"")
+    crc = 0
+    for start in range(0, len(data), _SLICE_BYTES):
+        _check_cancel(cancel)
+        crc = zlib.crc32(data[start : start + _SLICE_BYTES], crc)
+    return crc
 
 
 def _copy_table(maps: dict[str, np.ndarray], start_time: float, channels: frozenset[int] | None) -> FrameTable:

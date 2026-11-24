@@ -70,7 +70,7 @@ def open_log(
         from can_toolbox.canlog.frame_cache import CacheCorrupt
 
         try:
-            hit = cache.load(path, channels)
+            hit = cache.load(path, channels, cancel)
         except CacheCorrupt as exc:
             notes.append(f"Frame cache was invalid ({exc}); rebuilt from the log")
             cache.discard(path)

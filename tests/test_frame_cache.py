@@ -258,6 +258,26 @@ def test_zeroed_columns_of_the_right_size_are_not_trusted(big_blf, cache):
     assert_same(log.frames, first.frames)
 
 
+def test_same_size_corruption_inside_a_column_is_not_trusted(big_blf, cache):
+    first = open_log(big_blf, cache=cache)
+    column = cache.entry_dir(big_blf) / "offsets.bin"
+    offsets = np.fromfile(column, np.int64)
+    # Shift one boundary: still ordered, same size and same last offset.
+    offsets[100] += 1 if offsets[101] > offsets[100] else 0
+    offsets[200] -= 1 if offsets[200] > offsets[199] else 0
+    offsets.tofile(column)
+    log = open_log(big_blf, cache=cache)
+    assert not log.cached and any("checksum" in warning for warning in log.warnings)
+    assert_same(log.frames, first.frames)
+
+
+def test_cancel_stops_a_cache_hit(big_blf, cache):
+    open_log(big_blf, cache=cache)
+    with pytest.raises(ReadCancelled):
+        open_log(big_blf, cancel=lambda: True, cache=cache)
+    assert open_log(big_blf, cache=cache).cached  # the entry itself is untouched
+
+
 def test_prune_removes_leftovers_of_killed_writes(big_blf, cache):
     open_log(big_blf, cache=cache)
     stale = cache.root / ".tmp-left-behind"
