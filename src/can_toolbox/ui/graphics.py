@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QMimeData, QSize, Qt, Signal
+from PySide6.QtCore import QMimeData, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QFontMetrics, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QScrollArea,
+    QScrollBar,
     QSizePolicy,
     QToolBar,
     QToolButton,
@@ -43,6 +44,17 @@ DEFAULT_CURSOR_WIDTH = 2
 # Sample markers show only while neighbours sit at least this far apart on screen:
 # denser, they merge into a bar that hides the curve and costs a lot to draw.
 MIN_SAMPLE_SPACING_PX = 4
+
+
+# CANoe-style time axis: a new log opens on its last INITIAL_WINDOW_S seconds, and
+# Fit never shows more than FIT_LIMIT_S at once (both are user settings).
+DEFAULT_INITIAL_WINDOW_S = 50.0
+DEFAULT_FIT_LIMIT_S = 1000.0
+# Room left beside the log's ends, as a share of what Fit shows, so a cursor
+# parked on the last frame is still visible.
+EDGE_PADDING = 0.02
+# The time scroll bar counts milliseconds.
+SCROLL_UNITS_PER_S = 1000
 
 
 # Without a laid-out view box (hidden, offscreen) curves are binned for this many columns.
@@ -242,6 +254,17 @@ class _Lane:
     markers: pg.PlotDataItem
 
 
+@dataclass(eq=False)
+class _LaneView:
+    """Everything drawn for one entry; kept across list changes so its plot is never rebuilt."""
+
+    entry: object
+    series: object
+    plot: pg.PlotItem
+    lane: _Lane | None
+    cursors: tuple[pg.InfiniteLine, pg.InfiniteLine]
+
+
 class GraphPanel(QWidget):
     """Stacked plots, one per signal, sharing the time axis of the trace (seconds from the first frame)."""
 
@@ -273,6 +296,15 @@ class GraphPanel(QWidget):
         self._dragged_ref = None
         self._show_samples = True
         self._lanes: list = []  # one _Lane (or None for an empty series) per plot
+        # Lanes in display order; the first one owns the time axis the others link to.
+        self._order: list[_LaneView] = []
+        self._master: pg.PlotItem | None = None
+        # The time range on screen, kept while no lane exists so the next one opens there.
+        self._x = (0.0, 0.0)
+        self._duration = 0.0
+        self._fit_limit = DEFAULT_FIT_LIMIT_S
+        self._range_pending = False
+        self._scroll_syncing = False
         self._theme = app_theme.current_theme()
         app_theme.manager.changed.connect(self.apply_theme)
 
@@ -295,12 +327,18 @@ class GraphPanel(QWidget):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
         self.scroll.setWidget(self.canvas)
+        # The view shows a window of a long log; the bar moves it along the log.
+        self.time_scrollbar = QScrollBar(Qt.Orientation.Horizontal)
+        self.time_scrollbar.setObjectName("timeScrollBar")
+        self.time_scrollbar.valueChanged.connect(self._scrolled)
+        self.time_scrollbar.hide()
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.toolbar)
         layout.addWidget(self.placeholder)
         layout.addWidget(self.scroll, 1)
+        layout.addWidget(self.time_scrollbar)
 
         self._update_language()
         self._show_canvas()
@@ -325,19 +363,9 @@ class GraphPanel(QWidget):
         toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
         toolbar.setIconSize(QSize(16, 16))
 
-        fit = window_actions.get("fit")
-        if fit is not None:
-            self.fit_button = QToolButton(toolbar)
-            self.fit_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
-            self.fit_button.setDefaultAction(fit)
-            menu = QMenu(self.fit_button)
-            for name in ("fit", "fit-x", "fit-y"):
-                action = window_actions.get(name)
-                if action is not None:
-                    menu.addAction(action)
-            self.fit_button.setMenu(menu)
-            toolbar.addWidget(self.fit_button)
-        for name in ("zoom-in", "zoom-out"):
+        # Fit X and Fit Y are pressed over and over while reading a log, so each has
+        # a button of its own rather than a place in a drop-down.
+        for name in ("fit", "fit-x", "fit-y", "zoom-in", "zoom-out"):
             if (action := window_actions.get(name)) is not None:
                 toolbar.addAction(action)
         toolbar.addSeparator()
@@ -407,7 +435,7 @@ class GraphPanel(QWidget):
         """
         self.plotted = list(plots)[:MAX_PLOTS]
         self.series = [series for _entry, series in self.plotted]
-        self._rebuild()
+        self._sync()
 
     def remove_selected(self) -> None:
         """The signal panel owns the list; it decides what 'remove' means."""
@@ -457,6 +485,15 @@ class GraphPanel(QWidget):
         for line in self._cursors[cursor]:
             line.setVisible(visible)
 
+    def cursor_mode(self) -> str:
+        """``"one"`` (cursor 1 only), ``"two"`` (both), ``"none"``, or ``"second"`` (cursor 2 alone)."""
+        first, second = self._visible_cursors
+        if first and second:
+            return "two"
+        if second:
+            return "second"  # no shortcut mode: either shortcut switches to its own
+        return "one" if first else "none"
+
     def _view_centre(self) -> float | None:
         """Middle of the time axis on screen, or ``None`` when nothing is plotted."""
         if not self._plots:
@@ -465,16 +502,102 @@ class GraphPanel(QWidget):
         return (low + high) / 2 if high > low else None
 
     def x_range(self) -> tuple[float, float]:
-        if not self._plots:
-            return (0.0, 0.0)
-        low, high = self._plots[0].viewRange()[0]
-        return (float(low), float(high))
+        """The time range on screen (kept while no lane is drawn)."""
+        return self._x
 
-    def fit_x(self, duration: float) -> None:
-        """Show the whole log on the time axis, whatever the plotted signals cover."""
-        if not self._plots or duration <= 0:
+    # -- time axis -----------------------------------------------------------------
+
+    @property
+    def duration(self) -> float:
+        return self._duration
+
+    @property
+    def fit_limit(self) -> float:
+        return self._fit_limit
+
+    def set_time_bounds(self, duration: float, fit_limit: float = DEFAULT_FIT_LIMIT_S) -> None:
+        """The log runs from 0 to ``duration`` s; neither panning nor zooming out goes past it,
+        and no view is wider than ``fit_limit`` seconds."""
+        self._duration = max(float(duration), 0.0)
+        self._fit_limit = max(float(fit_limit), 1e-3)
+        for view in self._order:
+            self._apply_limits(view.plot)
+        low, high = self._x
+        if high > low:
+            self.set_x_range(low, high)
+        self._update_scrollbar()
+
+    def _padding(self) -> float:
+        return EDGE_PADDING * min(self._duration, self._fit_limit)
+
+    def _apply_limits(self, plot) -> None:
+        if self._duration <= 0:
+            plot.setLimits(xMin=None, xMax=None, maxXRange=None)
             return
-        self._plots[0].setXRange(0.0, duration, padding=0.02)
+        pad = self._padding()
+        plot.setLimits(xMin=-pad, xMax=self._duration + pad,
+                       maxXRange=min(self._duration, self._fit_limit) + 2 * pad)
+
+    def _clamped(self, low: float, high: float) -> tuple[float, float]:
+        """``low``..``high`` kept inside the log and no wider than the fit limit."""
+        if self._duration <= 0 or high <= low:
+            return low, high
+        pad = self._padding()
+        floor, ceiling = -pad, self._duration + pad
+        span = min(high - low, min(self._duration, self._fit_limit) + 2 * pad)
+        if span < high - low:
+            centre = (low + high) / 2
+            low, high = centre - span / 2, centre + span / 2
+        if low < floor:
+            low, high = floor, floor + span
+        if high > ceiling:
+            low, high = max(ceiling - span, floor), ceiling
+        return low, high
+
+    def set_x_range(self, low: float, high: float) -> None:
+        """Show ``low``..``high``: the lanes follow, or the next lane opens there."""
+        low, high = self._clamped(float(low), float(high))
+        if self._master is not None:
+            self._master.setXRange(low, high, padding=0)
+        else:
+            self._x = (low, high)
+            self._update_scrollbar()
+
+    def show_initial(self, window_s: float = DEFAULT_INITIAL_WINDOW_S) -> None:
+        """Open a log on its last ``window_s`` seconds, like CANoe; a shorter log shows whole."""
+        if self._duration <= 0:
+            self.set_x_range(0.0, 1.0)
+            return
+        pad = self._padding()
+        # Wider than the fit limit would be shrunk around its middle, away from the end.
+        window_s = min(window_s, self._fit_limit)
+        if self._duration <= window_s:
+            self.set_x_range(-pad, self._duration + pad)
+        else:
+            self.set_x_range(self._duration - window_s, self._duration + pad)
+
+    def _fit_range(self) -> tuple[float, float] | None:
+        """At most the fit limit of the log, centred where the view is now."""
+        if self._duration <= 0:
+            # Without a log length the plotted signals decide the span.
+            spans = [(float(item.time[0]), float(item.time[-1])) for item in self.series if len(item.time)]
+            if not spans:
+                return None
+            low, high = min(low for low, _ in spans), max(high for _, high in spans)
+            pad = (high - low) * EDGE_PADDING or 0.5
+            return low - pad, high + pad
+        span = min(self._duration, self._fit_limit)
+        low, high = self._x
+        centre = (low + high) / 2 if high > low else self._duration / 2
+        start = min(max(centre - span / 2, 0.0), self._duration - span)
+        pad = self._padding()
+        return start - pad, start + span + pad
+
+    def fit_x(self, *_args) -> None:
+        """Show the whole log on the time axis, or the fit limit of it around the view."""
+        bounds = self._fit_range()
+        if bounds is not None:
+            self.set_x_range(*bounds)
 
     def fit_y(self) -> None:
         """Autoscale every plot over the time range on screen, sample-and-hold included."""
@@ -497,16 +620,9 @@ class GraphPanel(QWidget):
                 bottom, top = bottom - margin, top + margin
             plot.setYRange(bottom, top, padding=0.05)
 
-    def fit(self, duration: float = 0.0) -> None:
-        """Fit X then Y; without a duration the plotted signals decide the time axis."""
-        if duration <= 0:
-            # The curves hold only what is on screen, so the series decide the span.
-            spans = [(float(item.time[0]), float(item.time[-1])) for item in self.series if len(item.time)]
-            if spans and self._plots:
-                self._plots[0].setXRange(min(low for low, _ in spans), max(high for _, high in spans),
-                                         padding=0.02)
-        else:
-            self.fit_x(duration)
+    def fit(self, *_args) -> None:
+        """Fit X then Y."""
+        self.fit_x()
         self.fit_y()
 
     def zoom(self, factor: float) -> None:
@@ -518,7 +634,7 @@ class GraphPanel(QWidget):
         centre = self.cursor_time[0]
         if not low <= centre <= high:
             centre = (low + high) / 2
-        self._plots[0].setXRange(centre - span / 2, centre + span / 2, padding=0)
+        self.set_x_range(centre - span / 2, centre + span / 2)
 
     def set_cursor(self, seconds: float) -> None:
         """Move the main cursor without echoing :attr:`cursor_moved`."""
@@ -576,7 +692,7 @@ class GraphPanel(QWidget):
         if high > low and not low <= target <= high:
             # Stepping off screen pans the view, so the cursor never walks out of sight.
             shift = target - (high if forward else low)
-            self._plots[0].setXRange(low + shift, high + shift, padding=0)
+            self.set_x_range(low + shift, high + shift)
         self.set_cursor(target)
         self.cursor_moved.emit(target)
         return True
@@ -620,7 +736,7 @@ class GraphPanel(QWidget):
         if width == self._line_width:
             return
         self._line_width = width
-        self._rebuild()
+        self._rebuild_all()
 
     def cursor_width(self) -> int:
         return self._cursor_width
@@ -631,14 +747,14 @@ class GraphPanel(QWidget):
         if width == self._cursor_width:
             return
         self._cursor_width = width
-        self._rebuild()
+        self._rebuild_all()
 
     def apply_theme(self, theme) -> None:
         """Repaint the plots in ``theme``: background, axes, curves and cursors."""
         self._theme = theme
         self.canvas.setBackground(theme.plot_bg)
         self._update_icons()
-        self._rebuild()
+        self._rebuild_all()
 
     def set_languages(self) -> None:
         self._update_language()
@@ -658,63 +774,185 @@ class GraphPanel(QWidget):
                        self.save_image_action, self.copy_image_action):
             action.setEnabled(not empty)
 
-    def _rebuild(self) -> None:
-        self.canvas.clear()
-        self._plots = []
-        self._cursors = [[], []]
-        self._lanes = []
-        first = None
+    def _rebuild_all(self) -> None:
+        """Draw every lane anew (theme or line widths changed); the time range stays."""
+        for view in self._order:
+            self._discard(view)
+        self._order = []
+        self._master = None
+        self._sync()
+
+    def _sync(self) -> None:
+        """Bring the lanes in line with :attr:`plotted`, touching only what changed.
+
+        A lane whose entry is still listed keeps its plot, curves and cursor lines;
+        only new entries get a plot, dropped ones lose theirs, and a reorder moves
+        plots between rows. The time range never moves.
+        """
+        current = {id(view.entry): view for view in self._order}
+        order: list[_LaneView] = []
+        for entry, series in self.plotted:
+            view = current.pop(id(entry), None)
+            if view is None:
+                view = self._create_lane(entry, series)
+            elif view.series is not series:
+                self._replace_curves(view, series)
+            order.append(view)
+        for view in current.values():
+            self._discard(view)
+        if [view.plot for view in order] != self._plots or (order and order[0].plot is not self._master):
+            self._lay_out(order)
+        self._order = order
+        self._plots = [view.plot for view in order]
+        self._lanes = [view.lane for view in order]
+        self._cursors = [[view.cursors[0] for view in order], [view.cursors[1] for view in order]]
+        self._update_delta()
+        self._show_canvas()
+        self._refresh_lanes()
+        self._update_scrollbar()
+
+    def _lay_out(self, order: list[_LaneView]) -> None:
+        """Put the plots in rows in ``order``; the first owns the time axis, the last labels it."""
+        layout = self.canvas.ci
+        for plot in self._plots:
+            if plot in layout.items:
+                layout.removeItem(plot)
+        master = order[0].plot if order else None
+        if master is not self._master:
+            if master is not None:
+                master.setXLink(None)
+                low, high = self._x
+                if high > low:
+                    master.setXRange(low, high, padding=0)
+            self._master = master
         theme = self._theme
-        for index, (entry, series) in enumerate(self.plotted):
-            # The colour belongs to the entry, so hiding a lane never recolours the rest.
-            color = theme.curves[entry.color_index % len(theme.curves)]
-            plot = self.canvas.addPlot(row=index, col=0)
-            plot.showGrid(x=True, y=True, alpha=theme.grid_alpha)
-            plot.setMenuEnabled(False)
-            plot.hideButtons()
-            # No title row: the lane is short, so the signal names the left axis.
-            plot.setContentsMargins(0, 0, 0, 0)
-            plot.layout.setContentsMargins(0, 0, 0, 0)
-            left = plot.getAxis("left")
-            left.setWidth(AXIS_WIDTH)
-            for edge in ("left", "bottom"):
-                axis = plot.getAxis(edge)
-                axis.setTextPen(theme.plot_fg)
-                axis.setPen(theme.plot_fg)
-            self._label_lane(plot, series, color)
-            if index:
+        last = len(order) - 1
+        # pyqtgraph activates the whole grid after every addItem, which resizes every
+        # lane each time; lay the rows out first and activate once.
+        grid = layout.layout
+        grid.activate = lambda: None
+        try:
+            self._place_rows(order, master, theme, last)
+        finally:
+            del grid.activate
+            grid.activate()
+
+    def _place_rows(self, order: list[_LaneView], master, theme, last: int) -> None:
+        layout = self.canvas.ci
+        for row, view in enumerate(order):
+            plot = view.plot
+            layout.addItem(plot, row=row, col=0)
+            if plot is not master and plot.vb.linkedView(pg.ViewBox.XAxis) is not master.vb:
+                plot.setXLink(master)
+            if row:
                 # A rule between lanes: stacked plots otherwise read as one grid.
                 top = plot.getAxis("top")
                 top.setPen(pg.mkPen(theme.grid_line, width=1))
                 top.setStyle(showValues=False, tickLength=0)
                 plot.showAxis("top")
-            self._lanes.append(self._add_curves(plot, series, color) if len(series.time) else None)
-            if first is None:
-                first = plot
-                plot.sigXRangeChanged.connect(
-                    lambda _item, bounds: self.range_changed.emit(float(bounds[0]), float(bounds[1]))
-                )
-                plot.sigXRangeChanged.connect(self._refresh_lanes)
-                plot.vb.sigResized.connect(self._refresh_lanes)
             else:
-                plot.setXLink(first)
-            if index < len(self.plotted) - 1:
-                plot.getAxis("bottom").setStyle(showValues=False)
-            else:
-                plot.setLabel("bottom", self._binder.tr("Time (s)"))
-            for cursor, color_line in ((0, theme.cursor_primary), (1, theme.cursor_secondary)):
-                line = pg.InfiniteLine(
-                    pos=self.cursor_time[cursor], angle=90, movable=True,
-                    pen=pg.mkPen(color_line, width=self._cursor_width),
-                )
-                line.setVisible(self._visible_cursors[cursor])
-                line.sigPositionChanged.connect(lambda moved, c=cursor: self._cursor_dragged(c, moved))
-                plot.addItem(line, ignoreBounds=True)
-                self._cursors[cursor].append(line)
-            self._plots.append(plot)
-        self._update_delta()
-        self._show_canvas()
+                plot.hideAxis("top")
+            bottom = plot.getAxis("bottom")
+            bottom.setStyle(showValues=row == last)
+            plot.setLabel("bottom", self._binder.tr("Time (s)") if row == last else None)
+
+    def _create_lane(self, entry, series) -> _LaneView:
+        theme = self._theme
+        # The colour belongs to the entry, so hiding a lane never recolours the rest.
+        color = theme.curves[entry.color_index % len(theme.curves)]
+        plot = pg.PlotItem()
+        plot.showGrid(x=True, y=True, alpha=theme.grid_alpha)
+        plot.setMenuEnabled(False)
+        plot.hideButtons()
+        # The time axis is set by code and the user only: auto-ranging it on every
+        # new slice of data would chase its own tail, redrawing until a click.
+        plot.vb.disableAutoRange(axis=pg.ViewBox.XAxis)
+        # No title row: the lane is short, so the signal names the left axis.
+        plot.setContentsMargins(0, 0, 0, 0)
+        plot.layout.setContentsMargins(0, 0, 0, 0)
+        plot.getAxis("left").setWidth(AXIS_WIDTH)
+        for edge in ("left", "bottom"):
+            axis = plot.getAxis(edge)
+            axis.setTextPen(theme.plot_fg)
+            axis.setPen(theme.plot_fg)
+        self._label_lane(plot, series, color)
+        self._apply_limits(plot)
+        lane = self._add_curves(plot, series, color) if len(series.time) else None
+        lines = []
+        for cursor, color_line in ((0, theme.cursor_primary), (1, theme.cursor_secondary)):
+            line = pg.InfiniteLine(
+                pos=self.cursor_time[cursor], angle=90, movable=True,
+                pen=pg.mkPen(color_line, width=self._cursor_width),
+            )
+            line.setVisible(self._visible_cursors[cursor])
+            line.sigPositionChanged.connect(lambda moved, c=cursor: self._cursor_dragged(c, moved))
+            plot.addItem(line, ignoreBounds=True)
+            lines.append(line)
+        plot.sigXRangeChanged.connect(lambda _item, bounds, owner=plot: self._x_changed(owner, bounds))
+        plot.vb.sigResized.connect(lambda *_args, owner=plot: owner is self._master and self._refresh_lanes())
+        return _LaneView(entry, series, plot, lane, (lines[0], lines[1]))
+
+    def _replace_curves(self, view: _LaneView, series) -> None:
+        """Same entry, new samples (another log or a new decode): swap the curves only."""
+        if view.lane is not None:
+            for item in (view.lane.curve, view.lane.dashed, view.lane.markers):
+                if item is not None:
+                    view.plot.removeItem(item)
+        theme = self._theme
+        color = theme.curves[view.entry.color_index % len(theme.curves)]
+        self._label_lane(view.plot, series, color)
+        view.lane = self._add_curves(view.plot, series, color) if len(series.time) else None
+        view.series = series
+
+    def _discard(self, view: _LaneView) -> None:
+        plot = view.plot
+        plot.setXLink(None)
+        if plot in self.canvas.ci.items:
+            self.canvas.ci.removeItem(plot)
+        if plot is self._master:
+            self._master = None
+
+    def _x_changed(self, plot, bounds) -> None:
+        """The time axis moved (code, wheel, drag or scroll bar); only the master lane reports it."""
+        if plot is not self._master:
+            return
+        self._x = (float(bounds[0]), float(bounds[1]))
         self._refresh_lanes()
+        self._update_scrollbar()
+        # Panning fires this for every mouse move; the signal panel recomputes once per batch.
+        if not self._range_pending:
+            self._range_pending = True
+            QTimer.singleShot(0, self._emit_range)
+
+    def _emit_range(self) -> None:
+        self._range_pending = False
+        self.range_changed.emit(*self._x)
+
+    def _update_scrollbar(self) -> None:
+        bar = self.time_scrollbar
+        low, high = self._x
+        pad = self._padding()
+        floor, ceiling = -pad, self._duration + pad
+        span = high - low
+        if self._duration <= 0 or not self._plots or span <= 0 or span >= (ceiling - floor) * 0.999:
+            bar.hide()
+            return
+        self._scroll_syncing = True
+        try:
+            bar.setRange(round(floor * SCROLL_UNITS_PER_S), round((ceiling - span) * SCROLL_UNITS_PER_S))
+            bar.setPageStep(max(round(span * SCROLL_UNITS_PER_S), 1))
+            bar.setSingleStep(max(round(span * SCROLL_UNITS_PER_S / 10), 1))
+            bar.setValue(round(low * SCROLL_UNITS_PER_S))
+        finally:
+            self._scroll_syncing = False
+        bar.show()
+
+    def _scrolled(self, value: int) -> None:
+        if self._scroll_syncing:
+            return
+        low, high = self._x
+        start = value / SCROLL_UNITS_PER_S
+        self.set_x_range(start, start + (high - low))
 
     def _add_curves(self, plot, series, color: str) -> _Lane:
         """Items of one lane; :meth:`_refresh_lanes` fills them with what is on screen.

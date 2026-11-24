@@ -238,6 +238,7 @@ class SignalPanel(QWidget):
         self._settings = settings
         self.signals = signals
         self.series_for: Callable[[object], object] | None = None
+        self.pending: Callable[[object], bool] | None = None
         self._cursors = (0.0, 0.0)
         self._measuring = False
         self._range = (0.0, 0.0)
@@ -281,17 +282,29 @@ class SignalPanel(QWidget):
 
     # -- state ---------------------------------------------------------------------
 
-    def set_series_lookup(self, lookup: Callable[[object], object] | None) -> None:
-        """``lookup(ref)`` returns the series for a signal, or ``None`` if the log has none."""
+    def set_series_lookup(self, lookup: Callable[[object], object] | None,
+                          pending: Callable[[object], bool] | None = None) -> None:
+        """``lookup(ref)`` returns the series for a signal, or ``None`` if the log has none;
+        ``pending(ref)`` says it is still being decoded, so it is not greyed out yet."""
         self.series_for = lookup
+        self.pending = pending
         self.refresh_values()
 
-    def set_cursors(self, first: float, second: float, measuring: bool) -> None:
+    def set_cursors(self, first: float, second: float, measuring: bool, *, refresh: bool = True) -> None:
         self._cursors = (first, second)
         if measuring != self._measuring:
             self._measuring = measuring
             self._apply_measure_columns()
-        self.refresh_values()
+        if refresh:
+            self.refresh_values()
+
+    def set_view_state(self, lookup, pending, cursors: tuple[float, float], measuring: bool,
+                       time_range: tuple[float, float]) -> None:
+        """Series lookup, cursors and time range at once: one recomputation instead of three."""
+        self.series_for = lookup
+        self.pending = pending
+        self._range = time_range
+        self.set_cursors(*cursors, measuring)
 
     def set_range(self, low: float, high: float) -> None:
         self._range = (low, high)
@@ -324,7 +337,8 @@ class SignalPanel(QWidget):
             series = self.series_for(entry.ref) if self.series_for else None
             # No samples means the active log does not carry this signal.
             if series is None or not len(series.time):
-                missing.add(id(entry))
+                if series is not None or not (self.pending and self.pending(entry.ref)):
+                    missing.add(id(entry))
                 values[id(entry)] = ("", "", "", "", "", "")
                 continue
             start = series.value_at(first)

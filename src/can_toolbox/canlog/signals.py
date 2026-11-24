@@ -187,6 +187,16 @@ class SignalSource:
         entries.sort(key=lambda entry: (entry.channel, entry.message.casefold(), entry.key))
         return entries
 
+    def has_signal(self, ref: SignalRef) -> bool:
+        """Whether the log carries ``ref`` (its message on its channel, in a DBC); decodes nothing."""
+        codec = self.view.database.codec(ref.key, ref.channel)
+        if codec is None or codec.name != ref.message:
+            return False
+        if ref.signal not in {signal.name for signal in codec.message.signals}:
+            return False
+        rows = self._rows().get(ref.key)
+        return rows is not None and bool(np.any(self.view.frames.channel[rows] == ref.channel))
+
     def series(self, ref: SignalRef) -> SignalSeries:
         codec = self.view.database.codec(ref.key, ref.channel)
         if codec is None or codec.name != ref.message:

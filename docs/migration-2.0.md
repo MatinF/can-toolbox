@@ -115,3 +115,8 @@ Workspaces (`*.cantoolbox.json`) written by 1.0 open unchanged.
 Since 2.0 the graph keeps groups, per-signal visibility and a colour per signal, so the file
 format is version 2. Version 1 files still open: their signals come back as one ungrouped,
 fully visible list. A version 2 file does not open in 2.0.0.
+
+Since 2.4 the trace is always a fixed-position trace at cursor 1. The `trace.mode` key of
+older workspaces is ignored and no longer written, and a workspace may carry a `channels`
+list (the channels chosen per log); files without it load the channels that have a DBC.
+Older releases ignore that key, so the file stays version 3.

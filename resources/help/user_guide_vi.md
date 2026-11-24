@@ -15,7 +15,7 @@ Sáng hoặc Tối), độ dày đường đồ thị, độ dày cursor và đ�
 6. **Mở rộng một frame** (bấm mũi tên, nhấp đúp hoặc phím →) để xem signal đã decode ngay dưới frame đó: tên signal ở cột **Name**, giá trị vật lý hoặc text theo value table ở cột **Data**. Frame không có message trong DBC thì không mở rộng được. Nút **+** và **−** ở cuối thanh lọc, hoặc menu chuột phải, mở hết và thu hết; quá 100.000 dòng sẽ hỏi trước vì mỗi dòng mở ra đều phải decode.
 7. Menu **Hiển thị** bật lại những phần không có trong màn hình mặc định: **Danh sách signal**, **Thống kê** và **Thông tin log**. Nhấp chuột phải vào trace để mở một panel thành cửa sổ riêng, vẽ mọi signal của message, hoặc đưa cursor tới frame đang chọn. Kéo panel trở lại cửa sổ để dock; bố cục được nhớ cho lần sau.
 8. **Thanh lọc** nằm trong panel Trace. Ô lọc nhận ID, khoảng ID và một phần tên, ví dụ `100, 200-2FF, 18FF00x, Engine`; nhấn Enter để áp dụng. **Channel**, **Hướng** và **Error frame** thu hẹp thêm. **Tìm** nhảy tới frame khớp kế tiếp hoặc trước đó.
-9. **Chế độ → Vị trí cố định** chỉ hiện frame mới nhất của mỗi channel và ID. **Thời gian → Tuyệt đối** hiện giờ thực khi log có mốc bắt đầu.
+9. Trace có một dòng cho mỗi channel và ID, hiện frame mới nhất tại hoặc trước cursor 1, giống trace vị trí cố định của CANoe. Kéo cursor sẽ cập nhật các dòng và giữ nguyên dòng đang mở rộng; message chưa xuất hiện hiện màu xám. **Đặt cursor tại đây** trong menu của dòng đưa cursor 1 tới frame đó. **Thời gian → Tuyệt đối** hiện giờ thực khi log có mốc bắt đầu.
 10. **Thống kê** liệt kê số lượng và chu kỳ theo message. **Thông tin log** hiện file, thời điểm bắt đầu, DBC, log của lần export gần nhất và những đối tượng reader bỏ qua, ví dụ marker BLF hoặc frame LIN.
 
 ### Đồ thị
@@ -46,16 +46,21 @@ tối đa 16 plot cùng lúc; danh sách thì không giới hạn.
 
 | Nút | Tác dụng |
 |---|---|
-| **Vừa khung ▾** | Trục X theo toàn bộ log, rồi chỉnh trục Y mọi plot theo khoảng đó; menu có **Vừa trục X** và **Vừa trục Y** |
+| **Vừa khung** / **Vừa trục X** / **Vừa trục Y** | Vừa cả hai trục, chỉ trục thời gian, hoặc chỉ các plot. Vừa khung hiện toàn bộ log, hoặc tối đa 1000 s quanh khung nhìn |
 | **Phóng to / Thu nhỏ** | Co giãn trục thời gian quanh cursor 1 |
-| **Cursor 1 / Cursor 2** | Hiện cursor chính và cursor đo; bật cursor nào thì cursor đó nhảy về giữa khung nhìn |
+| **Cursor 1 / Cursor 2** | Hiện cursor chính và cursor đo; bật cursor nào thì cursor đó nhảy về giữa khung nhìn. **Ctrl+.** chỉ hiện cursor 1, **Ctrl+,** hiện cả hai; bấm lại phím đó để ẩn |
 | **◀ / ▶** | Đưa cursor 1 tới lần đổi giá trị trước hoặc sau của signal đang chọn |
 | **Hiện điểm sample** | Đánh dấu từng sample bằng một chấm, khi mức zoom đủ thưa |
 | **Bỏ plot / Xóa đồ thị** | Gỡ plot đang chọn, hoặc gỡ tất cả |
 | **Ảnh ▾** | Lưu đồ thị thành file PNG, hoặc chép vào clipboard |
 
+Log mở ở 50 s cuối với cursor 1 nằm trên frame cuối; thanh cuộn dưới đồ thị di chuyển dọc
+log, và thu nhỏ dừng ở 1000 s (**Cài đặt → Đồ thị** đổi cả hai). Thêm, bớt hoặc bỏ tích
+signal không làm các plot khác, mức zoom hay cursor thay đổi; mọi signal trong danh sách được
+decode ở nền, dù có tích hay không.
+
 Tên signal nằm trên trục trái của từng plot, theo màu đường vẽ; tooltip hiện tên đầy đủ và
-đơn vị. Di chuyển cursor sẽ chọn frame tương ứng trong trace và ngược lại. Kéo cursor thì
+đơn vị. Di chuyển cursor 1 sẽ cập nhật trace. Kéo cursor thì
 cursor bám vào sample gần nhất của plot đang kéo; giữ **Shift** để đặt tự do. Phím **←** /
 **→** đưa cursor 1 qua từng sample của signal đang chọn. Đoạn đường nét đứt nghĩa là mất
 sample: giá trị bị giữ lâu hơn 1,5 chu kỳ gửi (cycle time trong DBC, hoặc chu kỳ đo được);

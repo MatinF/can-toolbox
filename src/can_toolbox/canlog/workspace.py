@@ -12,7 +12,8 @@ from can_toolbox.canlog.refs import SignalRef
 SUFFIX = ".cantoolbox.json"
 FORMAT = "can-toolbox-workspace"
 # 2: the graph keeps groups, per-signal visibility and colours.
-# 3: several logs can be open at once. Files without "channels" load the
+# 3: several logs can be open at once. The trace "mode" key of older files is
+#    ignored: the trace is always in fixed position at the cursor. Files without "channels" load the
 #    default channels (those with a DBC); older releases ignore the key.
 VERSION = 3
 
@@ -47,7 +48,6 @@ class Workspace:
     channel: int = 0
     direction: str = "all"
     errors: bool = True
-    mode: str = "chronological"
     time: str = "relative"
     signals: tuple[PlottedSignal, ...] = ()
     groups: tuple[SignalGroup, ...] = ()
@@ -114,7 +114,6 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
             "channel": workspace.channel,
             "direction": workspace.direction,
             "errors": workspace.errors,
-            "mode": workspace.mode,
             "time": workspace.time,
         },
         "graph": {
@@ -169,7 +168,6 @@ def load_workspace(path: Path) -> Workspace:
             channel=int(trace.get("channel", 0)),
             direction=str(trace.get("direction", "all")),
             errors=bool(trace.get("errors", True)),
-            mode=str(trace.get("mode", "chronological")),
             time=str(trace.get("time", "relative")),
             signals=tuple(_read_signal(item) for item in graph.get("signals", [])),
             groups=tuple(

@@ -36,6 +36,11 @@ CURSOR_WIDTH_KEY = "graph/cursor_width"
 CURSOR_WIDTHS = (1, 2, 3, 4)
 DEFAULT_CURSOR_WIDTH = 2
 SHOW_SAMPLES_KEY = "graph/show_samples"
+INITIAL_WINDOW_KEY = "graph/initial_window_s"
+DEFAULT_INITIAL_WINDOW_S = 50
+FIT_LIMIT_KEY = "graph/fit_limit_s"
+DEFAULT_FIT_LIMIT_S = 1000
+GRAPH_SECONDS = (1, 1_000_000)
 CACHE_ENABLED_KEY = "cache/enabled"
 CACHE_LIMIT_KEY = "cache/limit_gb"
 DEFAULT_CACHE_LIMIT_GB = 5
@@ -75,6 +80,22 @@ def cursor_width(settings: QSettings) -> int:
 def show_samples(settings: QSettings) -> bool:
     """Whether the graph marks every sample (when the zoom leaves room for it)."""
     return bool(settings.value(SHOW_SAMPLES_KEY, True, type=bool))
+
+
+def _seconds(settings: QSettings, key: str, default: int) -> int:
+    value = settings.value(key, default, type=int)
+    low, high = GRAPH_SECONDS
+    return value if low <= value <= high else default
+
+
+def initial_window_s(settings: QSettings) -> int:
+    """Seconds a newly opened log shows, ending at its last frame."""
+    return _seconds(settings, INITIAL_WINDOW_KEY, DEFAULT_INITIAL_WINDOW_S)
+
+
+def fit_limit_s(settings: QSettings) -> int:
+    """The widest time span Fit or zooming out shows at once."""
+    return _seconds(settings, FIT_LIMIT_KEY, DEFAULT_FIT_LIMIT_S)
 
 
 def cache_enabled(settings: QSettings) -> bool:
@@ -142,6 +163,8 @@ class SettingsDialog(QDialog):
         matlab: str,
         width: int = DEFAULT_LINE_WIDTH,
         cursor: int = DEFAULT_CURSOR_WIDTH,
+        initial_window: int = DEFAULT_INITIAL_WINDOW_S,
+        fit_limit: int = DEFAULT_FIT_LIMIT_S,
         cache: bool = True,
         cache_limit: int = DEFAULT_CACHE_LIMIT_GB,
         cache_store=None,
@@ -178,6 +201,18 @@ class SettingsDialog(QDialog):
                                               current=str(cursor))
         self._row(appearance_form, 2, "Cursor width", self.cursor_width_input)
         layout.addWidget(appearance_card)
+
+        graph_card, graph_form = section(binder, "Graph")
+        self.initial_window_input = self._seconds_input(initial_window)
+        self._row(graph_form, 0, "Initial time window", self.initial_window_input)
+        self.fit_limit_input = self._seconds_input(fit_limit)
+        self._row(graph_form, 1, "Fit shows at most", self.fit_limit_input)
+        graph_hint = binder.widget(QLabel, "A log opens on its last seconds; Fit and zooming out stop at the limit, "
+                                           "so a long log never draws all at once.")
+        graph_hint.setObjectName("hintLabel")
+        graph_hint.setWordWrap(True)
+        graph_form.addWidget(graph_hint, 2, 0, 1, 3)
+        layout.addWidget(graph_card)
 
         loading_card, loading_form = section(binder, "Log Loading")
         self._cache_store = cache_store
@@ -245,6 +280,13 @@ class SettingsDialog(QDialog):
         combo.setCurrentIndex(max(combo.findData(current), 0))
         return combo
 
+    def _seconds_input(self, value: int) -> QSpinBox:
+        box = QSpinBox()
+        box.setRange(*GRAPH_SECONDS)
+        box.setSuffix(" s")
+        box.setValue(value)
+        return box
+
     def _row(self, form, row: int, key: str, widget: QWidget) -> QLabel:
         label = self._binder.widget(QLabel, key)
         label.setBuddy(widget)
@@ -263,6 +305,8 @@ class SettingsDialog(QDialog):
             "line_width": str(self.line_width_input.currentData()),
             "cursor_width": str(self.cursor_width_input.currentData()),
             "matlab": self.matlab_input.text().strip(),
+            "initial_window": str(self.initial_window_input.value()),
+            "fit_limit": str(self.fit_limit_input.value()),
             "cache": "1" if self.cache_input.isChecked() else "0",
             "cache_limit": str(self.cache_limit_input.value()),
         }
@@ -355,6 +399,7 @@ def open_settings(
         parent, binder, gui_language=gui_language, report_language=report_language,
         mode=theme_mode(settings), matlab=matlab_executable(settings),
         width=line_width(settings), cursor=cursor_width(settings),
+        initial_window=initial_window_s(settings), fit_limit=fit_limit_s(settings),
         cache=cache_enabled(settings), cache_limit=cache_limit_gb(settings),
         cache_store=frame_cache(settings, enabled_only=False),
     )
@@ -368,6 +413,8 @@ def open_settings(
     settings.setValue(THEME_KEY, values["theme"])
     settings.setValue(LINE_WIDTH_KEY, int(values["line_width"]))
     settings.setValue(CURSOR_WIDTH_KEY, int(values["cursor_width"]))
+    settings.setValue(INITIAL_WINDOW_KEY, int(values["initial_window"]))
+    settings.setValue(FIT_LIMIT_KEY, int(values["fit_limit"]))
     settings.setValue(CACHE_ENABLED_KEY, values["cache"] == "1")
     settings.setValue(CACHE_LIMIT_KEY, int(values["cache_limit"]))
     application = QApplication.instance()

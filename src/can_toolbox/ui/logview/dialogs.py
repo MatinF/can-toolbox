@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -43,9 +45,13 @@ class DbcDialog(QDialog):
         hint.setObjectName("hintLabel")
         hint.setWordWrap(True)
         layout.addWidget(hint)
-        self.table = QTableWidget(0, 2)
-        self.table.setHorizontalHeaderLabels([self._tr("DBC file"), self._tr("Channel")])
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
+        # The file name is what tells DBCs apart; the folder comes last, in grey.
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels([self._tr("DBC file"), self._tr("Channel"), self._tr("Folder")])
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.table.verticalHeader().hide()
         layout.addWidget(self.table)
@@ -69,10 +75,15 @@ class DbcDialog(QDialog):
     def add_row(self, path: str, channel: int = 0) -> None:
         row = self.table.rowCount()
         self.table.insertRow(row)
-        item = QTableWidgetItem(path)
+        item = QTableWidgetItem(Path(path).name)
         item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
         item.setToolTip(path)
+        item.setData(Qt.ItemDataRole.UserRole, path)
         self.table.setItem(row, 0, item)
+        folder = QTableWidgetItem(str(Path(path).parent))
+        folder.setFlags(folder.flags() & ~Qt.ItemFlag.ItemIsEditable)
+        folder.setToolTip(path)
+        self.table.setItem(row, 2, folder)
         combo = NoWheelComboBox()
         combo.addItem(self._tr("All channels"), 0)
         for number in range(1, MAX_CHANNEL_CHOICES + 1):
@@ -91,7 +102,8 @@ class DbcDialog(QDialog):
 
     def assignments(self) -> list[tuple[str, int]]:
         return [
-            (self.table.item(row, 0).text(), int(self.table.cellWidget(row, 1).currentData()))
+            (str(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)),
+             int(self.table.cellWidget(row, 1).currentData()))
             for row in range(self.table.rowCount())
         ]
 

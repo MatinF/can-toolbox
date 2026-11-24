@@ -208,6 +208,7 @@ class MainWindow(LogViewerWindow):
         if saved:
             self.graph.set_line_width(line_width(self._settings))
             self.graph.set_cursor_width(cursor_width(self._settings))
+            self.apply_graph_settings()
 
     # -- shutdown ------------------------------------------------------------------
 

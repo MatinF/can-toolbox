@@ -16,7 +16,7 @@ executable.
 6. **Expand a frame** (the arrow, double-click or →) to read its decoded signals under it: the signal name in **Name** and its physical value, or the value-table text, in **Data**. Frames without a DBC message have nothing to expand. **Expand All** and **Collapse All** are the **+** and **−** buttons at the end of the filter bar and in the right-click menu; above 100,000 rows they ask first, because every expanded row is decoded.
 7. **View** shows what the first screen leaves out: **Signal Browser**, **Statistics** and **Log Info**. Right-click the trace to open one as its own window, to plot every signal of a message, or to move the cursor to a frame. Drag a panel back onto the window to dock it; the layout comes back next time.
 8. The **filter bar** is part of the Trace panel. It accepts IDs, ranges and name fragments, for example `100, 200-2FF, 18FF00x, Engine`; press Enter to apply. **Channel**, **Direction** and **Errors** narrow the trace further. **Find** jumps to the next or previous matching frame.
-9. **Mode → Fixed position** shows only the newest frame per channel and ID. **Time → Absolute** shows wall-clock time when the log records its start.
+9. The trace has one row per channel and ID, showing its newest frame at or before cursor 1, as CANoe's fixed-position trace does. Moving the cursor updates the rows and keeps expanded rows open; a message that has not appeared yet is greyed. **Set cursor here** in a row's menu moves cursor 1 to its frame. **Time → Absolute** shows wall-clock time when the log records its start.
 10. **Statistics** lists counts and cycle times per message. **Log Info** shows the file, start time, DBCs, the engine log of the last export and anything the reader skipped, such as BLF markers or LIN objects.
 
 ### Graphics
@@ -48,17 +48,21 @@ The graph has its own toolbar:
 
 | Button | Does |
 |---|---|
-| **Fit ▾** | Whole log on the time axis, then rescale every plot to it; the menu holds **Fit X** (time axis only) and **Fit Y** (plots only) |
+| **Fit** / **Fit X** / **Fit Y** | Fit both axes, the time axis only, or the plots only. Fit shows the whole log, or at most 1000 s of it around the view |
 | **Zoom in / out** | Scale the time axis around cursor 1 |
-| **Cursor 1 / Cursor 2** | Show the main cursor and the measurement cursor; switching one on brings it to the middle of the view |
+| **Cursor 1 / Cursor 2** | Show the main cursor and the measurement cursor; switching one on brings it to the middle of the view. **Ctrl+.** shows cursor 1 alone, **Ctrl+,** both; the same shortcut again hides them |
 | **◀ / ▶** | Move cursor 1 to the previous or next time the selected signal changes value |
 | **Show samples** | Mark every sample with a dot, when the zoom leaves room for them |
 | **Remove plot / Clear** | Drop the selected plot, or all of them |
 | **Image ▾** | Save the plots as a PNG, or copy them to the clipboard |
 
+A log opens on its last 50 s with cursor 1 on its last frame; the scroll bar under the graph
+moves along the log, and zooming out stops at 1000 s (**Settings → Graph** changes both).
+Adding, removing or unticking a signal leaves the other plots, the zoom and the cursors as
+they are; every signal in the list is decoded in the background, ticked or not.
+
 Each plot is named on its left axis, in the colour of its curve; the full name and unit are
-in its tooltip. Moving a cursor selects the matching frame in the trace, and selecting a
-frame moves the cursor. A dragged cursor snaps to the nearest sample of the plot it is
+in its tooltip. Moving cursor 1 updates the trace. A dragged cursor snaps to the nearest sample of the plot it is
 dragged in; hold **Shift** to place it freely. **←** / **→** step cursor 1 one sample of the
 selected signal at a time. A dashed stretch of curve means samples went missing: the hold
 lasted more than 1.5 send periods (the DBC cycle time, or the measured one); signals sent on

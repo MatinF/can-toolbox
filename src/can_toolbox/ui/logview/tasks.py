@@ -36,6 +36,28 @@ class Task(QThread):
             self.succeeded.emit(result)
 
 
+def decode_series(source, refs, task: Task | None = None) -> tuple[dict, dict]:
+    """Decode ``refs`` from one log's ``SignalSource`` (Qt-free work).
+
+    Returns ``({ref: series or None}, {ref: error text})``: a signal the log does
+    not carry is ``None``; one that fails to decode is ``None`` too and its error
+    is reported, so it is neither retried forever nor shown as plain absence.
+    """
+    decoded: dict = {}
+    errors: dict = {}
+    for ref in refs:
+        if task is not None and task.cancelled.is_set():
+            break
+        try:
+            decoded[ref] = source.series(ref)
+        except KeyError:
+            decoded[ref] = None  # the log does not carry it
+        except Exception as exc:  # reported in the window, never swallowed
+            decoded[ref] = None
+            errors[ref] = str(exc) or type(exc).__name__
+    return decoded, errors
+
+
 def load_view(path: Path, assignments, task: Task | None = None, *, channels=None, cache=None):
     """Read a log (only ``channels`` when given, through ``cache`` when set), sort it and attach DBCs."""
     from can_toolbox.canlog import open_log
