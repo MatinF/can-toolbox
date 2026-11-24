@@ -158,8 +158,7 @@ def stage_logview(workdir: Path) -> None:
 
     # A log read through the frame cache comes back from it, also for one channel.
     from can_toolbox.canlog import warm_up
-    from can_toolbox.canlog.frame_cache import FrameCache
-    from can_toolbox.canlog.reader import cache_version
+    from can_toolbox.canlog.frame_cache import FrameCache, cache_version
 
     warm_up()
     cache = FrameCache(root / "cache", cache_version())

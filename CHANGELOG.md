@@ -15,6 +15,17 @@ for the procedure.
 - **Long logs open faster.** A log opened once is kept in a cache on disk, so opening it again skips reading the file; the cache follows the file and is rebuilt when the log changes. **Settings → Log Loading** turns it off, sets its size (5 GB by default, oldest logs dropped first) and clears it. Compressed BLF data is now unpacked on several cores.
 - **Load only the buses you debug.** A log loads only the channels that have a DBC, or every channel when a DBC covers all of them. **Channels…** in the Logs tab picks others (with the frame count of each), the status bar says which were loaded, and a workspace remembers the choice. Export writes the loaded channels.
 - The first log after start-up no longer waits for the decoder to compile; that happens in the background once the window is open.
+- **Graphics open like CANoe.** A log opens on its last 50 s with cursor 1 on the last frame, and a scroll bar under the graph moves along the log. **Fit** shows at most 1000 s around what is on screen, and zooming out stops there too, so a long log never draws all at once. Both lengths are in **Settings → Graph**.
+- **Ctrl+.** shows one cursor and **Ctrl+,** two; pressing the same shortcut again hides them.
+- **Fit**, **Fit X** and **Fit Y** are three buttons on the graph toolbar instead of a drop-down.
+
+### Changed
+
+- **Adding, removing or hiding a signal no longer redraws the graph.** The other plots, the zoom and the cursors stay where they are, and every signal in the list (ticked or not) is decoded in the background, so ticking one shows it at once. The graph no longer stutters after a long log loads.
+- **The trace is a fixed-position trace at cursor 1**: one row per channel and ID, showing its newest frame at or before the cursor. Moving the cursor updates the rows and keeps expanded rows open; a message that has not appeared yet stays in its place, greyed. **Breaking:** the **Chronological** mode is gone, and a workspace that saved it opens in fixed position. Clicking a trace row no longer moves the cursor; use **Set cursor here** in its menu.
+- **DBC Files…** lists each DBC by its file name, with the folder beside it.
+- The release history now starts at 1.0.0.
+- **Logs no longer load every bus when your DBCs name channels.** With DBCs assigned only to some channels, the other channels are left out of the trace, the graph and Export (raw BLF/ASC/MF4 cuts included). Open **Channels…** in the Logs tab and press **All** to load everything again for that log; the choice is kept in the workspace. Nothing changes while a DBC is assigned to all channels or none is loaded.
 
 ## [2.3.0] - 2026-11-19
 

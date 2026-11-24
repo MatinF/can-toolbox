@@ -12,8 +12,8 @@ import pytest
 from can_toolbox.canlog import blf
 from can_toolbox.canlog.blf import ReadCancelled, read_blf
 from can_toolbox.canlog.blf_writer import write_blf
-from can_toolbox.canlog.frame_cache import FrameCache
-from can_toolbox.canlog.reader import cache_version, open_log
+from can_toolbox.canlog.frame_cache import FrameCache, cache_version
+from can_toolbox.canlog.reader import open_log
 from can_toolbox.canlog.table import FLAG_ERROR, FrameTable
 
 _COLUMNS = ("time_ns", "arbitration_id", "channel", "dlc", "flags", "offsets", "payload")
@@ -217,11 +217,89 @@ def test_prune_drops_least_recently_used_entries(tmp_path, cache):
     assert cache.entries() == [] and cache.size() == 0
 
 
-def test_cache_never_evicts_the_entry_it_just_wrote(big_blf, cache):
-    cache.limit_bytes = 1
+def test_cache_never_evicts_the_entry_it_just_wrote(big_blf, cache, tmp_path):
+    other = tmp_path / "other.blf"
+    other.write_bytes(big_blf.read_bytes())
+    open_log(other, cache=cache)
+    one = cache.size()
+    cache.limit_bytes = one + one // 2
     log = open_log(big_blf, cache=cache)
     assert not log.warnings
     assert [folder for folder, _, _ in cache.entries()] == [cache.entry_dir(big_blf)]
+
+
+def test_a_failing_cache_write_never_fails_the_read(big_blf, cache, monkeypatch):
+    from can_toolbox.canlog.frame_cache import CacheWriter
+
+    def broken(self, table):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(CacheWriter, "append", broken)
+    log = open_log(big_blf, cache=cache)
+    assert len(log.frames) == 60_000 and not log.cached
+    assert any("not cached" in warning for warning in log.warnings)
+    assert not any(cache.root.iterdir())
+
+
+def test_a_log_larger_than_the_cache_is_not_cached(big_blf, cache):
+    cache.limit_bytes = 100_000
+    log = open_log(big_blf, cache=cache)
+    assert len(log.frames) == 60_000
+    assert any("cache limit" in warning for warning in log.warnings)
+    assert cache.entries() == [] and not any(cache.root.iterdir())
+
+
+def test_zeroed_columns_of_the_right_size_are_not_trusted(big_blf, cache):
+    first = open_log(big_blf, cache=cache)
+    column = cache.entry_dir(big_blf) / "offsets.bin"
+    column.write_bytes(bytes(column.stat().st_size))
+    log = open_log(big_blf, cache=cache)
+    assert not log.cached and any("Frame cache was invalid" in warning for warning in log.warnings)
+    assert_same(log.frames, first.frames)
+
+
+def test_same_size_corruption_inside_a_column_is_not_trusted(big_blf, cache):
+    first = open_log(big_blf, cache=cache)
+    column = cache.entry_dir(big_blf) / "offsets.bin"
+    offsets = np.fromfile(column, np.int64)
+    # Shift one boundary: still ordered, same size and same last offset.
+    offsets[100] += 1 if offsets[101] > offsets[100] else 0
+    offsets[200] -= 1 if offsets[200] > offsets[199] else 0
+    offsets.tofile(column)
+    log = open_log(big_blf, cache=cache)
+    assert not log.cached and any("checksum" in warning for warning in log.warnings)
+    assert_same(log.frames, first.frames)
+
+
+def test_cancel_stops_a_cache_hit(big_blf, cache):
+    open_log(big_blf, cache=cache)
+    with pytest.raises(ReadCancelled):
+        open_log(big_blf, cancel=lambda: True, cache=cache)
+    assert open_log(big_blf, cache=cache).cached  # the entry itself is untouched
+
+
+def test_prune_removes_leftovers_of_killed_writes(big_blf, cache):
+    open_log(big_blf, cache=cache)
+    stale = cache.root / ".tmp-left-behind"
+    stale.mkdir()
+    (stale / "payload.bin").write_bytes(b"x" * 1000)
+    os.utime(stale, (1_000_000, 1_000_000))
+    fresh = cache.root / ".tmp-running"
+    fresh.mkdir()
+    assert cache.size() >= 1000 + sum(size for _, size, _ in cache.entries())
+    cache.prune()
+    assert not stale.exists() and fresh.exists()
+    assert len(cache.entries()) == 1
+
+
+def test_a_rewritten_entry_replaces_the_old_one(big_blf, cache):
+    open_log(big_blf, cache=cache)
+    stat = big_blf.stat()
+    os.utime(big_blf, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
+    open_log(big_blf, cache=cache)
+    assert len(cache.entries()) == 1
+    assert [item.name for item in cache.root.iterdir() if item.name.startswith(".tmp-")] == []
+    assert open_log(big_blf, cache=cache).cached
 
 
 # -- warm-up -----------------------------------------------------------------------

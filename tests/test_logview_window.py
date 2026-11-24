@@ -1306,3 +1306,44 @@ def test_kernels_warm_up_after_the_window_shows(window, monkeypatch, app):
     window.show()
     wait_until(lambda: window.warm_worker is not None and window.warm_worker.isFinished())
     assert "warm-up failed" not in window.info.toPlainText()
+
+
+def test_a_dbc_change_reloads_logs_but_keeps_the_active_one(window, log_files, tmp_path):
+    second = tmp_path / "second.blf"
+    second.write_bytes(log_files[0].read_bytes())
+    _load(window, log_files[0])
+    window.open_log(str(second))
+    wait_until(lambda: not window.is_busy() and len(window.logs) == 2)
+    window.logs.set_active(window.logs.entries[0])
+    _scope_dbc(window, log_files, 2)
+    window.apply_databases()
+    wait_until(lambda: not window.is_busy() and all(len(entry.view.frames) == 40 for entry in window.logs))
+    assert window.logs.active is window.logs.entries[0]
+    assert window.logs.active.name == "drive.blf"
+
+
+def test_a_dbc_change_during_a_load_reaches_that_log(window, log_files):
+    _scope_dbc(window, log_files, 2)
+    window.open_log(str(log_files[0]))
+    window.open_logs([str(log_files[0])])
+    assert window._queue.count(str(log_files[0])) == 1
+    window._queue.clear()
+    _scope_dbc(window, log_files, 0)
+    wait_until(lambda: not window.is_busy() and window.view is not None and len(window.view.frames) == 81)
+    assert window.view.log.channels is None
+
+
+def test_closing_waits_for_a_running_warm_up(window, monkeypatch, app):
+    import can_toolbox.canlog as canlog
+
+    started = []
+
+    def slow_warm_up():
+        started.append(1)
+        time.sleep(0.5)
+
+    monkeypatch.setattr(canlog, "warm_up", slow_warm_up)
+    window._warm_up()
+    wait_until(lambda: started)
+    window.close()
+    assert window.warm_worker.isFinished()

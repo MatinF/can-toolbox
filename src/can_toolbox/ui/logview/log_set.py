@@ -117,13 +117,18 @@ class LogSet(QObject):
     # -- editing -------------------------------------------------------------------
 
     def add(self, path: str, view) -> LogEntry:
-        """Add a log, or replace the frames of one that is already open."""
+        """Add a log and make it active, or replace the frames of one already open.
+
+        A replaced log (a reload) keeps whichever log is active, so reloading
+        several logs in a row does not leave the last one on screen.
+        """
         entry = self.find(path)
         if entry is not None:
             entry.set_view(view)
-        else:
-            entry = LogEntry(str(Path(path)), view)
-            self.entries.append(entry)
+            self.changed.emit()
+            return entry
+        entry = LogEntry(str(Path(path)), view)
+        self.entries.append(entry)
         self.changed.emit()
         self.set_active(entry)
         return entry
