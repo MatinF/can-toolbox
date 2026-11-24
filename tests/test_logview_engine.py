@@ -113,13 +113,44 @@ def test_find_wraps_in_both_directions_and_time_lookup():
     assert view.position_at_time(origin - 1) == 0
 
 
-def test_fixed_mode_keeps_newest_frame_per_channel_and_id():
+def test_fixed_index_shows_the_newest_frame_per_channel_and_id_at_a_time():
     view = LogView(_log(_messages()))
-    latest = view.latest_per_message()
+    fixed = view.fixed_index()
+    origin = view.origin_ns
     # Channel 1: error frame (ID 0), 0x100, 18FF0001x; channel 2: 0x100, 0x200.
-    assert latest.tolist() == [4, 3, 2, 1, 5]
-    early = view.latest_per_message(view.origin_ns + 6_000_000)
-    assert sorted(early.tolist()) == [0, 2]
+    rows, present = fixed.rows_at(origin + 10**12)
+    assert rows.tolist() == [4, 3, 2, 1, 5] and present.all()
+    rows, present = fixed.rows_at(origin + 6_000_000)
+    assert present.tolist() == [False, True, True, False, False]
+    assert rows[present].tolist() == [0, 2]
+    # Rows not seen yet still carry their first frame, so the row keeps its message.
+    assert rows[~present].tolist() == [4, 1, 5]
+    assert fixed.rows_at(origin - 1)[1].tolist() == [False] * 5
+    assert fixed.rows_at(origin)[1].tolist() == [False, True, False, False, False]
+    assert fixed.first_rows().tolist() == [4, 0, 2, 1, 5]
+
+
+def test_fixed_index_follows_the_filter_and_survives_huge_time_spans():
+    view = LogView(_log(_messages()))
+    view.apply(FrameFilter(channels=frozenset({2})))
+    fixed = view.fixed_index()
+    assert len(fixed) == 2
+    assert fixed.rows_at(view.origin_ns + 10**12)[0].tolist() == [1, 5]
+    # Many rows over a long span take the per-row search instead of one combined key.
+    rng = np.random.default_rng(0)
+    times = np.sort(rng.integers(0, 2**61, 5000)).astype(np.int64)
+    pairs = rng.integers(0, 3000, 5000).astype(np.int64)
+    from can_toolbox.canlog.view import FixedIndex
+
+    narrow_times = np.sort(rng.integers(0, 10**12, 5000)).astype(np.int64)
+    for stamps, combined in ((times, False), (narrow_times, True)):
+        index = FixedIndex(stamps, np.arange(5000), pairs)
+        assert (index._key is not None) == combined
+        for moment in (int(stamps[0]) - 1, int(stamps[2500]), int(stamps[-1])):
+            rows, present = index.rows_at(moment)
+            for pair, row, seen in zip(index.pairs.tolist(), rows.tolist(), present.tolist()):
+                mine = np.flatnonzero((pairs == pair) & (stamps <= moment))
+                assert seen == bool(len(mine)) and (not seen or row == int(mine[-1]))
 
 
 def test_statistics_cycle_times(dbcs):

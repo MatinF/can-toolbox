@@ -96,7 +96,7 @@ def wrap_filter_bar(bar: QWidget) -> QScrollArea:
 
 
 class FilterBar(QWidget):
-    """Trace filter, display mode and find controls; owns no log state."""
+    """Trace filter, time display and find controls; owns no log state."""
 
     filter_changed = Signal()
     time_mode_changed = Signal()
@@ -115,10 +115,6 @@ class FilterBar(QWidget):
             self.direction_input.addItem(key, value)
         self.errors_input = QCheckBox()
         self.errors_input.setChecked(True)
-        self.mode_input = NoWheelComboBox()
-        self.mode_input.setMinimumWidth(130)
-        self.mode_input.addItem("Chronological", "chronological")
-        self.mode_input.addItem("Fixed position", "fixed")
         self.time_input = NoWheelComboBox()
         self.time_input.setMinimumWidth(110)
         self.time_input.addItem("Relative", "relative")
@@ -151,7 +147,6 @@ class FilterBar(QWidget):
         self._add_labeled(layout, "Direction", self.direction_input)
         layout.addWidget(self.errors_input)
         layout.addSpacing(8)
-        self._add_labeled(layout, "Mode", self.mode_input, labelled=False)
         self._add_labeled(layout, "Time", self.time_input, labelled=False)
         layout.addSpacing(8)
         self._add_labeled(layout, "Find", self.find_input, 2, labelled=False)
@@ -163,7 +158,7 @@ class FilterBar(QWidget):
 
         self.filter_input.returnPressed.connect(self.filter_changed)
         self.filter_input.textChanged.connect(lambda text: self.filter_changed.emit() if not text else None)
-        for combo in (self.channel_input, self.direction_input, self.mode_input):
+        for combo in (self.channel_input, self.direction_input):
             combo.currentIndexChanged.connect(self.filter_changed)
         self.errors_input.toggled.connect(self.filter_changed)
         self.time_input.currentIndexChanged.connect(self.time_mode_changed)
@@ -199,9 +194,6 @@ class FilterBar(QWidget):
             include_errors=self.errors_input.isChecked(),
         )
 
-    def mode(self) -> str:
-        return str(self.mode_input.currentData())
-
     def time_mode(self) -> str:
         return str(self.time_input.currentData())
 
@@ -215,16 +207,15 @@ class FilterBar(QWidget):
 
     def set_controls_enabled(self, enabled: bool) -> None:
         for widget in (self.filter_input, self.channel_input, self.direction_input, self.errors_input,
-                       self.mode_input, self.time_input, self.find_input, self.find_prev_button,
+                       self.time_input, self.find_input, self.find_prev_button,
                        self.find_next_button, self.expand_button, self.collapse_button):
             widget.setEnabled(enabled)
 
-    def restore_display_modes(self, mode: str, time_mode: str) -> None:
-        """Workspace display modes, applied before the log is read."""
-        for combo, value in ((self.mode_input, mode), (self.time_input, time_mode)):
-            index = combo.findData(value)
-            if index >= 0:
-                combo.setCurrentIndex(index)
+    def restore_time_mode(self, time_mode: str) -> None:
+        """The workspace's time display, applied before the log is read."""
+        index = self.time_input.findData(time_mode)
+        if index >= 0:
+            self.time_input.setCurrentIndex(index)
 
     def restore_filters(self, text: str, channel: int, direction: str, errors: bool) -> None:
         widgets = (self.channel_input, self.direction_input, self.errors_input, self.filter_input)
@@ -244,8 +235,6 @@ class FilterBar(QWidget):
         self.errors_input.setText(tr("Errors"))
         for index, key in enumerate(("All", "Rx", "Tx")):
             self.direction_input.setItemText(index, tr(key))
-        self.mode_input.setItemText(0, tr("Chronological"))
-        self.mode_input.setItemText(1, tr("Fixed position"))
         self.time_input.setItemText(0, tr("Relative"))
         self.time_input.setItemText(1, tr("Absolute"))
         if self.channel_input.count():

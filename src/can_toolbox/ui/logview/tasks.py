@@ -36,6 +36,19 @@ class Task(QThread):
             self.succeeded.emit(result)
 
 
+def decode_series(source, refs, task: Task | None = None) -> dict:
+    """Decode ``refs`` from one log's ``SignalSource``: ``{ref: series or None}`` (Qt-free work)."""
+    decoded = {}
+    for ref in refs:
+        if task is not None and task.cancelled.is_set():
+            break
+        try:
+            decoded[ref] = source.series(ref)
+        except KeyError:
+            decoded[ref] = None  # the log does not carry it
+    return decoded
+
+
 def load_view(path: Path, assignments, task: Task | None = None, *, channels=None, cache=None):
     """Read a log (only ``channels`` when given, through ``cache`` when set), sort it and attach DBCs."""
     from can_toolbox.canlog import open_log

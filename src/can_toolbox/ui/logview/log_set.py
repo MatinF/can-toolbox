@@ -16,6 +16,9 @@ class LogEntry:
     view: object  # LogView
     source: object | None = None  # SignalSource, created on first use
     series: dict = field(default_factory=dict)  # SignalRef -> SignalSeries | None
+    # What the graph showed when another log became active or this one was reloaded:
+    # x-range and cursors.
+    graph_state: tuple | None = None
 
     @property
     def name(self) -> str:
@@ -80,6 +83,8 @@ class LogSet(QObject):
     """
 
     changed = Signal()
+    # Fires just before another log becomes active, while the old one still is.
+    active_changing = Signal()
     active_changed = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
@@ -148,6 +153,7 @@ class LogSet(QObject):
             return
         if entry is self._active:
             return
+        self.active_changing.emit()
         self._active = entry
         self.active_changed.emit()
 

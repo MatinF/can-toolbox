@@ -184,11 +184,12 @@ class LogView:
         self.rows = self.order[frame_filter.mask(self.frames, self.order, self._names)]
         return self.rows
 
-    def find(self, query: FrameQuery, start: int, forward: bool = True) -> int:
-        """Position in :attr:`rows` of the next match after ``start`` (wrapping), or -1."""
-        if not query or not len(self.rows):
+    def find(self, query: FrameQuery, start: int, forward: bool = True, rows: np.ndarray | None = None) -> int:
+        """Position in ``rows`` (default :attr:`rows`) of the next match after ``start`` (wrapping), or -1."""
+        rows = self.rows if rows is None else np.asarray(rows)
+        if not query or not len(rows):
             return -1
-        hits = np.flatnonzero(query.mask(self.frames, self.rows, self._names))
+        hits = np.flatnonzero(query.mask(self.frames, rows, self._names))
         if not len(hits):
             return -1
         if forward:
@@ -202,17 +203,9 @@ class LogView:
         times = self.frames.time_ns[self.rows]
         return max(int(np.searchsorted(times, time_ns, side="right")) - 1, 0)
 
-    def latest_per_message(self, upto_ns: int | None = None) -> np.ndarray:
-        """Rows of the newest frame per (channel, ID) for a fixed-position trace, sorted by channel and ID."""
-        rows = self.rows
-        if upto_ns is not None:
-            rows = rows[self.frames.time_ns[rows] <= upto_ns]
-        if not len(rows):
-            return rows
-        # np.unique returns pairs sorted by channel, IDE and ID; on the reversed
-        # rows its first occurrence is the newest frame.
-        _, first = np.unique(self._pairs[rows][::-1], return_index=True)
-        return rows[::-1][first]
+    def fixed_index(self) -> FixedIndex:
+        """A fixed-position trace over the filtered rows: one row per channel and ID."""
+        return FixedIndex(self.frames.time_ns, self.rows, self._pairs[self.rows])
 
     def statistics(self) -> list[MessageStats]:
         rows = self.rows
@@ -247,6 +240,65 @@ class LogView:
                 )
             )
         return result
+
+
+class FixedIndex:
+    """Fixed-position trace rows: one per (channel, ID), in channel, IDE and ID order.
+
+    :meth:`rows_at` answers which frame each row shows at a moment: the newest
+    one at or before it. Built once per filter, so moving the cursor costs one
+    binary search per row, not a pass over the log.
+    """
+
+    def __init__(self, time_ns: np.ndarray, rows: np.ndarray, pairs: np.ndarray) -> None:
+        rows = np.asarray(rows, np.int64)
+        # Rows arrive in time order; a stable sort by pair keeps that order inside each pair.
+        order = np.argsort(pairs, kind="stable")
+        self._rows = rows[order]
+        sorted_pairs = np.asarray(pairs)[order]
+        self.pairs, self._starts = np.unique(sorted_pairs, return_index=True)
+        self._starts = self._starts.astype(np.int64)
+        times = np.asarray(time_ns)[self._rows].astype(np.int64)
+        self._times = times
+        count = len(self.pairs)
+        self._key = None
+        if count and len(times):
+            self._origin = int(times.min())
+            self._span = int(times.max()) - self._origin + 1
+            if count * (self._span + 1) < 2**62:
+                # One sorted key over (row, time) answers every row in one search.
+                group = np.repeat(np.arange(count, dtype=np.int64), np.diff(np.append(self._starts, len(times))))
+                self._key = group * (self._span + 1) + (times - self._origin)
+
+    def __len__(self) -> int:
+        return len(self.pairs)
+
+    def first_rows(self) -> np.ndarray:
+        """The first frame of every row; what a row shows before its frame appears."""
+        return self._rows[self._starts] if len(self.pairs) else np.zeros(0, np.int64)
+
+    def rows_at(self, time_ns: int) -> tuple[np.ndarray, np.ndarray]:
+        """``(rows, present)``: the newest frame at or before ``time_ns`` per row.
+
+        A row whose first frame comes later is not ``present``; it carries that
+        first frame so the row can still name its message.
+        """
+        count = len(self.pairs)
+        if not count:
+            return np.zeros(0, np.int64), np.zeros(0, np.bool_)
+        ends = np.append(self._starts[1:], len(self._rows))
+        if self._key is not None:
+            local = min(max(int(time_ns) - self._origin, -1), self._span)
+            queries = np.arange(count, dtype=np.int64) * (self._span + 1) + local
+            positions = np.searchsorted(self._key, queries, side="right") - 1
+        else:
+            positions = np.asarray([
+                start + int(np.searchsorted(self._times[start:end], time_ns, side="right")) - 1
+                for start, end in zip(self._starts.tolist(), ends.tolist())
+            ], np.int64)
+        present = (positions >= self._starts) & (positions < ends)
+        return np.where(present, self._rows[np.clip(positions, 0, len(self._rows) - 1)],
+                        self._rows[self._starts]), present
 
 
 def format_id(arbitration_id: int, extended: bool) -> str:

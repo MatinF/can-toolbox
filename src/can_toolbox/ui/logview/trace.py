@@ -21,10 +21,14 @@ def number_text(value) -> str:
 
 
 class TraceModel(QAbstractItemModel):
-    """Virtual tree over a :class:`LogView`.
+    """Virtual tree over a :class:`LogView`, in fixed position: one row per channel and ID.
 
-    Top level is one row per frame, formatted only when painted. Expanding a
-    frame decodes it and lists its signals; the decode is cached per frame.
+    Each row shows the newest frame of its message at the cursor and is
+    formatted only when painted; a message that has not appeared yet keeps
+    its row, greyed and without data. Moving the cursor swaps the frames under
+    the rows (:meth:`update_rows`) without resetting the model, so expanded
+    rows and the selection stay. Expanding a row decodes its frame; the
+    decode is cached per frame.
     """
 
     def __init__(self, parent=None) -> None:
@@ -35,24 +39,72 @@ class TraceModel(QAbstractItemModel):
         self.headers = list(COLUMNS)
         self._mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self._decoded: dict[int, list] = {}
+        # Per row: whether its frame is at or before the cursor (None: all are).
+        self.present = None
 
-    def set_rows(self, view, rows) -> None:
+    def set_rows(self, view, rows, present=None) -> None:
         self.beginResetModel()
         self.view = view
         self.rows = rows
+        self.present = present
         self._decoded = {}
         self.endResetModel()
 
-    # -- signals of one frame ------------------------------------------------------
+    def update_rows(self, rows, present=None) -> None:
+        """Show other frames under the same rows (the cursor moved); keeps expansion and selection."""
+        import numpy as np
 
-    def signals_at(self, position: int) -> list:
-        """Decoded signals of the frame at ``position``, decoded on first use."""
-        row = self.frame_row(position)
+        if self.rows is None or len(rows) != len(self.rows):
+            self.set_rows(self.view, rows, present)
+            return
+        old_rows, old_present = self.rows, self.present
+        count = len(rows)
+        was = np.ones(count, np.bool_) if old_present is None else np.asarray(old_present, np.bool_)
+        now = np.ones(count, np.bool_) if present is None else np.asarray(present, np.bool_)
+        changed = np.flatnonzero((np.asarray(old_rows) != np.asarray(rows)) | (was != now))
+        if not len(changed):
+            return
+        # A row whose signals are listed may list a different number of them now
+        # (multiplexed messages): only a layout change tells the view that.
+        regrown = any(
+            int(old_rows[position]) in self._decoded
+            and len(self._decode_cached(int(old_rows[position])))
+            != len(self._decode_cached(int(rows[position])))
+            for position in changed.tolist()
+        )
+        if regrown:
+            self.layoutAboutToBeChanged.emit()
+        self.rows = rows
+        self.present = present
+        if regrown:
+            self.layoutChanged.emit()
+            return
+        last = len(COLUMNS) - 1
+        self.dataChanged.emit(self.index(int(changed.min()), 0), self.index(int(changed.max()), last))
+        for position in changed.tolist():
+            if int(old_rows[position]) in self._decoded:
+                parent = self.index(position, 0)
+                count = self.rowCount(parent)
+                if count:
+                    self.dataChanged.emit(self.index(0, 0, parent), self.index(count - 1, last, parent))
+
+    def is_present(self, position: int) -> bool:
+        return self.present is None or bool(self.present[position])
+
+    def _decode_cached(self, row: int) -> list:
         cached = self._decoded.get(row)
         if cached is None:
             cached = self._decode(row)
             self._decoded[row] = cached
         return cached
+
+    # -- signals of one frame ------------------------------------------------------
+
+    def signals_at(self, position: int) -> list:
+        """Decoded signals of the frame at ``position``, decoded on first use."""
+        if not self.is_present(position):
+            return []
+        return self._decode_cached(self.frame_row(position))
 
     def _decode(self, row: int) -> list:
         from can_toolbox.canlog.database import decode_frame
@@ -65,7 +117,7 @@ class TraceModel(QAbstractItemModel):
 
     def has_signals(self, position: int) -> bool:
         """Whether the frame is one a DBC describes; no decoding needed to tell."""
-        if self.view is None:
+        if self.view is None or not self.is_present(position):
             return False
         return bool(self.view.message_name(self.frame_row(position)))
 
@@ -126,6 +178,11 @@ class TraceModel(QAbstractItemModel):
         row = int(self.rows[index.row()])
         flags = int(frames.flags[row])
         column = index.column()
+        present = self.is_present(index.row())
+        if not present and role == Qt.ItemDataRole.DisplayRole and column in (0, 4, 5, 6, 7):
+            return ""  # the message has not appeared yet at the cursor
+        if not present and role == Qt.ItemDataRole.ForegroundRole:
+            return QColor(app_theme.current_theme().disabled_text)
         if role == Qt.ItemDataRole.DisplayRole:
             if column == 0:
                 return self._time_text(int(frames.time_ns[row]))
