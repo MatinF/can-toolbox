@@ -105,6 +105,8 @@ class LogViewerWindow(QMainWindow):
         self.warm_worker: Task | None = None
         # Channels the user chose per log path; a log not listed loads the default.
         self.channel_choices: dict[str, frozenset[int]] = {}
+        # The DBC set the running load was started with.
+        self._loading_dbcs: list[tuple[str, int]] = []
         # Superseded statistics threads stay referenced until they finish; a
         # QThread destroyed while running aborts the process.
         self._retired: list[Task] = []
@@ -638,7 +640,11 @@ class LogViewerWindow(QMainWindow):
 
     def open_logs(self, paths) -> None:
         """Open several logs: one worker at a time, in the order they were given."""
-        queued = [str(Path(path)) for path in paths if path]
+        queued = []
+        for path in paths:
+            # A log already waiting is read once, at its first place in the queue.
+            if path and str(Path(path)) not in queued and str(Path(path)) not in self._queue:
+                queued.append(str(Path(path)))
         if not queued:
             return
         if self.is_busy():
@@ -661,6 +667,7 @@ class LogViewerWindow(QMainWindow):
         from can_toolbox.ui.settings_dialog import frame_cache
 
         assignments = self._assignments()
+        self._loading_dbcs = list(self.dbc_assignments)
         log_path = Path(self.log_path)
         channels = self.channels_for(self.log_path)
         cache = frame_cache(self._settings)
@@ -709,6 +716,14 @@ class LogViewerWindow(QMainWindow):
             self.open_log(entry.path)
 
     def _on_loaded(self, view) -> None:
+        if self._loading_dbcs != self.dbc_assignments:
+            # The DBCs changed while this log was read: give it the current set,
+            # and read it again if that changes which channels it should hold.
+            from can_toolbox.canlog.database import LogDatabase
+
+            view.set_database(LogDatabase.load(self._assignments()))
+            if self.channels_for(self.log_path) != view.log.channels and self.log_path not in self._queue:
+                self._queue.insert(0, self.log_path)
         self.logs.add(self.log_path, view)
         self._settings.setValue(SETTINGS_PREFIX + "last_logs", json.dumps(self.logs.paths()))
         # A reload of the log already shown changes no active entry, so bind again here.
@@ -1198,4 +1213,8 @@ class LogViewerWindow(QMainWindow):
         self._save_window_state()
         if self.is_busy():
             self.stop_workers()
+        if self.warm_worker is not None:
+            # Compiling cannot be interrupted, and a QThread destroyed while it
+            # runs aborts the process: let it finish.
+            self.warm_worker.wait()
         event.accept()

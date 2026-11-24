@@ -93,8 +93,7 @@ def frame_cache(settings: QSettings, *, enabled_only: bool = True):
     if enabled_only and not cache_enabled(settings):
         return None
     from can_toolbox.app_paths import cache_directory
-    from can_toolbox.canlog.frame_cache import FrameCache
-    from can_toolbox.canlog.reader import cache_version
+    from can_toolbox.canlog.frame_cache import FrameCache, cache_version
 
     return FrameCache(cache_directory(), cache_version(), cache_limit_gb(settings) * 1024**3)
 

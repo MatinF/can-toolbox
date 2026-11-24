@@ -21,16 +21,6 @@ from can_toolbox.canlog.table import (
 )
 
 SUPPORTED_SUFFIXES = (".blf", ".asc", ".mf4", ".trc", ".log", ".csv")
-# Bump when any reader returns different frames for the same file: cached logs
-# written by an older reader are then read again.
-READER_VERSION = 1
-
-
-def cache_version() -> str:
-    """What a cached log must have been written by; a new release always reads logs again."""
-    from can_toolbox import __version__
-
-    return f"{READER_VERSION}/{__version__}"
 # What ``LogFile.format`` reports per suffix; BLF and CSV are named by their readers.
 _FORMAT_NAMES = {".asc": "ASC", ".mf4": "MF4", ".trc": "TRC", ".log": "candump"}
 # "can0", "vcan1", "slcan2": the bus number the interface name ends with.
@@ -96,21 +86,50 @@ def open_log(
             writer = cache.writer(path)
         except OSError as exc:
             notes.append(f"Frame cache is not writable ({exc}); the log is not cached")
+    store = _CacheFeed(writer, notes)
     try:
-        frames, format_name, warnings, counts = _read(path, suffix, progress, cancel, channels, writer)
-        if writer is not None:
+        frames, format_name, warnings, counts = _read(path, suffix, progress, cancel, channels, store)
+        if store.writer is not None:
             try:
-                writer.commit(frames.start_time, format_name, warnings)
+                store.writer.commit(frames.start_time, format_name, warnings)
             except OSError as exc:
                 notes.append(f"Frame cache could not be written ({exc}); the log is not cached")
     except BaseException:
-        if writer is not None:
-            writer.abort()
+        store.abort()
         raise
     return LogFile(path, frames, format_name, (*warnings, *notes), counts, channels)
 
 
-def _read(path, suffix, progress, cancel, channels, writer):
+class _CacheFeed:
+    """Hands chunks to a cache writer; a failing cache never fails the read, it is dropped with a note."""
+
+    def __init__(self, writer, notes: list[str]) -> None:
+        self.writer = writer
+        self._notes = notes
+
+    def append(self, table: FrameTable) -> None:
+        if self.writer is None:
+            return
+        from can_toolbox.canlog.frame_cache import CacheSkipped
+
+        try:
+            self.writer.append(table)
+        except CacheSkipped as exc:
+            self._drop(f"The log is not cached: {exc}")
+        except OSError as exc:
+            self._drop(f"Frame cache could not be written ({exc}); the log is not cached")
+
+    def _drop(self, note: str) -> None:
+        self._notes.append(note)
+        self.abort()
+
+    def abort(self) -> None:
+        if self.writer is not None:
+            self.writer.abort()
+            self.writer = None
+
+
+def _read(path, suffix, progress, cancel, channels, store):
     """Frames (only ``channels``), format name, warnings and per-channel counts of the whole file."""
     from can_toolbox.canlog.frame_cache import channel_counts
 
@@ -120,8 +139,7 @@ def _read(path, suffix, progress, cancel, channels, writer):
         def sink(table: FrameTable) -> None:
             for number, count in channel_counts(table.channel).items():
                 counts[number] = counts.get(number, 0) + count
-            if writer is not None:
-                writer.append(table)
+            store.append(table)
 
         frames, info = read_blf(path, progress=progress, cancel=cancel, channels=channels, sink=sink)
         warnings = []
@@ -143,8 +161,7 @@ def _read(path, suffix, progress, cancel, channels, writer):
         # PEAK TRC traces and candump logs.
         frames = read_with_python_can(path, progress=progress, cancel=cancel)
         format_name = _FORMAT_NAMES[suffix]
-    if writer is not None:
-        writer.append(frames)
+    store.append(frames)
     counts = channel_counts(frames.channel)
     if channels is not None:
         frames = frames.take(np.isin(frames.channel, np.asarray(sorted(channels), np.int64)))
