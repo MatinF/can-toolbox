@@ -41,6 +41,8 @@ class TraceModel(QAbstractItemModel):
         self._decoded: dict[int, list] = {}
         # Per row: whether its frame is at or before the cursor (None: all are).
         self.present = None
+        # Child counts the view was told, per top-level row: what a frame swap must match.
+        self._reported: dict[int, int] = {}
 
     def set_rows(self, view, rows, present=None) -> None:
         self.beginResetModel()
@@ -48,6 +50,7 @@ class TraceModel(QAbstractItemModel):
         self.rows = rows
         self.present = present
         self._decoded = {}
+        self._reported = {}
         self.endResetModel()
 
     def update_rows(self, rows, present=None) -> None:
@@ -64,20 +67,27 @@ class TraceModel(QAbstractItemModel):
         changed = np.flatnonzero((np.asarray(old_rows) != np.asarray(rows)) | (was != now))
         if not len(changed):
             return
-        # A row whose signals are listed may list a different number of them now
-        # (multiplexed messages): only a layout change tells the view that.
-        regrown = any(
-            int(old_rows[position]) in self._decoded
-            and len(self._decode_cached(int(old_rows[position])))
-            != len(self._decode_cached(int(rows[position])))
-            for position in changed.tolist()
-        )
-        if regrown:
-            self.layoutAboutToBeChanged.emit()
         self.rows = rows
         self.present = present
+        # A row whose children the view has seen may now have another number of them
+        # (a multiplexed message, or a message not there yet at the cursor): only a
+        # layout change tells the view that.
+        regrown = [position for position in changed.tolist()
+                   if position in self._reported and self._child_count(position) != self._reported[position]]
         if regrown:
+            self.rows, self.present = old_rows, old_present
+            self.layoutAboutToBeChanged.emit()
+            self.rows, self.present = rows, present
+            stale = []
+            for index in self.persistentIndexList():
+                parent = index.parent()
+                if parent.isValid() and parent.row() in regrown and index.row() >= self._child_count(parent.row()):
+                    stale.append(index)
+            self.changePersistentIndexList(stale, [QModelIndex()] * len(stale))
+            for position in regrown:
+                self._reported[position] = self._child_count(position)
             self.layoutChanged.emit()
+            self._trim_cache()
             return
         last = len(COLUMNS) - 1
         self.dataChanged.emit(self.index(int(changed.min()), 0), self.index(int(changed.max()), last))
@@ -87,6 +97,16 @@ class TraceModel(QAbstractItemModel):
                 count = self.rowCount(parent)
                 if count:
                     self.dataChanged.emit(self.index(0, 0, parent), self.index(count - 1, last, parent))
+        self._trim_cache()
+
+    def _child_count(self, position: int) -> int:
+        return len(self.signals_at(position))
+
+    def _trim_cache(self) -> None:
+        """Keep decoded signals only for frames on screen once the cache grows; a drag adds many."""
+        if len(self._decoded) > 4096:
+            shown = {int(row) for row in self.rows}
+            self._decoded = {row: value for row, value in self._decoded.items() if row in shown}
 
     def is_present(self, position: int) -> bool:
         return self.present is None or bool(self.present[position])
@@ -149,7 +169,9 @@ class TraceModel(QAbstractItemModel):
             return len(self.rows)
         if parent.internalId() or parent.column():
             return 0
-        return len(self.signals_at(parent.row()))
+        count = len(self.signals_at(parent.row()))
+        self._reported[parent.row()] = count
+        return count
 
     def hasChildren(self, parent=QModelIndex()) -> bool:
         if not parent.isValid():

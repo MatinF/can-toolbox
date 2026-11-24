@@ -118,6 +118,7 @@ class LogViewerWindow(QMainWindow):
         self._decode_queue: list = []
         self._decoding: set = set()
         self._fixed = None  # FixedIndex of the trace
+        self._closing = False
         self._pending_workspace = None
         self._engine_log: list[str] = []
         self._status: tuple[str, dict] = ("Open a BLF, ASC or MF4 log.", {})
@@ -727,9 +728,9 @@ class LogViewerWindow(QMainWindow):
             self.open_log(entry.path)
 
     def _on_loaded(self, view) -> None:
-        active = self.logs.active
-        if active is not None and active.path == str(Path(self.log_path)):
-            # Reloading the log on screen keeps its zoom and cursors.
+        if self.logs.active is not None:
+            # The window binds the active log again below; it keeps its zoom and
+            # cursors whether it or another log was (re)loaded.
             self._remember_graph_state()
         if self._loading_dbcs != self.dbc_assignments:
             # The DBCs changed while this log was read: give it the current set,
@@ -1119,7 +1120,7 @@ class LogViewerWindow(QMainWindow):
         query = FrameQuery.parse(self.filters.find_input.text())
         selected = self.trace.currentIndex()
         current = _frame_index(selected).row() if selected.isValid() else -1
-        position = self.view.find(query, current, forward, rows=self.model.rows)
+        position = self.view.find(query, current, forward, rows=self.model.rows, where=self.model.present)
         if position < 0:
             self._set_status("No frame matches {query}.", query=self.filters.find_input.text())
             return
@@ -1186,21 +1187,37 @@ class LogViewerWindow(QMainWindow):
         source = entry.signal_source()
         self._decoding = set(refs)
         worker = Task(lambda task: decode_series(source, refs, task))
-        worker.succeeded.connect(lambda decoded: self._on_decoded(entry, source, decoded))
-        worker.failed.connect(lambda message: self._set_status("Cannot decode signals: {error}", error=message))
+        worker.succeeded.connect(lambda result: self._on_decoded(entry, source, *result))
+        worker.failed.connect(lambda message: self._on_decode_failed(entry, source, refs, message))
         worker.finished.connect(self._decode_finished)
         self.decode_worker = worker
         worker.start()
 
-    def _on_decoded(self, entry, source, decoded: dict) -> None:
+    def _on_decoded(self, entry, source, decoded: dict, errors: dict) -> None:
         # A reload or a DBC change replaced the source meanwhile: this result is stale.
-        if entry in self.logs.entries and entry.source is source:
-            entry.series.update(decoded)
-            if entry is self.logs.active:
-                self._refresh_graph()
+        if entry not in self.logs.entries or entry.source is not source:
+            return
+        entry.series.update(decoded)
+        if errors:
+            ref, error = next(iter(errors.items()))
+            self._set_status("Cannot decode {signal}: {error}", signal=ref.signal, error=error)
+        if entry is self.logs.active:
+            self._refresh_graph()
+
+    def _on_decode_failed(self, entry, source, refs, message: str) -> None:
+        if entry not in self.logs.entries or entry.source is not source:
+            return  # the log changed under the worker; the new source decodes again
+        # Mark the batch as done so it is not queued again and again.
+        for ref in refs:
+            entry.series.setdefault(ref, None)
+        self._set_status("Cannot decode signals: {error}", error=message)
+        if entry is self.logs.active:
+            self._refresh_graph()
 
     def _decode_finished(self) -> None:
         self._decoding = set()
+        if self._closing:
+            return
         # Whatever the stale result left undecoded is asked for again.
         self._request_decode()
 
@@ -1323,8 +1340,15 @@ class LogViewerWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._save_window_state()
+        self._closing = True
+        self._decode_queue.clear()
         if self.is_busy():
             self.stop_workers()
+        for worker in (self.decode_worker, self.stats_worker):
+            # A QThread destroyed while it runs aborts the process: stop it and wait.
+            if worker is not None and worker.isRunning():
+                worker.cancelled.set()
+                worker.wait()
         if self.warm_worker is not None:
             # Compiling cannot be interrupted, and a QThread destroyed while it
             # runs aborts the process: let it finish.

@@ -1,4 +1,5 @@
 """CANoe-style graph behaviour on long logs: stable lanes, bounded views, cursor shortcuts."""
+# ruff: noqa: F811 - the window fixtures are imported from test_logview_window and requested by name
 
 from __future__ import annotations
 
@@ -40,7 +41,7 @@ def long_log(tmp_path):
 
 
 @pytest.fixture
-def window(app, settings, legacy, long_log):  # noqa: F811 - fixtures imported above
+def window(app, settings, legacy, long_log):
     import json
 
     from can_toolbox.ui.main_window import MainWindow
@@ -191,7 +192,7 @@ def test_shortcuts_switch_between_one_two_and_no_cursor(window):
     assert graph.cursor_mode() == "none"
 
 
-def test_graph_settings_change_the_initial_window_and_fit_limit(window, settings, long_log):  # noqa: F811
+def test_graph_settings_change_the_initial_window_and_fit_limit(window, settings, long_log):
     from can_toolbox.ui.settings_dialog import SettingsDialog, fit_limit_s, initial_window_s
 
     assert initial_window_s(settings) == 50 and fit_limit_s(settings) == 1000
@@ -235,3 +236,57 @@ def test_reloading_the_log_on_screen_keeps_its_view_and_cursors(window):
     window.reload_log(window.logs.active)
     wait_until(lambda: not window.is_busy() and not window.is_decoding() and graph._plots)
     assert graph.x_range() == pytest.approx((500.0, 560.0)) and graph.cursor_time[0] == 530.0
+
+
+def test_reloading_another_log_leaves_the_view_of_the_one_on_screen(window, long_log, tmp_path):
+    second = tmp_path / "second.blf"
+    second.write_bytes(long_log[0].read_bytes())
+    graph = window.graph
+    window.open_log(str(second))
+    wait_until(lambda: not window.is_busy() and len(window.logs) == 2)
+    graph.set_x_range(300.0, 340.0)
+    graph.set_cursor(320.0)
+    window.reload_log(window.logs.entries[0])
+    wait_until(lambda: not window.is_busy())
+    assert window.logs.active.name == "second.blf"
+    assert graph.x_range() == pytest.approx((300.0, 340.0)) and graph.cursor_time[0] == 320.0
+
+
+def test_a_signal_that_fails_to_decode_is_reported_once(window, monkeypatch):
+    from can_toolbox.canlog import signals as signals_module
+
+    calls = []
+
+    def broken(self, ref):
+        calls.append(ref)
+        raise RuntimeError("bad layout")
+
+    monkeypatch.setattr(signals_module.SignalSource, "series", broken)
+    window.plot_signal(RPM)
+    wait_until(lambda: not window.is_decoding())
+    for _ in range(20):
+        QApplication.processEvents()
+    assert calls == [RPM] and not window.is_decoding()
+    assert "bad layout" in window.status_label.text() and not window.graph._plots
+
+
+def test_closing_waits_for_a_running_decode(window, monkeypatch):
+    import time
+
+    from can_toolbox.canlog import signals as signals_module
+
+    series = signals_module.SignalSource.series
+    monkeypatch.setattr(signals_module.SignalSource, "series",
+                        lambda self, ref: time.sleep(0.5) or series(self, ref))
+    window.plot_signal(RPM)
+    window.close()
+    assert window.decode_worker.isFinished()
+
+
+def test_a_fit_limit_below_the_initial_window_still_opens_at_the_end(window, settings, long_log):
+    settings.setValue("graph/fit_limit_s", 10)
+    window.close_logs(list(window.logs))
+    _load(window, long_log[0])
+    low, high = window.graph.x_range()
+    assert low <= window.graph.cursor_time[0] <= high
+    assert high == pytest.approx(1500.0 + 0.2) and high - low <= 10 + 0.4 + 1e-9

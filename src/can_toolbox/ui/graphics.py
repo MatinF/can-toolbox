@@ -567,6 +567,8 @@ class GraphPanel(QWidget):
             self.set_x_range(0.0, 1.0)
             return
         pad = self._padding()
+        # Wider than the fit limit would be shrunk around its middle, away from the end.
+        window_s = min(window_s, self._fit_limit)
         if self._duration <= window_s:
             self.set_x_range(-pad, self._duration + pad)
         else:

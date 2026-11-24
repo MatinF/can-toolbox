@@ -297,6 +297,7 @@ SHELL_VI = {
     "One cursor": "Một cursor",
     "Two cursors": "Hai cursor",
     "Cannot decode signals: {error}": "Không decode được signal: {error}",
+    "Cannot decode {signal}: {error}": "Không decode được {signal}: {error}",
     "Cache opened logs for a faster reopen": "Lưu cache các log đã mở để mở lại nhanh hơn",
     "Cache size limit": "Giới hạn dung lượng cache",
     "Clear Cache": "Xóa cache",

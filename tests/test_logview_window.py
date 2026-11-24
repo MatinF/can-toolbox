@@ -1347,3 +1347,24 @@ def test_closing_waits_for_a_running_warm_up(window, monkeypatch, app):
     wait_until(lambda: started)
     window.close()
     assert window.warm_worker.isFinished()
+
+
+def test_an_expanded_row_empties_when_the_cursor_moves_before_its_first_frame(window, log_files):
+    _load(window, log_files[0])
+    model, trace = window.model, window.trace
+    row = model.index(0, 0)  # Engine, first sent at 0 s
+    trace.expand(row)
+    trace.setCurrentIndex(model.index(1, 0, row))
+    assert model.rowCount(row) == 2
+    _move_cursor(window, -0.5)
+    assert model.rowCount(row) == 0
+    assert not trace.currentIndex().isValid() or not trace.currentIndex().parent().isValid()
+    _move_cursor(window, 1.0)
+    assert model.rowCount(row) == 2 and model.data(model.index(1, 3, row)) == "Gear"
+
+    # Find skips rows with no frame at the cursor.
+    window.filters.errors_input.setChecked(False)
+    _move_cursor(window, 0.001)  # Engine is there, 18FF0001x not yet
+    window.filters.find_input.setText("18FF0001x")
+    window._find(True)
+    assert "No frame matches" in window.status_label.text()

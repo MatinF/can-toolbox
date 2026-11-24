@@ -184,12 +184,19 @@ class LogView:
         self.rows = self.order[frame_filter.mask(self.frames, self.order, self._names)]
         return self.rows
 
-    def find(self, query: FrameQuery, start: int, forward: bool = True, rows: np.ndarray | None = None) -> int:
-        """Position in ``rows`` (default :attr:`rows`) of the next match after ``start`` (wrapping), or -1."""
+    def find(self, query: FrameQuery, start: int, forward: bool = True, rows: np.ndarray | None = None,
+             where: np.ndarray | None = None) -> int:
+        """Position in ``rows`` (default :attr:`rows`) of the next match after ``start`` (wrapping), or -1.
+
+        ``where`` (a mask over ``rows``) limits the search, e.g. to rows that show a frame.
+        """
         rows = self.rows if rows is None else np.asarray(rows)
         if not query or not len(rows):
             return -1
-        hits = np.flatnonzero(query.mask(self.frames, rows, self._names))
+        matched = query.mask(self.frames, rows, self._names)
+        if where is not None:
+            matched &= np.asarray(where, np.bool_)
+        hits = np.flatnonzero(matched)
         if not len(hits):
             return -1
         if forward:
