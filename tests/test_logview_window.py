@@ -1177,7 +1177,7 @@ def test_snapping_never_pulls_a_cursor_off_screen_or_onto_the_other(window, log_
     assert not graph.step_sample(forward=True) and graph.cursor_time[0] == pytest.approx(0.09)
 
 
-# -- channel choice, frame cache and warm-up --------------------------------------------
+# -- channel choice, old cache cleanup and warm-up --------------------------------------------
 
 
 def _scope_dbc(window, log_files, channel):
@@ -1197,8 +1197,8 @@ def test_a_log_loads_only_the_channels_that_have_a_dbc(window, log_files, tmp_pa
 
     window.set_channel_choice(entry, frozenset({1, 2}))
     wait_until(lambda: not window.is_busy() and len(window.view.frames) == 81)
-    assert window.view.log.cached
-    assert "Read from the frame cache" in window.info.toPlainText()
+    assert set(window.view.frames.channel.tolist()) == {1, 2}
+    assert "frame cache" not in window.info.toPlainText()
     assert not window.logs.active.is_channel_subset()
 
     window.save_workspace(tmp_path / "chosen.json")
@@ -1274,34 +1274,85 @@ def test_export_dialog_says_which_channels_it_exports(window, log_files, tmp_pat
         dialog.deleteLater()
 
 
-def test_cache_settings_round_trip_and_clear(window, log_files, settings):
-    from can_toolbox.ui.settings_dialog import SettingsDialog, cache_enabled, cache_limit_gb, frame_cache
+def test_settings_dialog_has_no_cache_widgets(window, app):
+    from PySide6.QtWidgets import QCheckBox, QLabel, QPushButton
 
-    assert cache_enabled(settings) and cache_limit_gb(settings) == 5
-    _load(window, log_files[0])
-    store = frame_cache(settings)
-    assert store.entry_dir(log_files[0]).is_dir()
+    from can_toolbox.ui import settings_dialog
+    from can_toolbox.ui.settings_dialog import SettingsDialog
+
     dialog = SettingsDialog(window, window._binder, gui_language="en", report_language="gui", mode="system",
-                            matlab="", cache=True, cache_limit=7, cache_store=store)
+                            matlab="")
     try:
-        assert dialog.clear_cache_button.isEnabled()
-        dialog.cache_input.setChecked(False)
-        values = dialog.values()
-        assert values["cache"] == "0" and values["cache_limit"] == "7"
-        dialog.clear_cache_button.click()
-        assert not store.entry_dir(log_files[0]).exists()
-        assert not dialog.clear_cache_button.isEnabled()
+        dialog.show()
+        app.processEvents()
+        assert not any("cache" in name for name in dialog.__dict__)
+        assert not any("cache" in key for key in dialog.values())
+        texts = [widget.text() for kind in (QCheckBox, QLabel, QPushButton) for widget in dialog.findChildren(kind)]
+        assert not any("cache" in text.lower() or "Log Loading" in text for text in texts)
     finally:
         dialog.deleteLater()
-    settings.setValue("cache/enabled", False)
-    assert frame_cache(settings) is None
-    window.open_log(str(log_files[0]))
-    wait_until(lambda: not window.is_busy())
-    assert not window.view.log.cached and not store.entry_dir(log_files[0]).exists()
+    assert not [name for name in vars(settings_dialog) if "cache" in name.lower() and not name.startswith("__")]
 
 
-def test_kernels_warm_up_after_the_window_shows(window, monkeypatch, app):
+def test_a_log_reopens_with_another_channel_choice_from_the_file(window, log_files):
+    _load(window, log_files[0])
+    entry = window.logs.active
+    assert len(window.view.frames) == 81
+    window.set_channel_choice(entry, frozenset({2}))
+    wait_until(lambda: not window.is_busy() and len(window.view.frames) == 40)
+    assert set(window.view.frames.channel.tolist()) == {2}
+    window.set_channel_choice(window.logs.active, frozenset({1, 2}))
+    wait_until(lambda: not window.is_busy() and len(window.view.frames) == 81)
+    assert window.view.log.channel_counts == {1: 41, 2: 40}
+
+
+def _fake_cache(root):
+    cache = root / "CAN Toolbox" / "cache"
+    (cache / "abc123").mkdir(parents=True)
+    (cache / "abc123" / "meta.json").write_text("{}", encoding="utf-8")
+    return cache
+
+
+def test_the_old_log_cache_is_removed_once_per_session(window, log_files, tmp_path, monkeypatch):
+    cache = _fake_cache(tmp_path)
+    monkeypatch.setattr("can_toolbox.app_paths.legacy_cache_directory", lambda: cache)
+    window._remove_legacy_cache()
+    first = window.cleanup_worker
+    wait_until(lambda: first.isFinished() and not cache.exists())
+    wait_until(lambda: "Removed the log cache of an earlier version" in window.info.toPlainText())
+    assert str(cache) in window.info.toPlainText()
+    window._remove_legacy_cache()
+    assert window.cleanup_worker is first
+    # Loading a log rewrites the info view; the start-up note stays in it.
+    _load(window, log_files[0])
+    assert "Removed the log cache of an earlier version" in window.info.toPlainText()
+
+
+def test_a_failing_cache_cleanup_is_reported(window, tmp_path, monkeypatch):
+    cache = _fake_cache(tmp_path)
+    monkeypatch.setattr("can_toolbox.app_paths.legacy_cache_directory", lambda: cache)
+
+    def broken(folder):
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr("can_toolbox.app_paths.remove_legacy_cache", broken)
+    window._remove_legacy_cache()
+    wait_until(lambda: "[!] Could not remove the old log cache" in window.info.toPlainText())
+    assert cache.exists()
+
+
+def test_no_cache_cleanup_message_when_there_is_no_old_cache(window, tmp_path, monkeypatch):
+    monkeypatch.setattr("can_toolbox.app_paths.legacy_cache_directory", lambda: tmp_path / "CAN Toolbox" / "cache")
+    window._remove_legacy_cache()
+    wait_until(lambda: window.cleanup_worker.isFinished())
+    window.wait_for_workers()
+    assert "cache" not in window.info.toPlainText()
+
+
+def test_kernels_warm_up_after_the_window_shows(window, monkeypatch, app, tmp_path):
     monkeypatch.setenv("CAN_TOOLBOX_WARM_UP", "1")
+    # The same start also removes the old cache folder: never the real one.
+    monkeypatch.setattr("can_toolbox.app_paths.legacy_cache_directory", lambda: tmp_path / "CAN Toolbox" / "cache")
     window._laid_out = False
     window.show()
     wait_until(lambda: window.warm_worker is not None and window.warm_worker.isFinished())

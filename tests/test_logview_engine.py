@@ -281,3 +281,76 @@ def test_an_unknown_suffix_names_the_formats_that_open(tmp_path):
     path.write_text("not a log", encoding="utf-8")
     with pytest.raises(ValueError, match="Unsupported log format"):
         open_log(path)
+
+
+# -- channel counts, channel selection and the old cache folder --------------------------
+
+
+def test_channel_counts_are_sorted_and_skip_empty_channels():
+    from can_toolbox.canlog.table import channel_counts
+
+    assert channel_counts(np.zeros(0, np.uint16)) == {}
+    counts = channel_counts(np.asarray([3, 1, 3, 3, 0, 1], np.uint16))
+    assert counts == {0: 1, 1: 2, 3: 3}
+    assert list(counts) == [0, 1, 3]
+
+
+def test_open_log_with_channels_matches_filtering_the_full_table(tmp_path):
+    from can_toolbox.canlog.blf_writer import write_blf
+
+    path = tmp_path / "two_buses.blf"
+    table = frames_from_messages([
+        can.Message(timestamp=1.0 + index / 100, arbitration_id=0x100 + index % 3, is_extended_id=False,
+                    data=bytes([index]), channel=index % 3)
+        for index in range(30)
+    ])
+    write_blf(path, table)
+    full = open_log(path)
+    for wanted in (frozenset({1}), frozenset({2, 3}), frozenset({9})):
+        some = open_log(path, channels=wanted)
+        expected = full.frames.take(np.isin(full.frames.channel, sorted(wanted)))
+        assert some.frames.time_ns.tolist() == expected.time_ns.tolist()
+        assert some.frames.arbitration_id.tolist() == expected.arbitration_id.tolist()
+        assert some.frames.channel.tolist() == expected.channel.tolist()
+        assert some.channel_counts == full.channel_counts == {1: 10, 2: 10, 3: 10}
+    assert not hasattr(full, "cached")
+
+
+def test_remove_legacy_cache_deletes_only_the_old_cache_folder(tmp_path):
+    from can_toolbox.app_paths import remove_legacy_cache
+
+    cache = tmp_path / "CAN Toolbox" / "cache"
+    (cache / "entry").mkdir(parents=True)
+    (cache / "entry" / "meta.json").write_text("{}", encoding="utf-8")
+    other = tmp_path / "CAN Toolbox" / "workspaces"
+    other.mkdir()
+    foreign = tmp_path / "Other" / "cache"
+    foreign.mkdir(parents=True)
+
+    assert not remove_legacy_cache(other) and other.is_dir()
+    assert not remove_legacy_cache(foreign) and foreign.is_dir()
+    assert remove_legacy_cache(cache)
+    assert not cache.exists() and (tmp_path / "CAN Toolbox").is_dir()
+    assert not remove_legacy_cache(cache)
+
+
+def test_remove_legacy_cache_leaves_a_junction_and_its_target(tmp_path):
+    winapi = pytest.importorskip("_winapi")
+    from can_toolbox.app_paths import remove_legacy_cache
+
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep", encoding="utf-8")
+    link = tmp_path / "CAN Toolbox" / "cache"
+    link.parent.mkdir()
+    winapi.CreateJunction(str(target), str(link))
+
+    assert not remove_legacy_cache(link)
+    assert (target / "keep.txt").is_file() and link.exists()
+
+
+def test_legacy_cache_directory_is_under_local_app_data(monkeypatch, tmp_path):
+    from can_toolbox.app_paths import legacy_cache_directory
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    assert legacy_cache_directory() == tmp_path / "CAN Toolbox" / "cache"

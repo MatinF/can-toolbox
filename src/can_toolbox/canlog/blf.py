@@ -138,7 +138,7 @@ def read_blf(
     ``progress(done_bytes, total_bytes)`` reports file position; ``cancel()``
     returning true raises :class:`ReadCancelled`. ``channels`` keeps only those
     channels in the returned table (``None`` keeps all); ``sink`` still receives
-    every scanned chunk with all channels, so a cache can hold the whole file.
+    every scanned chunk with all channels, so a caller can count the whole file.
     """
     path = Path(path)
     total = path.stat().st_size

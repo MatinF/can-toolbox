@@ -287,7 +287,6 @@ SHELL_VI = {
     "Cannot open the workspace: {error}": "Không mở được workspace: {error}",
     "The workspace log was not found: {path}": "Không tìm thấy log của workspace: {path}",
     "Workspace opened; not found in this log: {signals}": "Đã mở workspace; không có trong log này: {signals}",
-    "Log Loading": "Tải log",
     "Graph": "Đồ thị",
     "Folder": "Thư mục",
     "Initial time window": "Khoảng thời gian ban đầu",
@@ -298,10 +297,8 @@ SHELL_VI = {
     "Two cursors": "Hai cursor",
     "Cannot decode signals: {error}": "Không decode được signal: {error}",
     "Cannot decode {signal}: {error}": "Không decode được {signal}: {error}",
-    "Cache opened logs for a faster reopen": "Lưu cache các log đã mở để mở lại nhanh hơn",
-    "Cache size limit": "Giới hạn dung lượng cache",
-    "Clear Cache": "Xóa cache",
-    "In use: {size}  ·  {folder}": "Đang dùng: {size}  ·  {folder}",
+    "Removed the log cache of an earlier version ({path})": "Đã xóa cache log của phiên bản cũ ({path})",
+    "Could not remove the old log cache: {message}": "Không xóa được cache log cũ: {message}",
     "Channels…": "Channel…",
     "Channels of {name}": "Channel của {name}",
     "Only the checked channels are loaded into the trace, the graph and Export.":
@@ -314,7 +311,6 @@ SHELL_VI = {
     "Check at least one channel.": "Chọn ít nhất một channel.",
     "{count} frames, {duration} s  ·  {shown} shown  ·  channels {channels} loaded":
         "{count} frame, {duration} s  ·  hiển thị {shown}  ·  đã nạp channel {channels}",
-    "Read from the frame cache": "Đọc từ frame cache",
     "Only the loaded channels are exported: {channels}": "Chỉ export các channel đã nạp: {channels}",
 }
 

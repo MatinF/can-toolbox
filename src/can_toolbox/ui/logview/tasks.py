@@ -58,8 +58,8 @@ def decode_series(source, refs, task: Task | None = None) -> tuple[dict, dict]:
     return decoded, errors
 
 
-def load_view(path: Path, assignments, task: Task | None = None, *, channels=None, cache=None):
-    """Read a log (only ``channels`` when given, through ``cache`` when set), sort it and attach DBCs."""
+def load_view(path: Path, assignments, task: Task | None = None, *, channels=None):
+    """Read a log (only ``channels`` when given), sort it and attach DBCs."""
     from can_toolbox.canlog import open_log
     from can_toolbox.canlog.database import LogDatabase
     from can_toolbox.canlog.view import LogView
@@ -69,6 +69,5 @@ def load_view(path: Path, assignments, task: Task | None = None, *, channels=Non
         progress=task.report if task else None,
         cancel=task.cancelled.is_set if task else None,
         channels=channels,
-        cache=cache,
     )
     return LogView(log, LogDatabase.load(assignments))

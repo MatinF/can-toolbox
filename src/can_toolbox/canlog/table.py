@@ -153,6 +153,12 @@ class FrameTable:
         return matrix
 
 
+def channel_counts(channel: np.ndarray) -> dict[int, int]:
+    """Frames per channel number (channels with no frame are left out), sorted by channel."""
+    counts = np.bincount(np.asarray(channel, np.int64), minlength=1) if len(channel) else np.zeros(0, np.int64)
+    return {int(number): int(count) for number, count in enumerate(counts) if count}
+
+
 def _gather_ranges(starts: np.ndarray, lengths: np.ndarray) -> np.ndarray:
     """Concatenate ``range(start, start + length)`` for every pair, vectorized."""
     total = int(lengths.sum())

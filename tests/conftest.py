@@ -4,14 +4,11 @@ from __future__ import annotations
 
 import os
 import sys
-import tempfile
 from pathlib import Path
 
 import pytest
 
-# Tests never write the user's frame cache, and the window does not compile the
-# log kernels in the background unless a test asks for it.
-os.environ.setdefault("CAN_TOOLBOX_CACHE_DIR", tempfile.mkdtemp(prefix="can-toolbox-cache-"))
+# The window does not compile the log kernels in the background unless a test asks for it.
 os.environ.setdefault("CAN_TOOLBOX_WARM_UP", "0")
 
 

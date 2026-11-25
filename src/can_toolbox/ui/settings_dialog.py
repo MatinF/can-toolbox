@@ -8,7 +8,6 @@ from pathlib import Path
 from PySide6.QtCore import QSettings, QThread, Signal
 from PySide6.QtWidgets import (
     QApplication,
-    QCheckBox,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
@@ -41,10 +40,6 @@ DEFAULT_INITIAL_WINDOW_S = 50
 FIT_LIMIT_KEY = "graph/fit_limit_s"
 DEFAULT_FIT_LIMIT_S = 1000
 GRAPH_SECONDS = (1, 1_000_000)
-CACHE_ENABLED_KEY = "cache/enabled"
-CACHE_LIMIT_KEY = "cache/limit_gb"
-DEFAULT_CACHE_LIMIT_GB = 5
-CACHE_LIMITS_GB = (1, 200)
 
 
 def migrate_tool_settings(settings: QSettings) -> None:
@@ -54,6 +49,9 @@ def migrate_tool_settings(settings: QSettings) -> None:
         if value:
             settings.setValue(MATLAB_KEY, value)
     settings.remove(LEGACY_MATLAB_KEY)
+    # 2.4 kept a frame cache with these settings; the cache is gone.
+    for key in ("cache/enabled", "cache/limit_gb"):
+        settings.remove(key)
 
 
 def matlab_executable(settings: QSettings) -> str:
@@ -96,27 +94,6 @@ def initial_window_s(settings: QSettings) -> int:
 def fit_limit_s(settings: QSettings) -> int:
     """The widest time span Fit or zooming out shows at once."""
     return _seconds(settings, FIT_LIMIT_KEY, DEFAULT_FIT_LIMIT_S)
-
-
-def cache_enabled(settings: QSettings) -> bool:
-    """Whether opened logs are kept in the frame cache."""
-    return bool(settings.value(CACHE_ENABLED_KEY, True, type=bool))
-
-
-def cache_limit_gb(settings: QSettings) -> int:
-    value = settings.value(CACHE_LIMIT_KEY, DEFAULT_CACHE_LIMIT_GB, type=int)
-    low, high = CACHE_LIMITS_GB
-    return value if low <= value <= high else DEFAULT_CACHE_LIMIT_GB
-
-
-def frame_cache(settings: QSettings, *, enabled_only: bool = True):
-    """The frame cache the log viewer reads and writes, or ``None`` when it is turned off."""
-    if enabled_only and not cache_enabled(settings):
-        return None
-    from can_toolbox.app_paths import cache_directory
-    from can_toolbox.canlog.frame_cache import FrameCache, cache_version
-
-    return FrameCache(cache_directory(), cache_version(), cache_limit_gb(settings) * 1024**3)
 
 
 # Workers keep running after the dialog closes; destroying a live QThread aborts the
@@ -165,9 +142,6 @@ class SettingsDialog(QDialog):
         cursor: int = DEFAULT_CURSOR_WIDTH,
         initial_window: int = DEFAULT_INITIAL_WINDOW_S,
         fit_limit: int = DEFAULT_FIT_LIMIT_S,
-        cache: bool = True,
-        cache_limit: int = DEFAULT_CACHE_LIMIT_GB,
-        cache_store=None,
     ) -> None:
         super().__init__(parent)
         self._binder = binder
@@ -213,25 +187,6 @@ class SettingsDialog(QDialog):
         graph_hint.setWordWrap(True)
         graph_form.addWidget(graph_hint, 2, 0, 1, 3)
         layout.addWidget(graph_card)
-
-        loading_card, loading_form = section(binder, "Log Loading")
-        self._cache_store = cache_store
-        self.cache_input = binder.widget(QCheckBox, "Cache opened logs for a faster reopen")
-        self.cache_input.setChecked(cache)
-        loading_form.addWidget(self.cache_input, 0, 0, 1, 3)
-        self.cache_limit_input = QSpinBox()
-        self.cache_limit_input.setRange(*CACHE_LIMITS_GB)
-        self.cache_limit_input.setSuffix(" GB")
-        self.cache_limit_input.setValue(cache_limit)
-        self._row(loading_form, 1, "Cache size limit", self.cache_limit_input)
-        self.cache_usage = QLabel()
-        self.cache_usage.setObjectName("hintLabel")
-        loading_form.addWidget(self.cache_usage, 2, 0, 1, 2)
-        self.clear_cache_button = binder.widget(QPushButton, "Clear Cache")
-        loading_form.addWidget(self.clear_cache_button, 2, 2)
-        self.clear_cache_button.clicked.connect(self._clear_cache)
-        self._show_cache_usage()
-        layout.addWidget(loading_card)
 
         matlab_card, matlab_form = section(binder, "MATLAB")
         self.matlab_input = QLineEdit(matlab)
@@ -307,30 +262,7 @@ class SettingsDialog(QDialog):
             "matlab": self.matlab_input.text().strip(),
             "initial_window": str(self.initial_window_input.value()),
             "fit_limit": str(self.fit_limit_input.value()),
-            "cache": "1" if self.cache_input.isChecked() else "0",
-            "cache_limit": str(self.cache_limit_input.value()),
         }
-
-    # -- frame cache ---------------------------------------------------------------
-
-    def _show_cache_usage(self) -> None:
-        store = self._cache_store
-        if store is None:
-            self.cache_usage.setText("")
-            self.clear_cache_button.setEnabled(False)
-            return
-        try:
-            used = store.size()
-        except OSError:
-            used = 0
-        self.cache_usage.setText(self._tr("In use: {size}  ·  {folder}", size=f"{used / 1024**3:.2f} GB",
-                                          folder=str(store.root)))
-        self.clear_cache_button.setEnabled(used > 0)
-
-    def _clear_cache(self) -> None:
-        if self._cache_store is not None:
-            self._cache_store.clear()
-        self._show_cache_usage()
 
     # -- MATLAB --------------------------------------------------------------------
 
@@ -400,8 +332,6 @@ def open_settings(
         mode=theme_mode(settings), matlab=matlab_executable(settings),
         width=line_width(settings), cursor=cursor_width(settings),
         initial_window=initial_window_s(settings), fit_limit=fit_limit_s(settings),
-        cache=cache_enabled(settings), cache_limit=cache_limit_gb(settings),
-        cache_store=frame_cache(settings, enabled_only=False),
     )
     try:
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -415,8 +345,6 @@ def open_settings(
     settings.setValue(CURSOR_WIDTH_KEY, int(values["cursor_width"]))
     settings.setValue(INITIAL_WINDOW_KEY, int(values["initial_window"]))
     settings.setValue(FIT_LIMIT_KEY, int(values["fit_limit"]))
-    settings.setValue(CACHE_ENABLED_KEY, values["cache"] == "1")
-    settings.setValue(CACHE_LIMIT_KEY, int(values["cache_limit"]))
     application = QApplication.instance()
     if application is not None:
         app_theme.configure_appearance(application, values["theme"])

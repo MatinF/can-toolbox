@@ -156,18 +156,18 @@ def stage_logview(workdir: Path) -> None:
         raise AssertionError(f"capture.trc: {trace.format}, {len(trace.frames)} frames")
     print(f"logview/csv+trc: {len(reopened.frames)} and {len(trace.frames)} frames reopened")
 
-    # A log read through the frame cache comes back from it, also for one channel.
+    # One channel read from a log holds exactly the frames of the full table on that channel.
     from can_toolbox.canlog import warm_up
-    from can_toolbox.canlog.frame_cache import FrameCache, cache_version
 
     warm_up()
-    cache = FrameCache(root / "cache", cache_version())
     blf = root / "capture.blf"
-    first = open_log(blf, cache=cache)
-    again = open_log(blf, cache=cache, channels=frozenset({1}))
-    if first.cached or not again.cached or len(again.frames) != len(first.frames):
-        raise AssertionError(f"frame cache: cached={first.cached}/{again.cached}, {len(again.frames)} frames")
-    print(f"logview/cache: {len(again.frames)} frames from the cache")
+    full = open_log(blf)
+    channel = full.loaded_channels()[0]
+    some = open_log(blf, channels=frozenset({channel}))
+    expected = int((full.frames.channel == channel).sum())
+    if len(some.frames) != expected or some.channel_counts != full.channel_counts:
+        raise AssertionError(f"channel {channel}: {len(some.frames)} frames, expected {expected}")
+    print(f"logview/channels: {len(some.frames)} frames of channel {channel}")
 
 
 def stage_gui(_workdir: Path) -> None:

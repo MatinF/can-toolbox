@@ -183,6 +183,14 @@ def test_help_text_is_rendered_in_the_current_theme(app, tmp_path):
         app.processEvents()
 
 
+def test_the_settings_of_the_removed_frame_cache_are_dropped(tmp_path):
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.setValue("cache/enabled", False)
+    settings.setValue("cache/limit_gb", 7)
+    migrate_tool_settings(settings)
+    assert not settings.contains("cache/enabled") and not settings.contains("cache/limit_gb")
+
+
 def test_matlab_setting_moves_out_of_the_blf_tool(tmp_path):
     settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
     settings.setValue("blf/matlab", r"C:\MATLAB\bin\matlab.exe")
