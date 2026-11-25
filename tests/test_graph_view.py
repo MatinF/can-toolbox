@@ -530,3 +530,22 @@ def test_go_to_works_before_any_signal_is_plotted(window):
     graph.go_to(400.0)
     low, high = graph.x_range()
     assert (low + high) / 2 == pytest.approx(400.0) and graph.cursor_time[0] == 400.0
+
+
+def test_reordering_groups_reorders_the_lanes_and_keeps_zoom_and_cursors(window):
+    graph, signals = window.graph, window.signals
+    first, second = signals.new_group("Speed"), signals.new_group("Gear")
+    signals.add(RPM, first)
+    signals.add(GEAR, second)
+    wait_until(lambda: not window.is_decoding())
+    QApplication.processEvents()
+    graph.set_x_range(700.0, 760.0)
+    graph.set_cursor(730.0)
+    rpm_plot, gear_plot = graph._plots
+    assert [entry.ref for entry, _series in graph.plotted] == [RPM, GEAR]
+
+    signals.shift_groups([second], "up")
+    QApplication.processEvents()
+    assert graph._plots == [gear_plot, rpm_plot]  # the same plots, in the new order
+    assert [entry.ref for entry, _series in graph.plotted] == [GEAR, RPM]
+    assert graph.x_range() == pytest.approx((700.0, 760.0)) and graph.cursor_time[0] == 730.0

@@ -110,3 +110,14 @@ def test_a_saved_mode_survives_a_round_trip(tmp_path):
     for mode in ("chronological", "fixed"):
         path = save_workspace(tmp_path / f"{mode}.cantoolbox.json", Workspace(log="a.blf", mode=mode))
         assert load_workspace(path).mode == mode
+
+
+def test_the_order_of_the_groups_survives_a_round_trip(tmp_path):
+    names = ("Chassis", "Powertrain", "Body")
+    workspace = Workspace(
+        log="", dbcs=(), groups=tuple(
+            SignalGroup(name, (PlottedSignal(SignalRef(1, 0x100 + index, "Msg", "Sig"), color=index),))
+            for index, name in enumerate(names)),
+    )
+    path = save_workspace(tmp_path / "order.cantoolbox.json", workspace)
+    assert tuple(group.name for group in load_workspace(path).groups) == names

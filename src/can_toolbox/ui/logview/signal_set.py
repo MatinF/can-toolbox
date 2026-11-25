@@ -220,8 +220,52 @@ class SignalSet(QObject):
         self.changed.emit()
 
     def move_group(self, group: Group, position: int) -> None:
-        if group not in self.groups:
+        self.move_groups([group], position)
+
+    def move_groups(self, groups, position: int) -> None:
+        """Move ``groups``, in their current order, so they sit where ``position`` was.
+
+        ``position`` is an index into the list as it is before the move: the groups land in
+        front of the one that was at that index (at the end when it is past the last).
+        """
+        moving = [group for group in self.groups if group in set(groups)]
+        if not moving:
             return
-        self.groups.remove(group)
-        self.groups.insert(max(0, min(position, len(self.groups))), group)
-        self.changed.emit()
+        position = max(0, min(position, len(self.groups)))
+        before = sum(1 for group in self.groups[:position] if group in moving)
+        rest = [group for group in self.groups if group not in moving]
+        order = rest[:position - before] + moving + rest[position - before:]
+        if order != self.groups:
+            self.groups = order
+            self.changed.emit()
+
+    def shifted_groups(self, groups, where: str) -> list[Group]:
+        """The group order after moving ``groups`` ``"up"``, ``"down"``, to the ``"top"`` or ``"bottom"``.
+
+        Several groups move together; a group already at the edge (or against a selected one
+        that is) stays. Nothing changes the model: compare with :attr:`groups` to see whether
+        the move would do anything.
+        """
+        wanted = set(groups)
+        order = list(self.groups)
+        if where == "top":
+            return [g for g in order if g in wanted] + [g for g in order if g not in wanted]
+        if where == "bottom":
+            return [g for g in order if g not in wanted] + [g for g in order if g in wanted]
+        if where == "up":
+            for index in range(1, len(order)):
+                if order[index] in wanted and order[index - 1] not in wanted:
+                    order[index - 1], order[index] = order[index], order[index - 1]
+        elif where == "down":
+            for index in range(len(order) - 2, -1, -1):
+                if order[index] in wanted and order[index + 1] not in wanted:
+                    order[index + 1], order[index] = order[index], order[index + 1]
+        else:
+            raise ValueError(where)
+        return order
+
+    def shift_groups(self, groups, where: str) -> None:
+        order = self.shifted_groups(groups, where)
+        if order != self.groups:
+            self.groups = order
+            self.changed.emit()

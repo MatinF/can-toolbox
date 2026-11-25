@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 
 import pytest
@@ -296,3 +297,139 @@ def test_dropping_at_a_top_level_row_lands_in_the_root_list(panel, signals):
 
     assert panel.model.dropMimeData(data, Qt.DropAction.MoveAction, 1, 0, _QModelIndex())
     assert [entry.ref for entry in signals.root] == [GEAR, RPM]
+
+
+def test_mean_and_std_follow_the_range_and_are_hidden_until_enabled(panel, signals):
+    entry = signals.add(RPM)
+    series = _series(RPM, [0.0, 1.0, 2.0, 3.0], [10.0, 20.0, 5.0, 30.0], unit="rpm")
+    panel.set_series_lookup(lambda ref: series if ref == RPM else None)
+    panel.set_range(0.0, 3.0)
+    panel.set_cursors(1.0, 2.5, False)
+    assert panel.view.isColumnHidden(7) and panel.view.isColumnHidden(8)  # off by default
+    index = panel.model.index_of(entry)
+    mean, std = (panel.model.data(index.siblingAtColumn(column)) for column in (7, 8))
+    assert mean == "16.25" and std == "9.60143"  # population std of 10, 20, 5, 30
+    panel.view.setColumnHidden(7, False)
+    assert not panel.view.isColumnHidden(7)
+    # Measuring narrows the statistics to the span between the cursors, as it does Min and Max.
+    panel.set_cursors(1.0, 2.5, True)
+    assert panel.model.data(index.siblingAtColumn(7)) == "12.5"  # 20 and 5
+    assert panel.model.data(index.siblingAtColumn(8)) == "7.5"
+    assert [panel.model.headerData(column, Qt.Orientation.Horizontal) for column in (7, 8)] == ["Mean", "Std"]
+
+
+def test_a_signal_without_samples_leaves_mean_and_std_empty(panel, signals):
+    entry = signals.add(RPM)
+    panel.set_series_lookup(lambda ref: None)
+    index = panel.model.index_of(entry)
+    assert panel.model.data(index.siblingAtColumn(7)) == panel.model.data(index.siblingAtColumn(8)) == ""
+
+
+def test_a_header_layout_of_an_older_column_set_is_dropped(app, signals, tmp_path):
+    settings = QSettings(str(tmp_path / "settings.ini"), QSettings.Format.IniFormat)
+    settings.setValue("graph/signal_header_v2", b"stale")
+    settings.setValue("graph/signal_header", b"older")
+    panel = SignalPanel(signals, TextBinder("en"), settings)
+    try:
+        assert settings.value("graph/signal_header_v2") is None and settings.value("graph/signal_header") is None
+        assert panel.view.isColumnHidden(7) and panel.view.isColumnHidden(8)
+    finally:
+        panel.deleteLater()
+        app.processEvents()
+
+
+# -- reordering groups ---------------------------------------------------------------
+
+
+def _names(signals):
+    return [group.name for group in signals.groups]
+
+
+@pytest.fixture
+def groups(signals):
+    return [signals.new_group(name) for name in ("A", "B", "C", "D")]
+
+
+def test_dragging_a_group_header_carries_the_group_names_in_list_order(panel, signals, groups):
+    indexes = [panel.model.index_of(groups[2]), panel.model.index_of(groups[0])]
+    data = panel.model.mimeData(indexes)
+    assert data.hasFormat("application/x-can-toolbox-group") and not data.hasFormat("application/x-can-toolbox-signal")
+    assert json.loads(bytes(data.data("application/x-can-toolbox-group")).decode()) == ["A", "C"]
+    signals.add(RPM, groups[0])
+    entry_index = panel.model.index(0, 0, panel.model.index_of(groups[0]))
+    assert panel.model.mimeData([entry_index]).hasFormat("application/x-can-toolbox-signal")  # signals unchanged
+
+
+def _drop(panel, names, row, parent=None):
+    from PySide6.QtCore import QMimeData
+
+    data = QMimeData()
+    data.setData("application/x-can-toolbox-group", json.dumps(names).encode())
+    return panel.model.dropMimeData(data, Qt.DropAction.MoveAction, row, 0, parent or QModelIndex())
+
+
+def test_dropping_groups_between_top_level_rows_reorders_them(panel, signals, groups):
+    assert _drop(panel, ["D"], 1)
+    assert _names(signals) == ["A", "D", "B", "C"]
+    assert _drop(panel, ["A"], 4)  # below the last group
+    assert _names(signals) == ["D", "B", "C", "A"]
+    assert _drop(panel, ["B"], -1)  # empty area below every row: to the end
+    assert _names(signals) == ["D", "C", "A", "B"]
+    assert _drop(panel, ["A", "C"], 0)  # several groups keep their order
+    assert _names(signals) == ["C", "A", "D", "B"]
+
+
+def test_a_group_dropped_on_a_group_or_with_a_bad_payload_is_refused(panel, signals, groups):
+    assert not _drop(panel, ["A"], -1, panel.model.index_of(groups[2]))
+    assert not _drop(panel, ["missing"], 0)
+    assert _names(signals) == ["A", "B", "C", "D"]
+
+
+def test_shifting_groups_up_down_top_and_bottom(signals, groups):
+    a, b, c, d = groups
+    signals.shift_groups([c], "up")
+    assert _names(signals) == ["A", "C", "B", "D"]
+    signals.shift_groups([c], "down")
+    assert _names(signals) == ["A", "B", "C", "D"]
+    signals.shift_groups([b], "down")
+    assert _names(signals) == ["A", "C", "B", "D"]
+    signals.shift_groups([d], "top")
+    assert _names(signals) == ["D", "A", "C", "B"]
+    signals.shift_groups([d, a], "bottom")
+    assert _names(signals) == ["C", "B", "D", "A"]
+    # Several groups move together; the one at the edge stays, so a block does not break up.
+    signals.shift_groups([c, d], "up")
+    assert _names(signals) == ["C", "D", "B", "A"]
+    assert signals.shifted_groups([c, d], "top") == signals.groups  # already there: nothing to do
+
+
+def test_the_group_menu_moves_the_selected_groups_and_greys_out_at_the_edge(panel, signals, groups, monkeypatch):
+    from PySide6.QtCore import QPoint
+
+    seen = {}
+
+    def run(wanted):
+        def fake_exec(menu, _position):
+            seen["actions"] = {action.text(): action.isEnabled() for action in menu.actions() if action.text()}
+            return next((action for action in menu.actions() if action.text() == wanted), None)
+        return fake_exec
+
+    a, b, c, d = groups
+    panel.select_groups([a])
+    monkeypatch.setattr(panel, "_exec_menu", run("Move Down"))
+    panel._show_menu(QPoint(5, 5))
+    assert _names(signals) == ["B", "A", "C", "D"]
+    assert panel.selected_groups() == [a]  # the moved group stays selected for the next click
+    monkeypatch.setattr(panel, "_exec_menu", run("Move to Top"))
+    panel.select_groups([b])
+    panel._show_menu(QPoint(5, 5))
+    assert seen["actions"]["Move Up"] is False and seen["actions"]["Move to Top"] is False  # B is already first
+    assert seen["actions"]["Move Down"] and seen["actions"]["Move to Bottom"]
+    panel.select_groups([c, d])
+    monkeypatch.setattr(panel, "_exec_menu", run("Move to Top"))
+    panel._show_menu(QPoint(5, 5))
+    assert _names(signals) == ["C", "D", "B", "A"]
+    panel.view.clearSelection()
+    monkeypatch.setattr(panel, "_exec_menu", run(""))
+    panel._show_menu(QPoint(5, 5))
+    assert "Move Up" not in seen["actions"]  # no group selected: no group moves offered

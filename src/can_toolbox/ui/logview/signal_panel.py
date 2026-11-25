@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 
 from PySide6.QtCore import (
     QAbstractItemModel,
     QItemSelection,
     QItemSelectionModel,
+    QMimeData,
     QModelIndex,
     QSettings,
     Qt,
@@ -29,14 +31,18 @@ from can_toolbox.ui.graphics import refs_from_mime, refs_to_mime
 from can_toolbox.ui.logview.signal_set import Entry, Group, SignalSet
 from can_toolbox.ui.widgets import TextBinder
 
-COLUMNS = ("Signal", "Value", "y", "Value2", "Min", "Max", "Delta")
+COLUMNS = ("Signal", "Value", "y", "Value2", "Min", "Max", "Delta", "Mean", "Std")
 CURSOR2_COLUMN = 3
 DELTA_COLUMN = 6
-# The column set changed in 2.2; a layout saved for the old one cannot be restored.
-HEADER_KEY = "graph/signal_header_v2"
-LEGACY_HEADER_KEY = "graph/signal_header"
+# Statistics of the measured range; off until the header menu turns them on.
+OPTIONAL_COLUMNS = (7, 8)
+# The column set grew in 2.5; a layout saved for an older one cannot be restored.
+HEADER_KEY = "graph/signal_header_v3"
+LEGACY_HEADER_KEYS = ("graph/signal_header", "graph/signal_header_v2")
 NAME_WIDTH = 200
 MIME = "application/x-can-toolbox-signal"
+GROUP_MIME = "application/x-can-toolbox-group"
+EMPTY_VALUES = ("",) * 8
 
 
 class SignalTreeModel(QAbstractItemModel):
@@ -46,8 +52,8 @@ class SignalTreeModel(QAbstractItemModel):
         super().__init__(parent)
         self.signals = signals
         self.headers = list(COLUMNS)
-        # (value, y, value2, min, max, delta) per entry, filled by the panel.
-        self.values: dict[int, tuple[str, str, str, str, str, str]] = {}
+        # (value, y, value2, min, max, delta, mean, std) per entry, filled by the panel.
+        self.values: dict[int, tuple[str, ...]] = {}
         self.missing: set[int] = set()
         self._theme = app_theme.current_theme()
 
@@ -123,7 +129,7 @@ class SignalTreeModel(QAbstractItemModel):
         if role == Qt.ItemDataRole.DisplayRole:
             if column == 0:
                 return item.ref.signal
-            return self.values.get(id(item), ("", "", "", "", "", ""))[column - 1]
+            return self.values.get(id(item), EMPTY_VALUES)[column - 1]
         if role == Qt.ItemDataRole.CheckStateRole and column == 0:
             if self.signals.plot_mode:
                 return Qt.CheckState.Checked  # the selection decides instead
@@ -195,14 +201,41 @@ class SignalTreeModel(QAbstractItemModel):
         return Qt.DropAction.MoveAction | Qt.DropAction.CopyAction
 
     def mimeTypes(self) -> list[str]:
-        return [MIME]
+        return [MIME, GROUP_MIME]
 
     def mimeData(self, indexes):
-        entries = [item for index in indexes if index.column() == 0
-                   and isinstance(item := index.internalPointer(), Entry)]
+        """The selected signals; with only group headers selected, the group names in list order."""
+        items = [index.internalPointer() for index in indexes if index.column() == 0]
+        entries = [item for item in items if isinstance(item, Entry)]
+        groups = [group for group in self.signals.groups if group in items]
+        if groups and not entries:
+            data = QMimeData()
+            data.setData(GROUP_MIME, json.dumps([group.name for group in groups]).encode())
+            return data
         return refs_to_mime([entry.ref for entry in entries])
 
+    def _drop_groups(self, data, row: int, parent) -> bool:
+        """Reorder dragged groups; only a drop between top-level rows (or below them all) counts."""
+        if parent.isValid():
+            return False
+        try:
+            names = json.loads(bytes(data.data(GROUP_MIME)).decode())
+        except ValueError:
+            return False
+        groups = [group for name in names if isinstance(name, str) and (group := self.signals.group_named(name))]
+        if not groups:
+            return False
+        position = len(self.signals.groups) if row < 0 else min(row, len(self.signals.groups))
+        self.beginResetModel()
+        try:
+            self.signals.move_groups(groups, position)
+        finally:
+            self.endResetModel()
+        return True
+
     def dropMimeData(self, data, action, row, _column, parent) -> bool:
+        if data.hasFormat(GROUP_MIME):
+            return self._drop_groups(data, row, parent)
         refs = refs_from_mime(data)
         if not refs:
             return False
@@ -265,6 +298,8 @@ class SignalPanel(QWidget):
         header.setStretchLastSection(False)
         header.setMinimumSectionSize(48)
         header.resizeSection(0, NAME_WIDTH)
+        for column in OPTIONAL_COLUMNS:
+            self.view.setColumnHidden(column, True)
         self.setMinimumWidth(260)
         header.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         header.customContextMenuRequested.connect(self._show_header_menu)
@@ -331,7 +366,7 @@ class SignalPanel(QWidget):
         """Recompute the value columns; min and max follow the cursors or the view."""
         first, second = self._cursors
         low, high = (min(first, second), max(first, second)) if self._measuring else self._range
-        values: dict[int, tuple[str, str, str, str, str, str]] = {}
+        values: dict[int, tuple[str, ...]] = {}
         missing: set[int] = set()
         for entry in self.signals.entries():
             series = self.series_for(entry.ref) if self.series_for else None
@@ -339,7 +374,7 @@ class SignalPanel(QWidget):
             if series is None or not len(series.time):
                 if series is not None or not (self.pending and self.pending(entry.ref)):
                     missing.add(id(entry))
-                values[id(entry)] = ("", "", "", "", "", "")
+                values[id(entry)] = EMPTY_VALUES
                 continue
             start = series.value_at(first)
             delta = ""
@@ -348,6 +383,7 @@ class SignalPanel(QWidget):
                 if start is not None and stop is not None:
                     delta = f"{stop - start:.6g}"
             extrema = series.extrema(low, high) if high > low else None
+            statistics = series.mean_std(low, high) if high > low else None
             values[id(entry)] = (
                 series.text_at(first),
                 # y is the plain number behind Value, which may read as a named value.
@@ -356,6 +392,8 @@ class SignalPanel(QWidget):
                 f"{extrema[0]:.6g}" if extrema else "",
                 f"{extrema[1]:.6g}" if extrema else "",
                 delta,
+                f"{statistics[0]:.6g}" if statistics else "",
+                f"{statistics[1]:.6g}" if statistics else "",
             )
         self.model.values = values
         self.model.missing = missing
@@ -410,6 +448,15 @@ class SignalPanel(QWidget):
         if enabled and chosen:
             self.select_entries(chosen)
 
+    def select_groups(self, groups) -> None:
+        """Select these group rows, e.g. after they moved."""
+        selection = QItemSelection()
+        for group in groups:
+            index = self.model.index_of(group)
+            selection.select(index, index.siblingAtColumn(len(COLUMNS) - 1))
+        mode = QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows
+        self.view.selectionModel().select(selection, mode)
+
     def select_entries(self, entries) -> None:
         """Select these rows, e.g. the ones a workspace had plotted."""
         selection = QItemSelection()
@@ -445,6 +492,17 @@ class SignalPanel(QWidget):
         delete_action = menu.addAction(tr("Delete"))
         delete_action.setEnabled(bool(entries or groups))
 
+        shifts = {}
+        if groups:
+            menu.addSeparator()
+            for where, key in (("up", "Move Up"), ("down", "Move Down"),
+                               ("top", "Move to Top"), ("bottom", "Move to Bottom")):
+                action = menu.addAction(tr(key))
+                # Off at the edge: the move would change nothing.
+                action.setEnabled(self.signals.shifted_groups(groups, where) != self.signals.groups)
+                shifts[action] = where
+            menu.addSeparator()
+
         move_menu = menu.addMenu(tr("Move to Group"))
         move_menu.setEnabled(bool(entries))
         move_targets = {}
@@ -461,7 +519,7 @@ class SignalPanel(QWidget):
         expand_action = menu.addAction(tr("Expand All"))
         collapse_action = menu.addAction(tr("Collapse All"))
 
-        chosen = menu.exec(self.view.viewport().mapToGlobal(point))
+        chosen = self._exec_menu(menu, self.view.viewport().mapToGlobal(point))
         if chosen is None:
             return
         if chosen is add_action:
@@ -472,6 +530,9 @@ class SignalPanel(QWidget):
             self._rename_group(groups[0])
         elif chosen is delete_action:
             self._delete(entries, groups)
+        elif chosen in shifts:
+            self.signals.shift_groups(groups, shifts[chosen])
+            self.select_groups(groups)
         elif chosen in move_targets:
             self.signals.move(entries, move_targets[chosen])
         elif chosen is to_root_action:
@@ -482,6 +543,10 @@ class SignalPanel(QWidget):
             self._set_all_expanded(True)
         elif chosen is collapse_action:
             self._set_all_expanded(False)
+
+    def _exec_menu(self, menu: QMenu, position):
+        """Run the context menu and return the chosen action; the tests replace this."""
+        return menu.exec(position)
 
     def _new_group(self, entries) -> None:
         name, accepted = QInputDialog.getText(self, self._binder.tr("New Group"), self._binder.tr("Group name"),
@@ -520,8 +585,9 @@ class SignalPanel(QWidget):
     # -- header state --------------------------------------------------------------
 
     def _restore_header(self) -> None:
-        # A layout saved for the pre-2.2 column set cannot describe the new one.
-        self._settings.remove(LEGACY_HEADER_KEY)
+        # A layout saved for an older column set cannot describe the new one.
+        for key in LEGACY_HEADER_KEYS:
+            self._settings.remove(key)
         state = self._settings.value(HEADER_KEY)
         if state:
             self.view.header().restoreState(state)
