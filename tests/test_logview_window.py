@@ -15,6 +15,7 @@ import can  # noqa: E402
 from PySide6.QtCore import QSettings, Qt  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
+from can_toolbox.ui.logview.trace import EXPAND_ROLE  # noqa: E402
 from can_toolbox.ui.main_window import COMPARE_TOOL, MainWindow  # noqa: E402
 
 pytestmark = pytest.mark.gui
@@ -144,44 +145,50 @@ def test_trace_shows_one_row_per_message_at_cursor_1(window, log_files):
     # A message that has not appeared yet keeps its row, empty and greyed.
     assert _cell(window, 2, 2) == "18FF0001x" and _cell(window, 2, 0) == "" and _cell(window, 2, 7) == ""
     assert window.model.data(window.model.index(2, 2), Qt.ItemDataRole.ForegroundRole) is not None
-    assert not window.model.hasChildren(window.model.index(2, 0))
+    assert not window.model.has_signals(2) and window.model.data(window.model.index(2, 0), EXPAND_ROLE) is None
 
 
 def test_expanding_a_row_lists_its_signals_and_follows_the_cursor(window, log_files):
     """Signals are rows under the frame, decoded when the row is expanded."""
     _load(window, log_files[0])
-    model = window.model
-    frame = model.index(0, 0)
-    assert model.hasChildren(frame)
-    assert model.rowCount(frame) == 2
-    rows = {model.data(model.index(row, 3, frame)): model.data(model.index(row, 7, frame))
-            for row in range(model.rowCount(frame))}
-    assert rows == {"Rpm": "2000 rpm", "Gear": "Drive (1)"}
-    assert "raw 1 (0x1)" in model.data(model.index(1, 3, frame), Qt.ItemDataRole.ToolTipRole)
+    model, trace = window.model, window.trace
+    assert model.has_signals(0) and model.data(model.index(0, 0), EXPAND_ROLE) is False
+    assert model.rowCount() == 3 and model.top_count() == 3
 
-    error_frame = model.index(1, 0)  # an error frame has no DBC message
-    assert not model.hasChildren(error_frame) and model.rowCount(error_frame) == 0
+    assert model.expand(0)
+    assert model.rowCount() == 5 and model.top_count() == 3
+    assert model.is_expanded(0) and model.data(model.index(0, 0), EXPAND_ROLE) is True
+    # The two signals are the rows right under the frame; the other frames moved down.
+    assert [model.locate(model.index(row, 0)) for row in range(5)] == [(0, -1), (0, 0), (0, 1), (1, -1), (2, -1)]
+    rows = {model.data(model.index(row, 3)): model.data(model.index(row, 7)) for row in (1, 2)}
+    assert rows == {"Rpm": "2000 rpm", "Gear": "Drive (1)"}
+    assert "raw 1 (0x1)" in model.data(model.index(2, 3), Qt.ItemDataRole.ToolTipRole)
+    assert model.data(model.index(1, 0), EXPAND_ROLE) is None  # a signal row has no arrow
+
+    # An error frame has no DBC message.
+    assert not model.has_signals(1) and not model.expand(1) and model.rowCount() == 5
 
     # Moving the cursor swaps the frame under the row: expansion and selection stay.
-    window.trace.expand(frame)
-    window.trace.setCurrentIndex(model.index(1, 0, frame))
+    trace.setCurrentIndex(model.index(2, 0))
     resets = []
     model.modelReset.connect(lambda: resets.append(1))
     _move_cursor(window, 0.0)
-    assert window.trace.isExpanded(frame) and window.trace.currentIndex() == model.index(1, 0, frame)
-    assert model.data(model.index(1, 7, frame)) == "Park (0)" and not resets
+    assert model.is_expanded(0) and trace.currentIndex() == model.index(2, 0)
+    assert model.data(model.index(2, 7)) == "Park (0)" and not resets
 
     # "Set cursor here" puts cursor 1 on the frame a row shows.
-    window.cursor_to_frame(model.index(2, 0))
+    window.cursor_to_frame(model.top_index(2))
     assert window.graph.cursor_time[0] == pytest.approx(0.0)  # 18FF0001x has not appeared yet
     _move_cursor(window, 0.2)
-    window.cursor_to_frame(model.index(2, 0))
+    window.cursor_to_frame(model.top_index(2))
     assert window.graph.cursor_time[0] == pytest.approx(0.195)
+    window.cursor_to_frame(model.index(1, 0))  # a signal row answers for its frame
+    assert window.graph.cursor_time[0] == pytest.approx(0.19)
 
     window.expand_trace(True)
-    assert window.trace.isExpanded(frame)
+    assert model.is_expanded(0)
     window.expand_trace(False)
-    assert not window.trace.isExpanded(frame)
+    assert not model.is_expanded(0) and model.rowCount() == 3
 
 
 def test_filters_find_and_time_display(window, log_files):
@@ -200,7 +207,7 @@ def test_filters_find_and_time_display(window, log_files):
     filters.direction_input.setCurrentIndex(filters.direction_input.findData("tx"))
     assert window.model.rowCount() == 1
     filters.direction_input.setCurrentIndex(0)
-    assert not hasattr(filters, "mode_input")
+    assert filters.mode() == "fixed"
 
     filters.find_input.setText("18FF0001x")
     filters.find_next_button.click()
@@ -805,20 +812,20 @@ def test_expand_all_asks_before_decoding_a_huge_trace(window, log_files, monkeyp
     monkeypatch.setattr(window_module.QMessageBox, "question", answer)
     window.expand_trace(True)
     assert asked and "3" in asked[0][1]
-    assert not window.trace.isExpanded(window.model.index(0, 0))
+    assert not window.model.is_expanded(0)
 
     monkeypatch.setattr(window_module.QMessageBox, "question",
                         lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
     window.expand_trace(True)
-    assert window.trace.isExpanded(window.model.index(2, 0))
+    assert window.model.is_expanded(0) and not window.model.is_expanded(1)  # the error frame has no signals
 
 
 def test_the_filter_bar_can_expand_and_collapse_the_trace(window, log_files):
     _load(window, log_files[0])
     window.filters.expand_button.click()
-    assert window.trace.isExpanded(window.model.index(2, 0))
+    assert window.model.is_expanded(0) and window.model.rowCount() == 5
     window.filters.collapse_button.click()
-    assert not window.trace.isExpanded(window.model.index(2, 0))
+    assert not window.model.is_expanded(0) and window.model.rowCount() == 3
 
 
 def test_several_logs_stay_open_and_the_active_one_drives_the_window(window, log_files, tmp_path, app):
@@ -905,7 +912,7 @@ def test_one_dbc_set_applies_to_every_open_log(window, log_files, tmp_path, app)
     assert len(databases) >= 1
 
 
-def test_workspace_version_3_restores_every_log(window, log_files, tmp_path, legacy, app):
+def test_workspace_restores_every_log(window, log_files, tmp_path, legacy, app):
     second = tmp_path / "second.blf"
     second.write_bytes(log_files[0].read_bytes())
     _load(window, log_files[0])
@@ -916,7 +923,7 @@ def test_workspace_version_3_restores_every_log(window, log_files, tmp_path, leg
     saved = tmp_path / "multi.cantoolbox.json"
 
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 3 and len(data["logs"]) == 2 and data["active"] == 0
+    assert data["version"] == 4 and len(data["logs"]) == 2 and data["active"] == 0
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -934,14 +941,16 @@ def test_workspace_version_3_restores_every_log(window, log_files, tmp_path, leg
 def test_find_continues_from_the_frame_of_a_selected_signal_row(window, log_files):
     """A signal row answers for its frame, so Find does not jump somewhere else."""
     _load(window, log_files[0])
-    frame = window.model.index(0, 0)
-    window.trace.setCurrentIndex(window.model.index(0, 0, frame))
+    window.model.expand(0)
+    window.trace.setCurrentIndex(window.model.index(1, 0))  # the first signal of the Engine frame
+    assert window.model.locate(window.trace.currentIndex()) == (0, 0)
     window.filters.find_input.setText("18FF0001")
     window._find(True)
-    assert window.trace.currentIndex().row() == 2  # the matching row, found from the selected frame on
+    # The matching row, found from the selected frame on.
+    assert window.model.locate(window.trace.currentIndex()) == (2, -1)
     window.filters.find_input.setText("100")
     window._find(True)
-    assert window.trace.currentIndex().row() == 0  # wraps round to the Engine row
+    assert window.model.locate(window.trace.currentIndex()) == (0, -1)  # wraps round to the Engine row
 
 
 def test_dropped_dbcs_reach_every_open_log(window, log_files, tmp_path, app):
@@ -1403,15 +1412,15 @@ def test_closing_waits_for_a_running_warm_up(window, monkeypatch, app):
 def test_an_expanded_row_empties_when_the_cursor_moves_before_its_first_frame(window, log_files):
     _load(window, log_files[0])
     model, trace = window.model, window.trace
-    row = model.index(0, 0)  # Engine, first sent at 0 s
-    trace.expand(row)
-    trace.setCurrentIndex(model.index(1, 0, row))
-    assert model.rowCount(row) == 2
+    model.expand(0)  # Engine, first sent at 0 s
+    trace.setCurrentIndex(model.index(2, 0))  # its second signal
+    assert model.rowCount() == 5
     _move_cursor(window, -0.5)
-    assert model.rowCount(row) == 0
-    assert not trace.currentIndex().isValid() or not trace.currentIndex().parent().isValid()
+    assert model.rowCount() == 3  # the signal rows are gone: no frame yet
+    assert model.locate(trace.currentIndex()) == (0, -1)  # the selection fell back to the frame
     _move_cursor(window, 1.0)
-    assert model.rowCount(row) == 2 and model.data(model.index(1, 3, row)) == "Gear"
+    # The row opens again with its signals.
+    assert model.is_expanded(0) and model.rowCount() == 5 and model.data(model.index(2, 3)) == "Gear"
 
     # Find skips rows with no frame at the cursor.
     window.filters.errors_input.setChecked(False)
@@ -1419,3 +1428,212 @@ def test_an_expanded_row_empties_when_the_cursor_moves_before_its_first_frame(wi
     window.filters.find_input.setText("18FF0001x")
     window._find(True)
     assert "No frame matches" in window.status_label.text()
+
+
+# -- chronological trace ----------------------------------------------------------------
+# The log holds, in time order: Engine at k * 10 ms and 18FF0001x at k * 10 ms + 5 ms for k = 0..39
+# (positions 2k and 2k + 1), then an error frame at 1 s (position 80).
+
+
+def _chronological(window, log_files):
+    _load(window, log_files[0])
+    window.filters.mode_input.setCurrentIndex(window.filters.mode_input.findData("chronological"))
+    assert window.filters.mode() == "chronological"
+
+
+def _selected(window):
+    """``(position, child)`` of the selected trace row, or ``None``."""
+    current = window.trace.currentIndex()
+    return window.model.locate(current) if current.isValid() else None
+
+
+def test_the_trace_switches_between_chronological_and_fixed_position(window, log_files):
+    _load(window, log_files[0])
+    assert window.filters.mode() == "fixed" and window._fixed is not None
+    assert [window.filters.mode_input.itemText(index) for index in range(2)] == ["Chronological", "Fixed position"]
+
+    window.model.expand(0)
+    assert window.model.rowCount() == 5
+    window.filters.mode_input.setCurrentIndex(window.filters.mode_input.findData("chronological"))
+    # Every frame, in time order, all collapsed; the fixed index is not needed.
+    assert window._fixed is None
+    assert window.model.top_count() == window.model.rowCount() == 81
+    assert "81 shown" in window.status_label.text()
+    assert [_cell(window, 0, c) for c in (0, 2, 3)] == ["0.000000", "100", "Engine"]
+    assert [_cell(window, 1, c) for c in (0, 2, 3)] == ["0.005000", "18FF0001x", ""]
+    assert _cell(window, 80, 3) == "Error Frame"
+    # Cursor 1 starts on the last frame, and the trace selects it.
+    assert _selected(window) == (80, -1)
+
+    window.filters.filter_input.setText("engine")
+    window.filters.filter_input.returnPressed.emit()
+    assert window.model.top_count() == 40 and "40 shown" in window.status_label.text()
+    window.filters.filter_input.clear()
+    assert window.model.top_count() == 81
+
+    window.model.expand(0)
+    window.filters.mode_input.setCurrentIndex(window.filters.mode_input.findData("fixed"))
+    assert window._fixed is not None and window.model.rowCount() == 3  # collapsed again, one row per message
+    assert window.model.is_expanded(0) is False and "3 shown" in window.status_label.text()
+
+
+def test_chronological_does_not_build_the_fixed_index(window, log_files, monkeypatch):
+    _load(window, log_files[0])
+
+    def refuse():
+        raise AssertionError("fixed_index built in chronological mode")
+
+    monkeypatch.setattr(window.view, "fixed_index", refuse)
+    window.filters.mode_input.setCurrentIndex(window.filters.mode_input.findData("chronological"))
+    window.filters.errors_input.setChecked(False)
+    assert window.model.top_count() == 80
+    _move_cursor(window, 0.3)
+    assert _selected(window) is not None
+
+
+def test_chronological_rows_expand_into_their_signals(window, log_files):
+    _chronological(window, log_files)
+    model = window.model
+    assert model.expand(4) and model.expand(0)  # two Engine frames
+    assert model.rowCount() == 81 + 4
+    assert model.locate(model.index(1, 0)) == (0, 0) and model.locate(model.index(6, 0)) == (4, -1)
+    assert model.locate(model.index(8, 0)) == (4, 1)
+    assert model.data(model.index(1, 3)) == "Rpm" and model.data(model.index(2, 7)) == "Park (0)"
+    window.expand_trace(False)
+    assert model.rowCount() == 81 and not model.is_expanded(0)
+    window.filters.expand_button.click()
+    # Every Engine frame has two signals; the other frames have none.
+    assert model.rowCount() == 81 + 2 * 40 and model.is_expanded(78)
+
+
+def test_chronological_find_looks_at_every_frame(window, log_files):
+    _chronological(window, log_files)
+    window.filters.find_input.setText("18FF0001x")
+    window._find(True)
+    assert _selected(window) == (1, -1) and window.graph.cursor_time[0] == pytest.approx(0.005, abs=1e-4)
+    window._find(True)
+    assert _selected(window) == (3, -1) and window.graph.cursor_time[0] == pytest.approx(0.015, abs=1e-4)
+    window._find(False)
+    assert _selected(window) == (1, -1)
+    window._find(False)  # wraps round to the last one
+    assert _selected(window) == (79, -1)
+    window.filters.find_input.setText("zzz")
+    window._find(True)
+    assert "No frame matches" in window.status_label.text()
+
+
+def test_chronological_cursor_and_selection_follow_each_other_without_looping(window, log_files, monkeypatch):
+    from can_toolbox.canlog.refs import SignalRef
+
+    _chronological(window, log_files)
+    window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))  # a lane gives cursor 1 its line to drag
+    set_cursor_calls, select_calls = [], []
+    real_set_cursor, real_select = window.graph.set_cursor, window._select_trace_at_cursor
+
+    def counting_set_cursor(seconds):
+        set_cursor_calls.append(seconds)
+        real_set_cursor(seconds)
+
+    def counting_select(*args):
+        select_calls.append(args)
+        real_select(*args)
+
+    monkeypatch.setattr(window.graph, "set_cursor", counting_set_cursor)
+    monkeypatch.setattr(window, "_select_trace_at_cursor", counting_select)
+
+    # Cursor 1 dragged: the last frame at or before it is selected, and the cursor is not set again.
+    window.graph._cursors[0][0].setValue(0.0251)
+    assert _selected(window) == (5, -1)  # 18FF0001x at 25 ms
+    assert len(select_calls) == 1 and not set_cursor_calls
+    window.graph._cursors[0][0].setValue(0.0249)
+    assert _selected(window) == (4, -1) and len(select_calls) == 2 and not set_cursor_calls
+
+    # A row chosen by the user: cursor 1 jumps to its frame; the trace is not asked to follow again.
+    window.trace.setCurrentIndex(window.model.index(7, 0))
+    assert window.graph.cursor_time[0] == pytest.approx(0.035, abs=1e-4)
+    assert len(set_cursor_calls) == 1 and len(select_calls) == 2
+    assert _selected(window) == (7, -1)
+
+    # A signal row stands for its frame.
+    window.model.expand(0)
+    window.trace.setCurrentIndex(window.model.index(2, 0))
+    assert _selected(window) == (0, 1) and window.graph.cursor_time[0] == pytest.approx(0.0)
+    assert len(set_cursor_calls) == 2 and len(select_calls) == 2
+    # Cursor 1 stays on that frame: its signal row stays selected.
+    window.graph._cursors[0][0].setValue(0.001)
+    assert _selected(window) == (0, 1) and len(select_calls) == 3 and len(set_cursor_calls) == 2
+    # Past the end and before the start: the last and the first frame.
+    window.graph._cursors[0][0].setValue(5.0)
+    assert _selected(window) == (80, -1)
+    window.graph._cursors[0][0].setValue(-1.0)
+    assert _selected(window) == (0, -1)
+    assert len(set_cursor_calls) == 2
+
+
+def test_chronological_set_cursor_here_selects_the_row_asked_for(window, log_files):
+    _chronological(window, log_files)
+    window.cursor_to_frame(window.model.index(4, 0))
+    assert window.graph.cursor_time[0] == pytest.approx(0.02, abs=1e-4) and _selected(window) == (4, -1)
+    window.model.expand(0)
+    window.cursor_to_frame(window.model.index(2, 0))  # the second signal of the first frame
+    assert window.graph.cursor_time[0] == pytest.approx(0.0) and _selected(window) == (0, 1)
+
+
+def test_a_new_filter_in_chronological_selects_the_frame_at_the_cursor_again(window, log_files):
+    _chronological(window, log_files)
+    _move_cursor(window, 0.0251)
+    assert _selected(window) == (5, -1)
+    window.filters.filter_input.setText("engine")
+    window.filters.filter_input.returnPressed.emit()
+    assert _selected(window) == (2, -1)  # the third Engine frame, at 20 ms
+
+
+def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path):
+    _chronological(window, log_files)
+    window.graph.restore_cursors(0.05, 0.2, False)
+    window.save_workspace(tmp_path / "chrono.json")
+    saved = tmp_path / "chrono.cantoolbox.json"
+    data = json.loads(saved.read_text(encoding="utf-8"))
+    assert data["version"] == 4 and data["trace"]["mode"] == "chronological"
+
+    other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
+    try:
+        other.open_workspace(saved)
+        wait_until(lambda: other.view is not None and not other.is_busy() and len(other.logs) == 1)
+        assert other.filters.mode() == "chronological" and other.model.top_count() == 81
+        assert other.model.locate(other.trace.currentIndex()) == (10, -1)  # Engine at 50 ms
+
+        # A file from 2.4 has no mode: fixed position.
+        data["version"] = 3
+        del data["trace"]["mode"]
+        saved.write_text(json.dumps(data), encoding="utf-8")
+        other.open_workspace(saved)
+        wait_until(lambda: other.view is not None and not other.is_busy() and len(other.logs) == 1
+                   and other.filters.mode() == "fixed")
+        assert other.model.rowCount() == 3
+    finally:
+        other.wait_for_workers()
+        other.close()
+        other.deleteLater()
+        app.processEvents()
+
+
+def test_the_mode_names_are_translated(window):
+    window._set_languages("vi", "gui")
+    assert [window.filters.mode_input.itemText(index) for index in range(2)] == ["Theo thời gian", "Vị trí cố định"]
+    assert window.filters.mode_input.toolTip() == "Chế độ"
+
+
+def test_collapsing_under_a_selected_signal_does_not_move_cursor_1(window, log_files):
+    """The selection falls back to the frame by itself; that is not the user choosing a row."""
+    _chronological(window, log_files)
+    window.model.expand(0)
+    window.trace.setCurrentIndex(window.model.index(1, 0))  # a signal of the Engine frame at position 0
+    window.graph.set_cursor(0.5)
+    window._cursor_moved(0.5)
+    window.trace.setCurrentIndex(window.model.index(1, 0))
+    window.graph.set_cursor(0.5)  # the user drags the cursor on; the signal row stays selected
+    before = window.graph.cursor_time[0]
+    window.model.collapse(0)
+    assert _selected(window) == (0, -1)
+    assert window.graph.cursor_time[0] == pytest.approx(before)

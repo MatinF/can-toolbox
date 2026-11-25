@@ -1,15 +1,27 @@
-"""Virtual trace table: a :class:`LogView` painted one cell at a time."""
+"""Flat trace table: a :class:`LogView` painted one cell at a time, expandable into signals.
+
+The trace is a list of rows, not a tree: every frame is a top-level row and the signal rows of an
+expanded frame follow it. :class:`TraceLayout` maps flat rows to (frame position, child index), so
+a view that asks only for the rows on screen costs the same for a thousand frames or for millions.
+"""
 
 from __future__ import annotations
 
 import datetime
 
-from PySide6.QtCore import QAbstractItemModel, QModelIndex, Qt
+import numpy as np
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase
 
 from can_toolbox.ui import theme as app_theme
+from can_toolbox.ui.logview.trace_layout import TraceLayout
 
 COLUMNS = ("Time", "Chn", "ID", "Name", "Dir", "Type", "DLC", "Data")
+NAME_COLUMN = 3
+DATA_COLUMN = 7
+# Column 0 of a top-level row answers this role for the delegate: None for a frame without signals,
+# False for one that can be expanded, True for one that is.
+EXPAND_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 def number_text(value) -> str:
@@ -20,16 +32,18 @@ def number_text(value) -> str:
     return str(value)
 
 
-class TraceModel(QAbstractItemModel):
-    """Virtual tree over a :class:`LogView`, in fixed position: one row per channel and ID.
+class TraceModel(QAbstractTableModel):
+    """Flat rows over a :class:`LogView`: one per frame, plus one per signal of an expanded frame.
 
-    Each row shows the newest frame of its message at the cursor and is
-    formatted only when painted; a message that has not appeared yet keeps
-    its row, greyed and without data. Moving the cursor swaps the frames under
-    the rows (:meth:`update_rows`) without resetting the model, so expanded
-    rows and the selection stay. Expanding a row decodes its frame; the
-    decode is cached per frame.
+    Chronological mode lists every filtered frame. Fixed position lists one row per channel and ID,
+    each showing its newest frame at the cursor and greyed while that message has not appeared yet.
+    Cells are formatted only when painted. Moving the cursor swaps the frames under the rows
+    (:meth:`update_rows`) without resetting the model, so expanded rows and the selection stay.
+    Expanding a row decodes its frame; the decode is cached per frame.
     """
+
+    # (frame position, child rows kept): the signal rows past ``kept`` are about to go.
+    children_removing = Signal(int, int)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -38,25 +52,29 @@ class TraceModel(QAbstractItemModel):
         self.absolute_time = False
         self.headers = list(COLUMNS)
         self._mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
+        self._layout = TraceLayout()
         self._decoded: dict[int, list] = {}
         # Per row: whether its frame is at or before the cursor (None: all are).
         self.present = None
-        # Child counts the view was told, per top-level row: what a frame swap must match.
-        self._reported: dict[int, int] = {}
+        # Frames the user expanded that have no signals right now (the cursor is before their first
+        # frame, or a multiplexed message has none); they open again when signals come back.
+        self._dormant: set[int] = set()
+
+    # -- rows ------------------------------------------------------------------------
 
     def set_rows(self, view, rows, present=None) -> None:
+        """Show ``rows`` of ``view``; everything is collapsed."""
         self.beginResetModel()
         self.view = view
         self.rows = rows
         self.present = present
+        self._layout.reset(0 if rows is None else len(rows))
         self._decoded = {}
-        self._reported = {}
+        self._dormant = set()
         self.endResetModel()
 
     def update_rows(self, rows, present=None) -> None:
         """Show other frames under the same rows (the cursor moved); keeps expansion and selection."""
-        import numpy as np
-
         if self.rows is None or len(rows) != len(self.rows):
             self.set_rows(self.view, rows, present)
             return
@@ -69,54 +87,147 @@ class TraceModel(QAbstractItemModel):
             return
         self.rows = rows
         self.present = present
-        # A row whose children the view has seen may now have another number of them
-        # (a multiplexed message, or a message not there yet at the cursor): only a
-        # layout change tells the view that.
-        regrown = [position for position in changed.tolist()
-                   if position in self._reported and self._child_count(position) != self._reported[position]]
-        if regrown:
-            self.rows, self.present = old_rows, old_present
-            self.layoutAboutToBeChanged.emit()
-            self.rows, self.present = rows, present
-            stale = []
-            for index in self.persistentIndexList():
-                parent = index.parent()
-                if parent.isValid() and parent.row() in regrown and index.row() >= self._child_count(parent.row()):
-                    stale.append(index)
-            self.changePersistentIndexList(stale, [QModelIndex()] * len(stale))
-            for position in regrown:
-                self._reported[position] = self._child_count(position)
-            self.layoutChanged.emit()
-            self._trim_cache()
-            return
-        last = len(COLUMNS) - 1
-        self.dataChanged.emit(self.index(int(changed.min()), 0), self.index(int(changed.max()), last))
-        for position in changed.tolist():
-            if int(old_rows[position]) in self._decoded:
-                parent = self.index(position, 0)
-                count = self.rowCount(parent)
-                if count:
-                    self.dataChanged.emit(self.index(0, 0, parent), self.index(count - 1, last, parent))
+        # An open row may now have another number of signals (a multiplexed message, or a message
+        # that is not there yet at the cursor); rows are inserted or removed to match.
+        open_rows = np.union1d(self._layout.expanded_positions(), np.fromiter(self._dormant, np.int64))
+        for position in changed[np.isin(changed, open_rows)].tolist():
+            self._resize_children(position)
+        first = int(changed.min())
+        last = int(changed.max())
+        top = self._layout.row_of(first)
+        bottom = self._layout.row_of(last) + self._layout.child_count(last)
+        self.dataChanged.emit(self.index(top, 0), self.index(bottom, len(COLUMNS) - 1))
         self._trim_cache()
 
-    def _child_count(self, position: int) -> int:
-        return len(self.signals_at(position))
+    def _resize_children(self, position: int) -> None:
+        """Give an expanded (or dormant) frame as many signal rows as its frame now has."""
+        old = self._layout.child_count(position)
+        new = len(self.signals_at(position))
+        if new == old:
+            return
+        base = self._layout.row_of(position) + 1
+        if new < old:
+            self.children_removing.emit(position, new)
+            self.beginRemoveRows(QModelIndex(), base + new, base + old - 1)
+            self._set_children(position, new)
+            self.endRemoveRows()
+        else:
+            self.beginInsertRows(QModelIndex(), base + old, base + new - 1)
+            self._set_children(position, new)
+            self.endInsertRows()
+        if new:
+            self._dormant.discard(position)
+        else:
+            self._dormant.add(position)
+
+    def _set_children(self, position: int, count: int) -> None:
+        self._layout.collapse(position)
+        self._layout.expand(position, count)
 
     def _trim_cache(self) -> None:
-        """Keep decoded signals only for frames on screen once the cache grows; a drag adds many."""
+        """Keep decoded signals only for the expanded frames once the cache grows; a drag adds many."""
         if len(self._decoded) > 4096:
-            shown = {int(row) for row in self.rows}
-            self._decoded = {row: value for row, value in self._decoded.items() if row in shown}
+            keep = {int(self.rows[position]) for position in self._layout.expanded_positions().tolist()}
+            self._decoded = {row: value for row, value in self._decoded.items() if row in keep}
+
+    def top_count(self) -> int:
+        """Number of frame rows, whether or not they are expanded."""
+        return self._layout.top_count
 
     def is_present(self, position: int) -> bool:
         return self.present is None or bool(self.present[position])
 
-    def _decode_cached(self, row: int) -> list:
-        cached = self._decoded.get(row)
-        if cached is None:
-            cached = self._decode(row)
-            self._decoded[row] = cached
-        return cached
+    def frame_row(self, position: int) -> int:
+        """Row of the frame table shown at a top-level position."""
+        return int(self.rows[position])
+
+    def locate(self, index: QModelIndex) -> tuple[int, int]:
+        """``(top-level position, child index)`` of a row; the child index is -1 for a frame row."""
+        return self._layout.locate(index.row())
+
+    def top_index(self, position: int, column: int = 0) -> QModelIndex:
+        """Index of the frame row at a top-level position."""
+        return self.index(self._layout.row_of(position), column)
+
+    def _position_of(self, row: int) -> tuple[int, int]:
+        # Nothing expanded (the common case): a flat row is a position.
+        if self._layout.row_count() == self._layout.top_count:
+            return row, -1
+        return self._layout.locate(row)
+
+    # -- expansion -------------------------------------------------------------------
+
+    def is_expanded(self, position: int) -> bool:
+        return self._layout.is_expanded(position)
+
+    def expand(self, position: int) -> bool:
+        """Show the signals of the frame at ``position``; False when it has none or is open already."""
+        if self.rows is None or self._layout.is_expanded(position):
+            return False
+        count = len(self.signals_at(position))
+        if not count:
+            return False
+        first = self._layout.row_of(position) + 1
+        self.beginInsertRows(QModelIndex(), first, first + count - 1)
+        self._layout.expand(position, count)
+        self.endInsertRows()
+        self._dormant.discard(position)
+        return True
+
+    def collapse(self, position: int) -> bool:
+        """Hide the signals of the frame at ``position``; False when it is not expanded."""
+        if self.rows is None:
+            return False
+        count = self._layout.child_count(position)
+        if not count:
+            was_dormant = position in self._dormant
+            self._dormant.discard(position)
+            return was_dormant
+        first = self._layout.row_of(position) + 1
+        self.children_removing.emit(position, 0)
+        self.beginRemoveRows(QModelIndex(), first, first + count - 1)
+        self._layout.collapse(position)
+        self.endRemoveRows()
+        return True
+
+    def toggle(self, position: int) -> None:
+        if not self.expand(position):
+            self.collapse(position)
+
+    def expand_all(self) -> None:
+        """Expand every frame that has signals; decodes each of them."""
+        if self.rows is None:
+            return
+        counts = np.zeros(self._layout.top_count, np.int64)
+        for position in range(len(counts)):
+            if self.has_signals(position):
+                counts[position] = len(self.signals_at(position))
+        self._dormant = set()
+        self._relayout(lambda: self._layout.expand_all(counts))
+
+    def collapse_all(self) -> None:
+        if self.rows is None:
+            return
+        self._dormant = set()
+        self._relayout(lambda: self._layout.reset(self._layout.top_count))
+        self._decoded = {}
+
+    def _relayout(self, change) -> None:
+        """Run ``change`` on the layout, then move the persistent indexes (selection) to their rows.
+
+        A signal row that no longer exists falls back to its frame.
+        """
+        self.layoutAboutToBeChanged.emit()
+        old = self.persistentIndexList()
+        located = [(self._layout.locate(index.row()), index.column()) for index in old]
+        change()
+        new = []
+        for (position, child), column in located:
+            if child >= self._layout.child_count(position):
+                child = -1
+            new.append(self.index(self._layout.row_of(position) + child + 1, column))
+        self.changePersistentIndexList(old, new)
+        self.layoutChanged.emit()
 
     # -- signals of one frame ------------------------------------------------------
 
@@ -125,6 +236,13 @@ class TraceModel(QAbstractItemModel):
         if not self.is_present(position):
             return []
         return self._decode_cached(self.frame_row(position))
+
+    def _decode_cached(self, row: int) -> list:
+        cached = self._decoded.get(row)
+        if cached is None:
+            cached = self._decode(row)
+            self._decoded[row] = cached
+        return cached
 
     def _decode(self, row: int) -> list:
         from can_toolbox.canlog.database import decode_frame
@@ -146,42 +264,15 @@ class TraceModel(QAbstractItemModel):
         if self.rowCount():
             self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, 0))
 
-    def frame_row(self, position: int) -> int:
-        return int(self.rows[position])
-
-    # -- tree structure ------------------------------------------------------------
-
-    def index(self, row: int, column: int, parent=QModelIndex()) -> QModelIndex:
-        if not self.hasIndex(row, column, parent):
-            return QModelIndex()
-        # Top-level rows carry id 0; a signal row carries its frame's position + 1.
-        return self.createIndex(row, column, 0 if not parent.isValid() else parent.row() + 1)
-
-    def parent(self, index: QModelIndex) -> QModelIndex:  # noqa: A003 - Qt's name
-        if not index.isValid() or not index.internalId():
-            return QModelIndex()
-        return self.createIndex(int(index.internalId()) - 1, 0, 0)
+    # -- Qt model --------------------------------------------------------------------
 
     def rowCount(self, parent=QModelIndex()) -> int:
-        if self.rows is None:
+        if parent.isValid() or self.rows is None:
             return 0
-        if not parent.isValid():
-            return len(self.rows)
-        if parent.internalId() or parent.column():
-            return 0
-        count = len(self.signals_at(parent.row()))
-        self._reported[parent.row()] = count
-        return count
-
-    def hasChildren(self, parent=QModelIndex()) -> bool:
-        if not parent.isValid():
-            return self.rows is not None and bool(len(self.rows))
-        if parent.internalId() or parent.column():
-            return False
-        return self.has_signals(parent.row())
+        return self._layout.row_count()
 
     def columnCount(self, parent=QModelIndex()) -> int:
-        return len(COLUMNS)
+        return 0 if parent.isValid() else len(COLUMNS)
 
     def headerData(self, section, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
@@ -191,16 +282,21 @@ class TraceModel(QAbstractItemModel):
     def data(self, index, role=Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or self.rows is None:
             return None
-        if index.internalId():
-            return self._signal_data(index, role)
+        position, child = self._position_of(index.row())
+        if child >= 0:
+            return self._signal_data(position, child, index.column(), role)
         from can_toolbox.canlog.table import FLAG_ERROR, FLAG_EXTENDED, FLAG_REMOTE, FLAG_RX
         from can_toolbox.canlog.view import format_data, format_id, frame_type
 
         frames = self.view.frames
-        row = int(self.rows[index.row()])
+        row = int(self.rows[position])
         flags = int(frames.flags[row])
         column = index.column()
-        present = self.is_present(index.row())
+        present = self.is_present(position)
+        if role == EXPAND_ROLE:
+            if column or not self.has_signals(position):
+                return None
+            return self._layout.is_expanded(position)
         if not present and role == Qt.ItemDataRole.DisplayRole and column in (0, 4, 5, 6, 7):
             return ""  # the message has not appeared yet at the cursor
         if not present and role == Qt.ItemDataRole.ForegroundRole:
@@ -213,7 +309,7 @@ class TraceModel(QAbstractItemModel):
                 return str(channel) if channel else "-"
             if column == 2:
                 return "" if flags & FLAG_ERROR else format_id(int(frames.arbitration_id[row]), bool(flags & FLAG_EXTENDED))
-            if column == 3:
+            if column == NAME_COLUMN:
                 return "Error Frame" if flags & FLAG_ERROR else self.view.message_name(row)
             if column == 4:
                 return "Rx" if flags & FLAG_RX else "Tx"
@@ -221,9 +317,9 @@ class TraceModel(QAbstractItemModel):
                 return frame_type(flags)
             if column == 6:
                 return str(int(frames.dlc[row]))
-            if column == 7:
+            if column == DATA_COLUMN:
                 return format_data(frames.data(row))
-        elif role == Qt.ItemDataRole.FontRole and column in (0, 2, 7):
+        elif role == Qt.ItemDataRole.FontRole and column in (0, 2, DATA_COLUMN):
             return self._mono
         elif role == Qt.ItemDataRole.ForegroundRole:
             theme = app_theme.current_theme()
@@ -235,27 +331,25 @@ class TraceModel(QAbstractItemModel):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         return None
 
-    def _signal_data(self, index, role):
+    def _signal_data(self, position: int, child: int, column: int, role):
         """One decoded signal of the frame above it: the name and its value."""
-        position = int(index.internalId()) - 1
         signals = self.signals_at(position)
-        if index.row() >= len(signals):
+        if child >= len(signals):
             return None
-        value = signals[index.row()]
-        column = index.column()
+        value = signals[child]
         if role == Qt.ItemDataRole.DisplayRole:
-            if column == 3:
+            if column == NAME_COLUMN:
                 return value.name
-            if column == 7:
+            if column == DATA_COLUMN:
                 if value.label is not None:
                     return f"{value.label} ({number_text(value.physical)})"
                 return f"{number_text(value.physical)} {value.unit}".strip()
             return ""
-        if role == Qt.ItemDataRole.FontRole and column == 7:
+        if role == Qt.ItemDataRole.FontRole and column == DATA_COLUMN:
             return self._mono
         if role == Qt.ItemDataRole.ForegroundRole:
             return QColor(app_theme.current_theme().muted_strong)
-        if role == Qt.ItemDataRole.ToolTipRole and column in (3, 7):
+        if role == Qt.ItemDataRole.ToolTipRole and column in (NAME_COLUMN, DATA_COLUMN):
             raw = value.raw
             raw_text = f"{raw} (0x{raw:X})" if isinstance(raw, int) and raw >= 0 else number_text(raw)
             return f"{value.name}: {number_text(value.physical)} {value.unit}".strip() + f"  ·  raw {raw_text}"

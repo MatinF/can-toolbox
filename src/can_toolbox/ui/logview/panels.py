@@ -4,23 +4,31 @@ from __future__ import annotations
 
 from functools import partial
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QHBoxLayout,
+    QHeaderView,
     QLabel,
     QLineEdit,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QStyle,
+    QStyledItemDelegate,
+    QStyleOptionViewItem,
+    QTableView,
     QTableWidget,
     QTableWidgetItem,
-    QTreeView,
     QVBoxLayout,
     QWidget,
 )
 
+from can_toolbox.ui import theme as app_theme
+from can_toolbox.ui.logview.trace import EXPAND_ROLE, NAME_COLUMN
 from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder
 
 STATISTICS_COLUMNS = (
@@ -28,21 +36,168 @@ STATISTICS_COLUMNS = (
 )
 
 
-def build_trace_view(model) -> QTreeView:
-    """CANoe-style trace: one row per frame, expandable into its decoded signals."""
-    trace = QTreeView()
+# Width of the arrow zone at the left of the Time column, and the indent of a signal row's name.
+ARROW_WIDTH = 20
+CHILD_INDENT = 16
+
+
+class TraceDelegate(QStyledItemDelegate):
+    """Draws the expand arrow of a frame row and indents the name of a signal row.
+
+    Colours come from the active theme, so the trace follows a theme change at the next paint.
+    """
+
+    def paint(self, painter, option, index) -> None:
+        model = index.model()
+        if index.column() == NAME_COLUMN and model.locate(index)[1] >= 0:
+            self._paint_signal_name(painter, option, index)
+            return
+        super().paint(painter, option, index)
+        if index.column() == 0:
+            expanded = index.data(EXPAND_ROLE)
+            if expanded is not None:
+                self._paint_arrow(painter, option.rect, bool(expanded))
+
+    def _paint_arrow(self, painter, rect, expanded: bool) -> None:
+        centre_x = rect.left() + ARROW_WIDTH / 2
+        centre_y = rect.center().y() + 0.5
+        if expanded:
+            points = ((-4, -2), (4, -2), (0, 3))
+        else:
+            points = ((-2, -4), (3, 0), (-2, 4))
+        polygon = QPolygonF([QPointF(centre_x + x, centre_y + y) for x, y in points])
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(app_theme.current_theme().chevron))
+        painter.drawPolygon(polygon)
+        painter.restore()
+
+    def _paint_signal_name(self, painter, option, index) -> None:
+        """Row background and selection as usual, then the name pushed right under its frame."""
+        options = QStyleOptionViewItem(option)
+        self.initStyleOption(options, index)
+        text, options.text = options.text, ""
+        style = options.widget.style() if options.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, options, painter, options.widget)
+        rect = options.rect.adjusted(CHILD_INDENT + 4, 0, -4, 0)
+        theme = app_theme.current_theme()
+        selected = bool(options.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        painter.setPen(QColor(theme.text if selected else theme.muted_strong))
+        painter.setFont(options.font)
+        painter.drawText(rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
+                         options.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight, rect.width()))
+        painter.restore()
+
+
+class TraceView(QTableView):
+    """The trace table: a frame row opens into its signals by arrow, double-click, Enter or the arrow keys."""
+
+    # True while the view moves the selection by itself (a collapse took the selected signal row away).
+    selection_is_automatic = False
+
+    def setModel(self, model) -> None:
+        previous = self.model()
+        if previous is not None:
+            previous.children_removing.disconnect(self._select_frame_before_removal)
+        super().setModel(model)
+        model.children_removing.connect(self._select_frame_before_removal)
+
+    def _arrow_hit(self, event) -> bool:
+        index = self.indexAt(event.position().toPoint())
+        return (index.isValid() and index.column() == 0 and index.data(EXPAND_ROLE) is not None
+                and event.position().x() - self.columnViewportPosition(0) < ARROW_WIDTH)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self._arrow_hit(event):
+            index = self.indexAt(event.position().toPoint())
+            self.model().toggle(self.model().locate(index)[0])
+            self.setFocus()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            super().mouseDoubleClickEvent(event)
+            return
+        if not self._arrow_hit(event):  # a click on the arrow was a toggle already
+            index = self.indexAt(event.position().toPoint())
+            if index.isValid():
+                self.model().toggle(self.model().locate(index)[0])
+        event.accept()
+
+    def keyPressEvent(self, event) -> None:
+        model = self.model()
+        index = self.currentIndex()
+        if index.isValid() and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
+            position, child = model.locate(index)
+            key = event.key()
+            if key == Qt.Key.Key_Right and child < 0:
+                model.expand(position)
+                event.accept()
+                return
+            if key == Qt.Key.Key_Left:
+                if child >= 0:
+                    self.select_frame(position)
+                elif model.is_expanded(position):
+                    model.collapse(position)
+                event.accept()
+                return
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                model.toggle(position)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def select_frame(self, position: int) -> None:
+        """Select the frame row at a top-level position and bring it into view."""
+        index = self.model().top_index(position)
+        self.setCurrentIndex(index)
+        self.scrollTo(index)
+
+    def _select_frame_before_removal(self, position: int, kept: int) -> None:
+        """A selected signal row that is about to disappear hands the selection to its frame."""
+        index = self.currentIndex()
+        if index.isValid():
+            current, child = self.model().locate(index)
+            if current == position and child >= kept:
+                # The frame is the same one the signal row stood for: the window must not
+                # read this as the user choosing a row and move cursor 1.
+                self.selection_is_automatic = True
+                try:
+                    self.setCurrentIndex(self.model().top_index(position))
+                finally:
+                    self.selection_is_automatic = False
+
+
+def build_trace_view(model) -> TraceView:
+    """CANoe-style trace: one row per frame, expandable into its decoded signals.
+
+    A table, not a tree: only the rows on screen are ever asked for, so a trace of millions of frames
+    builds as fast as a short one.
+    """
+    trace = TraceView()
     trace.setObjectName("traceView")
     trace.setModel(model)
-    trace.setUniformRowHeights(True)  # millions of rows: never measure them
     trace.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     trace.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-    trace.setAllColumnsShowFocus(True)
+    trace.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    trace.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerItem)
     trace.setAlternatingRowColors(True)
     trace.setWordWrap(False)
-    trace.setExpandsOnDoubleClick(True)
+    trace.setShowGrid(False)
     trace.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-    header = trace.header()
+    trace.setItemDelegateForColumn(0, TraceDelegate(trace))
+    trace.setItemDelegateForColumn(NAME_COLUMN, TraceDelegate(trace))
+    vertical = trace.verticalHeader()
+    vertical.hide()
+    vertical.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)  # millions of rows: never measure them
+    vertical.setDefaultSectionSize(trace.fontMetrics().height() + 6)
+    header = trace.horizontalHeader()
     header.setStretchLastSection(True)
+    header.setHighlightSections(False)
     for column, width in enumerate((150, 44, 90, 200, 56, 90, 40)):
         header.resizeSection(column, width)
     return trace
@@ -96,9 +251,10 @@ def wrap_filter_bar(bar: QWidget) -> QScrollArea:
 
 
 class FilterBar(QWidget):
-    """Trace filter, time display and find controls; owns no log state."""
+    """Trace filter, display mode and find controls; owns no log state."""
 
     filter_changed = Signal()
+    mode_changed = Signal()
     time_mode_changed = Signal()
     find_requested = Signal(bool)
     expand_requested = Signal(bool)
@@ -115,6 +271,12 @@ class FilterBar(QWidget):
             self.direction_input.addItem(key, value)
         self.errors_input = QCheckBox()
         self.errors_input.setChecked(True)
+        self.mode_input = NoWheelComboBox()
+        self.mode_input.setMinimumWidth(130)
+        self.mode_input.addItem("Chronological", "chronological")
+        self.mode_input.addItem("Fixed position", "fixed")
+        # Fixed position is the CANoe default: one row per message, however long the log.
+        self.mode_input.setCurrentIndex(1)
         self.time_input = NoWheelComboBox()
         self.time_input.setMinimumWidth(110)
         self.time_input.addItem("Relative", "relative")
@@ -147,6 +309,7 @@ class FilterBar(QWidget):
         self._add_labeled(layout, "Direction", self.direction_input)
         layout.addWidget(self.errors_input)
         layout.addSpacing(8)
+        self._add_labeled(layout, "Mode", self.mode_input, labelled=False)
         self._add_labeled(layout, "Time", self.time_input, labelled=False)
         layout.addSpacing(8)
         self._add_labeled(layout, "Find", self.find_input, 2, labelled=False)
@@ -161,6 +324,7 @@ class FilterBar(QWidget):
         for combo in (self.channel_input, self.direction_input):
             combo.currentIndexChanged.connect(self.filter_changed)
         self.errors_input.toggled.connect(self.filter_changed)
+        self.mode_input.currentIndexChanged.connect(self.mode_changed)
         self.time_input.currentIndexChanged.connect(self.time_mode_changed)
         self.find_input.returnPressed.connect(partial(self.find_requested.emit, True))
         self.find_next_button.clicked.connect(partial(self.find_requested.emit, True))
@@ -194,6 +358,10 @@ class FilterBar(QWidget):
             include_errors=self.errors_input.isChecked(),
         )
 
+    def mode(self) -> str:
+        """``"fixed"`` (one row per message at the cursor) or ``"chronological"`` (every frame)."""
+        return str(self.mode_input.currentData())
+
     def time_mode(self) -> str:
         return str(self.time_input.currentData())
 
@@ -207,15 +375,16 @@ class FilterBar(QWidget):
 
     def set_controls_enabled(self, enabled: bool) -> None:
         for widget in (self.filter_input, self.channel_input, self.direction_input, self.errors_input,
-                       self.time_input, self.find_input, self.find_prev_button,
+                       self.mode_input, self.time_input, self.find_input, self.find_prev_button,
                        self.find_next_button, self.expand_button, self.collapse_button):
             widget.setEnabled(enabled)
 
-    def restore_time_mode(self, time_mode: str) -> None:
-        """The workspace's time display, applied before the log is read."""
-        index = self.time_input.findData(time_mode)
-        if index >= 0:
-            self.time_input.setCurrentIndex(index)
+    def restore_display_modes(self, mode: str, time_mode: str) -> None:
+        """The workspace's trace mode and time display, applied before the log is read."""
+        for combo, value in ((self.mode_input, mode), (self.time_input, time_mode)):
+            index = combo.findData(value)
+            if index >= 0:
+                combo.setCurrentIndex(index)
 
     def restore_filters(self, text: str, channel: int, direction: str, errors: bool) -> None:
         widgets = (self.channel_input, self.direction_input, self.errors_input, self.filter_input)
@@ -235,6 +404,8 @@ class FilterBar(QWidget):
         self.errors_input.setText(tr("Errors"))
         for index, key in enumerate(("All", "Rx", "Tx")):
             self.direction_input.setItemText(index, tr(key))
+        self.mode_input.setItemText(0, tr("Chronological"))
+        self.mode_input.setItemText(1, tr("Fixed position"))
         self.time_input.setItemText(0, tr("Relative"))
         self.time_input.setItemText(1, tr("Absolute"))
         if self.channel_input.count():

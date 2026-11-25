@@ -10,6 +10,16 @@ for the procedure.
 
 ## [Unreleased]
 
+### Added
+
+- **The chronological trace is back**, beside Fixed position (**Mode** on the filter bar): every frame in time order, and it opens at once even on very long logs. Moving cursor 1 selects the frame at it, and selecting a frame moves cursor 1. A workspace remembers the mode.
+
+### Changed
+
+- **Workspaces saved by this version use format 4** (the trace mode is stored). CAN Toolbox 2.4 and older refuse to open them; this version still opens every older workspace.
+- Long logs open and filter faster, because the fixed-position trace is built in a fraction of the time.
+- A new filter or another trace mode collapses the rows you had expanded. **←** collapses a row (or goes from a signal back to its frame) and **→** expands it.
+
 ### Removed
 
 - **The log cache is gone.** Logs are always read from the file; **Settings → Log Loading** is removed, and the cache folder 2.4 wrote in its default place is deleted on the first start (a folder set with `CAN_TOOLBOX_CACHE_DIR` is left for you to delete).

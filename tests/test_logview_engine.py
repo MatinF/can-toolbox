@@ -11,7 +11,19 @@ import pytest
 from can_toolbox.canlog import open_log
 from can_toolbox.canlog.database import ALL_CHANNELS, DbcAssignment, LogDatabase, decode_frame
 from can_toolbox.canlog.reader import LogFile, frames_from_messages
-from can_toolbox.canlog.view import FrameFilter, FrameQuery, IdMatch, LogView, format_data, format_id, frame_type
+from can_toolbox.canlog.table import FLAG_ERROR, FLAG_EXTENDED, FLAG_REMOTE, FLAG_RX, FrameTable
+from can_toolbox.canlog.view import (
+    FixedIndex,
+    FrameFilter,
+    FrameQuery,
+    IdMatch,
+    LogView,
+    dense_pair_codes,
+    format_data,
+    format_id,
+    frame_type,
+    pair_keys,
+)
 
 _DBC_ALL = """VERSION ""
 NS_ :
@@ -354,3 +366,195 @@ def test_legacy_cache_directory_is_under_local_app_data(monkeypatch, tmp_path):
 
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     assert legacy_cache_directory() == tmp_path / "CAN Toolbox" / "cache"
+
+
+# --- Equivalence with the algorithms the engine used before the dense pair codes -----------------
+
+
+class _ReferenceFixedIndex:
+    """The fixed-position index as it was built before pair codes: a full stable argsort and np.unique."""
+
+    def __init__(self, time_ns, rows, pairs):
+        rows = np.asarray(rows, np.int64)
+        order = np.argsort(pairs, kind="stable")
+        self._rows = rows[order]
+        sorted_pairs = np.asarray(pairs)[order]
+        self.pairs, self._starts = np.unique(sorted_pairs, return_index=True)
+        self._starts = self._starts.astype(np.int64)
+        times = np.asarray(time_ns)[self._rows].astype(np.int64)
+        self._times = times
+        count = len(self.pairs)
+        self._key = None
+        if count and len(times):
+            self._origin = int(times.min())
+            self._span = int(times.max()) - self._origin + 1
+            if count * (self._span + 1) < 2**62:
+                group = np.repeat(np.arange(count, dtype=np.int64), np.diff(np.append(self._starts, len(times))))
+                self._key = group * (self._span + 1) + (times - self._origin)
+
+    def __len__(self):
+        return len(self.pairs)
+
+    def first_rows(self):
+        return self._rows[self._starts] if len(self.pairs) else np.zeros(0, np.int64)
+
+    def rows_at(self, time_ns):
+        count = len(self.pairs)
+        if not count:
+            return np.zeros(0, np.int64), np.zeros(0, np.bool_)
+        ends = np.append(self._starts[1:], len(self._rows))
+        if self._key is not None:
+            local = min(max(int(time_ns) - self._origin, -1), self._span)
+            queries = np.arange(count, dtype=np.int64) * (self._span + 1) + local
+            positions = np.searchsorted(self._key, queries, side="right") - 1
+        else:
+            positions = np.asarray([
+                start + int(np.searchsorted(self._times[start:end], time_ns, side="right")) - 1
+                for start, end in zip(self._starts.tolist(), ends.tolist())
+            ], np.int64)
+        present = (positions >= self._starts) & (positions < ends)
+        return np.where(present, self._rows[np.clip(positions, 0, len(self._rows) - 1)],
+                        self._rows[self._starts]), present
+
+
+def _random_table(seed: int, count: int, *, shuffled: bool, time_range: int = 400) -> FrameTable:
+    """Frames on channels 0-5 with standard and extended IDs, error frames and many equal timestamps."""
+    rng = np.random.default_rng(seed)
+    pool_ids = np.concatenate((rng.integers(1, 0x7FF, 25), [0x100], rng.integers(0x100, 0x1FFFFFFF, 10), [0x18FF0001]))
+    pool_extended = np.concatenate((np.zeros(26, np.bool_), np.ones(11, np.bool_)))
+    pick = rng.integers(0, len(pool_ids), count)
+    flags = np.where(pool_extended[pick], FLAG_EXTENDED, 0).astype(np.uint8)
+    flags |= np.where(rng.random(count) < 0.5, FLAG_RX, 0).astype(np.uint8)
+    arbitration = pool_ids[pick].astype(np.uint32)
+    errors = rng.random(count) < 0.04
+    flags[errors] = FLAG_ERROR | (flags[errors] & FLAG_RX)
+    arbitration[errors] = 0
+    remote = (~errors) & (rng.random(count) < 0.03)
+    flags[remote] |= FLAG_REMOTE
+    times = rng.integers(0, time_range, count).astype(np.int64) * 1_000_000 + 5_000_000_000
+    if not shuffled:
+        times = np.sort(times)
+    lengths = rng.integers(0, 9, count)
+    return FrameTable(
+        time_ns=times,
+        arbitration_id=arbitration,
+        channel=rng.choice(np.array([0, 1, 2, 3, 5], np.uint16), count),
+        dlc=lengths.astype(np.uint8),
+        flags=flags,
+        offsets=np.concatenate(([0], np.cumsum(lengths))).astype(np.int64),
+        payload=rng.integers(0, 256, int(lengths.sum()), dtype=np.uint8),
+    )
+
+
+_FILTERS = (
+    FrameFilter(),
+    FrameFilter(channels=frozenset({1, 3})),
+    FrameFilter(channels=frozenset({0, 5}), direction="rx"),
+    FrameFilter(FrameQuery.parse("100-3FF 18FF0001x"), include_errors=False),
+    FrameFilter(direction="tx", include_remote=False),
+    FrameFilter(FrameQuery.parse("engine")),
+    FrameFilter(FrameQuery.parse("nothing-matches-this-name")),
+)
+
+
+def _query_times(view: LogView) -> list[int]:
+    stamps = view.frames.time_ns
+    low, high = int(stamps.min()), int(stamps.max())
+    rng = np.random.default_rng(1)
+    picked = rng.choice(stamps, 25).tolist()
+    return [low - 1, low, high, high + 1, low - 10**12, high + 10**12, *picked, *(p + 1 for p in picked),
+            *rng.integers(low, high, 15).tolist()]
+
+
+@pytest.mark.parametrize("seed,shuffled", [(0, False), (1, True), (2, True), (3, False)])
+def test_fixed_index_and_time_lookup_match_the_previous_algorithms(seed, shuffled, dbcs):
+    table = _random_table(seed, 3000, shuffled=shuffled)
+    database = LogDatabase.load([DbcAssignment(dbcs[0]), DbcAssignment(dbcs[1], 2)])
+    view = LogView(LogFile(Path("synthetic.blf"), table, "BLF"), database)
+    stamps = table.time_ns
+    assert np.array_equal(view.row_times, stamps[view.order])
+    for frame_filter in _FILTERS:
+        rows = view.apply(frame_filter)
+        assert np.array_equal(view.row_times, stamps[rows])
+        pairs = pair_keys(table)[rows]
+        reference = _ReferenceFixedIndex(stamps, rows, pairs)
+        fresh = view.fixed_index()
+        assert len(fresh) == len(reference)
+        assert np.array_equal(fresh.pairs, reference.pairs)
+        assert np.array_equal(fresh.first_rows(), reference.first_rows())
+        # The pair-based constructor keeps working and agrees as well.
+        direct = FixedIndex(stamps, rows, pairs)
+        old_times = stamps[rows]
+        for moment in _query_times(view):
+            expected = reference.rows_at(moment)
+            for index in (fresh, direct):
+                got = index.rows_at(moment)
+                assert np.array_equal(got[0], expected[0]) and np.array_equal(got[1], expected[1])
+            assert view.position_at_time(moment) == max(int(np.searchsorted(old_times, moment, side="right")) - 1, 0)
+
+
+@pytest.mark.parametrize("seed", [0, 1])
+def test_pair_codes_are_dense_sorted_and_names_stay_per_frame(seed, dbcs):
+    table = _random_table(seed, 2000, shuffled=True)
+    database = LogDatabase.load([DbcAssignment(dbcs[0]), DbcAssignment(dbcs[1], 2)])
+    view = LogView(LogFile(Path("synthetic.blf"), table, "BLF"), database)
+    pairs = pair_keys(table)
+    unique, inverse = np.unique(pairs, return_inverse=True)
+    assert view.pair_codes.dtype == np.uint16
+    assert np.array_equal(view.pair_values, unique)
+    assert np.array_equal(view.pair_codes, inverse)
+    assert np.array_equal(view.pair_values[view.pair_codes], pairs)
+    named = 0
+    for row in range(0, len(table), 7):
+        key = int(table.arbitration_id[row]) | (0x80000000 if table.flags[row] & FLAG_EXTENDED else 0)
+        expected = database.message_name(key, int(table.channel[row]))
+        assert view.message_name(row) == expected
+        named += bool(expected)
+    assert named
+    # A new database renames from the unique pairs only.
+    view.set_database(LogDatabase())
+    assert {view.message_name(row) for row in range(len(table))} == {""}
+
+
+def test_dense_pair_codes_handle_empty_input_hash_growth_and_wide_codes():
+    codes, values = dense_pair_codes(np.zeros(0, np.int64))
+    assert codes.dtype == np.uint16 and len(codes) == 0 and len(values) == 0
+    rng = np.random.default_rng(5)
+    # Keys that differ only in the channel bits (multiples of 2**33) and in the extended bit.
+    stride = np.arange(3000, dtype=np.int64) << 33
+    pairs = rng.permutation(np.concatenate((stride, stride | (1 << 31), rng.integers(0, 2**40, 5000))))
+    codes, values = dense_pair_codes(np.tile(pairs, 3))
+    assert codes.dtype == np.uint16
+    assert np.array_equal(values, np.unique(pairs))
+    assert np.array_equal(values[codes], np.tile(pairs, 3))
+    wide = rng.permutation(70_000).astype(np.int64) * 977 + 3
+    codes, values = dense_pair_codes(np.concatenate((wide, wide[:1000])))
+    assert codes.dtype == np.uint32 and len(values) == 70_000
+    assert np.array_equal(values, np.sort(wide))
+    assert np.array_equal(values[codes], np.concatenate((wide, wide[:1000])))
+    # A fixed index built from 32-bit codes matches the reference.
+    stamps = np.arange(len(codes), dtype=np.int64)
+    rows = np.arange(len(codes), dtype=np.int64)
+    fresh = FixedIndex.from_codes(stamps, rows, codes, values)
+    reference = _ReferenceFixedIndex(stamps, rows, values[codes])
+    assert np.array_equal(fresh.pairs, reference.pairs)
+    for moment in (-1, 0, 500, 40_000, 71_000):
+        assert all(np.array_equal(a, b) for a, b in zip(fresh.rows_at(moment), reference.rows_at(moment)))
+
+
+def test_warm_up_compiles_the_view_kernels():
+    from can_toolbox.canlog import warm_up
+
+    warm_up()
+
+
+def test_fixed_index_from_codes_rejects_indexes_it_cannot_cover():
+    from can_toolbox.canlog.view import FixedIndex
+
+    times = np.arange(4, dtype=np.int64)
+    codes = np.zeros(4, np.uint16)
+    values = np.asarray([7], np.int64)
+    with pytest.raises(ValueError):
+        FixedIndex.from_codes(times, np.asarray([0, 4]), codes, values)
+    with pytest.raises(ValueError):
+        FixedIndex.from_codes(times, np.asarray([0, 1]), np.asarray([0, 1, 0, 0], np.uint16), values)
