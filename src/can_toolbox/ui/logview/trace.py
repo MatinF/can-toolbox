@@ -135,8 +135,7 @@ class TraceModel(QAbstractTableModel):
         if self._layout.row_count() == self._layout.top_count:
             positions = flat
         else:
-            positions = np.unique(np.fromiter((self._layout.locate(int(row))[0] for row in flat), np.int64,
-                                              count=len(flat)))
+            positions = np.unique(self._layout.positions_of(flat))
         if self.present is not None:
             positions = positions[np.asarray(self.present, np.bool_)[positions]]
         return np.asarray(self.rows)[positions].astype(np.int64)

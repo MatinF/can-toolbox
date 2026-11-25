@@ -44,7 +44,7 @@ class FrameQuery:
     ``18FF0001x`` (extended, CANoe notation), ``100-1FF`` (range) and any
     other word as a case-insensitive message-name fragment. With ``regex=True`` the
     whole text is one case-insensitive regular expression searched in the message
-    name and in the ID as the trace shows it (``100``, ``18FF0001x``).
+    name and in the ID in hexadecimal (``100``, ``18FF0001x``), whatever the trace displays.
     """
 
     ids: tuple[IdMatch, ...] = ()

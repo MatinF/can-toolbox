@@ -70,6 +70,8 @@ class Workspace:
     # Channels the user chose to load, per log path; logs not listed load the default.
     channels: tuple[tuple[str, tuple[int, ...]], ...] = ()
     display: TraceDisplay = TraceDisplay()
+    # Whether the trace filter text is a regular expression (files before this had none: plain text).
+    filter_regex: bool = False
 
 
 def _signal_data(plotted: PlottedSignal) -> dict:
@@ -125,6 +127,7 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
         ],
         "trace": {
             "filter": workspace.filter,
+            "filter_regex": workspace.filter_regex,
             "channel": workspace.channel,
             "direction": workspace.direction,
             "errors": workspace.errors,
@@ -184,6 +187,8 @@ def load_workspace(path: Path) -> Workspace:
         cursors = [float(value) for value in graph.get("cursors", [0.0, 0.0])][:2]
         # A file from before 2.5 has no display block: it opens the way the trace always looked.
         shown = trace.get("display", {})
+        if not isinstance(shown, dict):
+            raise TypeError("the trace display must be an object")
         display = TraceDisplay(
             id_hex=shown.get("id", "hex") != "dec",
             data_hex=shown.get("data", "hex") != "dec",
@@ -195,6 +200,7 @@ def load_workspace(path: Path) -> Workspace:
             active=max(0, min(int(data.get("active", 0)), max(len(logs) - 1, 0))),
             dbcs=tuple((_resolve(str(item["path"]), base), int(item.get("channel", 0))) for item in data.get("dbcs", [])),
             filter=str(trace.get("filter", "")),
+            filter_regex=bool(trace.get("filter_regex", False)),
             channel=int(trace.get("channel", 0)),
             direction=str(trace.get("direction", "all")),
             errors=bool(trace.get("errors", True)),

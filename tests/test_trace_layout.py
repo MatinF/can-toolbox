@@ -296,3 +296,13 @@ def test_expand_all_with_a_million_rows():
     assert layout.collapse(position) == (before + 1, before + int(counts[position]))
     assert layout.row_count() == top_count + int(counts.sum()) - int(counts[position])
     assert layout.row_of(position + 1) == position + 1 + int(cumulative[position + 1] - counts[position])
+
+
+def test_positions_of_matches_locate_for_every_row():
+    layout = TraceLayout(6)
+    assert layout.positions_of(np.arange(6)).tolist() == list(range(6))
+    layout.expand(1, 3)
+    layout.expand(4, 2)
+    rows = np.arange(layout.row_count())
+    assert layout.positions_of(rows).tolist() == [layout.locate(int(row))[0] for row in rows]
+    assert layout.positions_of(np.zeros(0, np.int64)).tolist() == []

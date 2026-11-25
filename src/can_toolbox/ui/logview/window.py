@@ -1156,6 +1156,7 @@ class LogViewerWindow(QMainWindow):
                 for entry in self.logs if str(Path(entry.path)) in self.channel_choices
             ),
             display=self.model.display,
+            filter_regex=self.filters.filter_regex(),
         )
 
     @staticmethod
@@ -1194,6 +1195,8 @@ class LogViewerWindow(QMainWindow):
             return True
         if self._workspace_path is None and self.view is None:
             return True
+        if self._pending_workspace is not None:
+            return True  # a workspace is still loading: the window holds a half-built state, not worth saving
         if not self.is_dirty():
             return True
         choice = self._ask_save_changes()
@@ -1226,7 +1229,7 @@ class LogViewerWindow(QMainWindow):
         self.channel_choices = {}
         self.filters.restore_display_modes("fixed", "relative")
         self._set_display(TraceDisplay())
-        self.filters.restore_filters("", 0, "all", True)
+        self.filters.restore_filters("", 0, "all", True, False)
         self.graph.restore_cursors(0.0, 0.0, False)
         self.log_path = ""
         self._session_notes = []
@@ -1286,6 +1289,9 @@ class LogViewerWindow(QMainWindow):
         if not self.confirm_discard_workspace():
             return
         self._settings.setValue(SETTINGS_PREFIX + "last_workspace", str(path))
+        # From here the window no longer matches the file it came from: if this workspace does not
+        # open, a later Save must ask where to write instead of overwriting that file.
+        self._workspace_path = None
         self.dbc_assignments = list(workspace.dbcs)
         self._save_assignments()
         self.channel_choices = {str(Path(log)): frozenset(numbers) for log, numbers in workspace.channels}
@@ -1304,7 +1310,8 @@ class LogViewerWindow(QMainWindow):
         """Restore trace settings, the signal list and the cursors once the logs are loaded."""
         if workspace.logs and workspace.active < len(self.logs):
             self.logs.set_active(self.logs.entries[workspace.active])
-        self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors)
+        self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors,
+                                     workspace.filter_regex)
         self._apply_filter()
         self.signals.clear()
         missing: list[str] = []

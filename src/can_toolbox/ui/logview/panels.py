@@ -448,11 +448,21 @@ class FilterBar(QWidget):
             if index >= 0:
                 combo.setCurrentIndex(index)
 
-    def restore_filters(self, text: str, channel: int, direction: str, errors: bool) -> None:
-        widgets = (self.channel_input, self.direction_input, self.errors_input, self.filter_input)
+    def filter_regex(self) -> bool:
+        return self.regex_button.isChecked()
+
+    def restore_filters(self, text: str, channel: int, direction: str, errors: bool, regex: bool = False) -> None:
+        """Set the filter controls without filtering; ``regex`` is part of what the text means.
+
+        The ``.*`` toggle is set without touching the saved preference, and the last good query is
+        dropped so an invalid restored pattern cannot show the previous session's filter.
+        """
+        widgets = (self.channel_input, self.direction_input, self.errors_input, self.filter_input,
+                   self.regex_button)
         for widget in widgets:
             widget.blockSignals(True)
         try:
+            self.regex_button.setChecked(regex)
             self.filter_input.setText(text)
             self.channel_input.setCurrentIndex(max(self.channel_input.findData(channel), 0))
             self.direction_input.setCurrentIndex(max(self.direction_input.findData(direction), 0))
@@ -460,6 +470,8 @@ class FilterBar(QWidget):
         finally:
             for widget in widgets:
                 widget.blockSignals(False)
+        self._last_query = None
+        self._show_regex_error()
 
     def update_language(self) -> None:
         tr = self._binder.tr

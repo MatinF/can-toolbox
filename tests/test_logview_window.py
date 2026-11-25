@@ -2146,3 +2146,67 @@ def test_export_selection_needs_a_selection(window, log_files, monkeypatch):
     monkeypatch.setattr(ExportDialog, "exec", lambda self: pytest.fail("no dialog without a selection"))
     window.export_selection()
     assert "Select frames" in window.status_label.text()
+
+
+# -- workspace regressions from review -------------------------------------------
+
+
+def test_a_workspace_that_does_not_open_never_overwrites_the_previous_file(window, log_files, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from can_toolbox.canlog.workspace import Workspace, save_workspace
+
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
+    _load(window, log_files[0])
+    first = tmp_path / "a.cantoolbox.json"
+    window.save_workspace(first)
+    saved = first.read_text(encoding="utf-8")
+    broken = tmp_path / "b.cantoolbox.json"
+    save_workspace(broken, Workspace(log=str(tmp_path / "gone.blf"), filter="abc"))
+    window.open_workspace(broken)
+    assert "not found" in window.status_label.text()
+    answers = []
+    monkeypatch.setattr(window, "_ask_save_changes",
+                        lambda: answers.append("asked") or QMessageBox.StandardButton.Save)
+    monkeypatch.setattr(window, "_save_workspace_as", lambda: answers.append("save as") or False)
+    assert window.confirm_discard_workspace() is False
+    assert answers == ["asked", "save as"]  # asks where to write; a.cantoolbox.json is left alone
+    assert first.read_text(encoding="utf-8") == saved
+
+
+def test_nothing_is_saved_while_a_workspace_is_still_loading(window, log_files, monkeypatch):
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
+    _load(window, log_files[0])
+    window._pending_workspace = object()
+    monkeypatch.setattr(window, "_ask_save_changes", lambda: pytest.fail("a half-loaded state is not offered"))
+    assert window.confirm_discard_workspace() is True
+    window._pending_workspace = None
+
+
+def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
+    from can_toolbox.canlog.workspace import load_workspace
+
+    _load(window, log_files[0])
+    window.filters.regex_button.setChecked(True)
+    window.filters.filter_input.setText("^(Engine|Brake)")
+    saved = window.current_workspace()
+    assert saved.filter_regex is True
+    window.save_workspace(tmp_path / "r.cantoolbox.json")
+    window.filters.regex_button.setChecked(False)
+    assert window.is_dirty()
+    window.open_workspace(tmp_path / "r.cantoolbox.json")
+    wait_until(lambda: window._pending_workspace is None and not window.is_busy())
+    assert window.filters.regex_button.isChecked() and window.filters.filter_input.text() == "^(Engine|Brake)"
+    assert load_workspace(tmp_path / "r.cantoolbox.json").filter_regex is True
+    assert not window.is_dirty()
+    window.new_workspace()
+    assert not window.filters.regex_button.isChecked()
+
+
+def test_an_invalid_regex_in_a_workspace_does_not_keep_the_previous_filter(window, log_files):
+    _load(window, log_files[0])
+    window.filters.filter_input.setText("Engine")
+    assert window.filters.current_filter().query
+    window.filters.restore_filters("(", 0, "all", True, True)
+    assert window.filters.filter_input.property("invalid")
+    assert not window.filters.current_filter().query

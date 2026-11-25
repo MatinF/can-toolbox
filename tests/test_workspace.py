@@ -140,3 +140,25 @@ def test_a_workspace_from_before_the_display_options_opens_the_way_the_trace_alw
     assert load_workspace(path).display == TraceDisplay()
     odd = _write(tmp_path / "odd.cantoolbox.json", 5, {"display": {"id": "octal", "values": 3}})
     assert load_workspace(odd).display == TraceDisplay()  # anything unknown means the default
+
+
+def test_the_filter_regex_flag_round_trips_and_defaults_to_plain_text(tmp_path):
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace(filter="^Engine", filter_regex=True))
+    assert load_workspace(path).filter_regex is True
+    save_workspace(path, Workspace(filter="100-1FF"))
+    assert load_workspace(path).filter_regex is False
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["trace"]["filter_regex"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_workspace(path).filter_regex is False
+
+
+def test_a_display_block_that_is_not_an_object_is_a_workspace_error(tmp_path):
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["trace"]["display"] = "hex"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(WorkspaceError):
+        load_workspace(path)

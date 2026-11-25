@@ -63,6 +63,19 @@ class TraceLayout:
         # A top row: every expanded block before ``index + 1`` lies fully above it.
         return row - int(self._before[index + 1]), -1
 
+    def positions_of(self, rows: np.ndarray) -> np.ndarray:
+        """Top-level positions behind flat rows (a signal row gives its frame), vectorised ``locate``.
+
+        Every row must satisfy ``0 <= row < row_count()``.
+        """
+        rows = np.asarray(rows, dtype=np.int64)
+        index = np.searchsorted(self._starts, rows, side="right") - 1
+        if not len(self._starts):
+            return rows.copy()
+        safe = np.maximum(index, 0)
+        inside = (index >= 0) & (rows <= self._starts[safe] + self._counts[safe])
+        return np.where(inside, self._positions[safe], rows - self._before[index + 1])
+
     def row_of(self, position: int) -> int:
         """Return the flat row of a top-level position.
 
