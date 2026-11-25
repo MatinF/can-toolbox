@@ -546,3 +546,15 @@ def test_warm_up_compiles_the_view_kernels():
     from can_toolbox.canlog import warm_up
 
     warm_up()
+
+
+def test_fixed_index_from_codes_rejects_indexes_it_cannot_cover():
+    from can_toolbox.canlog.view import FixedIndex
+
+    times = np.arange(4, dtype=np.int64)
+    codes = np.zeros(4, np.uint16)
+    values = np.asarray([7], np.int64)
+    with pytest.raises(ValueError):
+        FixedIndex.from_codes(times, np.asarray([0, 4]), codes, values)
+    with pytest.raises(ValueError):
+        FixedIndex.from_codes(times, np.asarray([0, 1]), np.asarray([0, 1, 0, 0], np.uint16), values)

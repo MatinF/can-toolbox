@@ -1359,7 +1359,7 @@ class LogViewerWindow(QMainWindow):
     def _trace_moved(self, current, _previous=None) -> None:
         """Chronological: choosing a row (a frame, or one of its signals) puts cursor 1 on that frame."""
         if (self.view is None or not current.isValid() or self._syncing_trace
-                or self.filters.mode() != "chronological"):
+                or self.trace.selection_is_automatic or self.filters.mode() != "chronological"):
             return
         row = self.model.frame_row(self.model.locate(current)[0])
         # set_cursor does not echo cursor_moved, so the trace is not asked to follow again.

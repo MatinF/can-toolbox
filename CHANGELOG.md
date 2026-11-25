@@ -16,6 +16,7 @@ for the procedure.
 
 ### Changed
 
+- **Workspaces saved by this version use format 4** (the trace mode is stored). CAN Toolbox 2.4 and older refuse to open them; this version still opens every older workspace.
 - Long logs open and filter faster, because the fixed-position trace is built in a fraction of the time.
 - A new filter or another trace mode collapses the rows you had expanded. **←** collapses a row (or goes from a signal back to its frame) and **→** expands it.
 

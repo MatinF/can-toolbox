@@ -94,6 +94,9 @@ class TraceDelegate(QStyledItemDelegate):
 class TraceView(QTableView):
     """The trace table: a frame row opens into its signals by arrow, double-click, Enter or the arrow keys."""
 
+    # True while the view moves the selection by itself (a collapse took the selected signal row away).
+    selection_is_automatic = False
+
     def setModel(self, model) -> None:
         previous = self.model()
         if previous is not None:
@@ -160,7 +163,13 @@ class TraceView(QTableView):
         if index.isValid():
             current, child = self.model().locate(index)
             if current == position and child >= kept:
-                self.setCurrentIndex(self.model().top_index(position))
+                # The frame is the same one the signal row stood for: the window must not
+                # read this as the user choosing a row and move cursor 1.
+                self.selection_is_automatic = True
+                try:
+                    self.setCurrentIndex(self.model().top_index(position))
+                finally:
+                    self.selection_is_automatic = False
 
 
 def build_trace_view(model) -> TraceView:

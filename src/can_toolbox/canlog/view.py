@@ -398,6 +398,11 @@ class FixedIndex:
         One counting-sort pass groups the rows by code, keeping time order inside a code.
         """
         rows = np.asarray(rows, np.int64)
+        # Numba does not check bounds: a caller's mistake must raise here, not read out of range.
+        if len(rows) and (int(rows.min()) < 0 or int(rows.max()) >= len(codes) or int(rows.max()) >= len(time_ns)):
+            raise ValueError("rows must index the frames that codes and time_ns cover")
+        if len(rows) and int(np.max(np.asarray(codes)[rows])) >= len(values):
+            raise ValueError("codes must be below len(values)")
         sorted_rows, sorted_times, bounds = group_by_code(
             np.ascontiguousarray(codes), rows, np.ascontiguousarray(time_ns, dtype=np.int64), len(values)
         )

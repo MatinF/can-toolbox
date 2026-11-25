@@ -1622,3 +1622,18 @@ def test_the_mode_names_are_translated(window):
     window._set_languages("vi", "gui")
     assert [window.filters.mode_input.itemText(index) for index in range(2)] == ["Theo thời gian", "Vị trí cố định"]
     assert window.filters.mode_input.toolTip() == "Chế độ"
+
+
+def test_collapsing_under_a_selected_signal_does_not_move_cursor_1(window, log_files):
+    """The selection falls back to the frame by itself; that is not the user choosing a row."""
+    _chronological(window, log_files)
+    window.model.expand(0)
+    window.trace.setCurrentIndex(window.model.index(1, 0))  # a signal of the Engine frame at position 0
+    window.graph.set_cursor(0.5)
+    window._cursor_moved(0.5)
+    window.trace.setCurrentIndex(window.model.index(1, 0))
+    window.graph.set_cursor(0.5)  # the user drags the cursor on; the signal row stays selected
+    before = window.graph.cursor_time[0]
+    window.model.collapse(0)
+    assert _selected(window) == (0, -1)
+    assert window.graph.cursor_time[0] == pytest.approx(before)
