@@ -2038,3 +2038,111 @@ def test_the_timestamp_decimals_come_from_settings(app, settings, legacy, log_fi
         viewer.close()
         viewer.deleteLater()
         app.processEvents()
+
+
+# -- copy and export selection ------------------------------------------------------
+
+
+def _select_rows(window, *rows):
+    from PySide6.QtCore import QItemSelection, QItemSelectionModel
+
+    selection = QItemSelection()
+    for row in rows:
+        index = window.model.index(row, 0)
+        selection.select(index, index.siblingAtColumn(7))
+    window.trace.selectionModel().select(
+        selection, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
+
+
+def test_ctrl_c_copies_the_selected_rows_with_a_header(window, log_files):
+    from PySide6.QtTest import QTest
+
+    _chronological(window, log_files)
+    window.model.expand(0)  # the first Engine frame and its signals
+    _select_rows(window, 0, 1, 2, 3)
+    assert window.trace.selected_rows().tolist() == [0, 1, 2, 3]
+    QApplication.clipboard().setText("before")
+    QTest.keyClick(window.trace, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    lines = QApplication.clipboard().text().split("\n")
+    assert lines[0] == "Time\tChn\tID\tName\tDir\tType\tDLC\tData"
+    assert lines[1].split("\t")[:4] == ["0.000000", "1", "100", "Engine"]
+    assert lines[2].split("\t")[3] == "Rpm" and lines[3].split("\t")[3] == "Gear"  # signal rows are copied too
+    assert lines[4].split("\t")[2] == "18FF0001x" and len(lines) == 5
+    assert "Copied 4 rows" in window.status_label.text()
+
+
+def test_copy_follows_the_hidden_columns_and_the_display_options(window, log_files):
+    _chronological(window, log_files)
+    window.trace.setColumnHidden(1, True)
+    window._display_actions[("id_hex", False)].trigger()
+    _select_rows(window, 0)
+    window.copy_trace_selection()
+    lines = QApplication.clipboard().text().split("\n")
+    assert lines[0] == "Time\tID\tName\tDir\tType\tDLC\tData"
+    assert lines[1].split("\t")[1] == "256"
+
+
+def test_copy_with_nothing_selected_or_too_much_selected_says_so(window, log_files, monkeypatch):
+    from can_toolbox.ui.logview import trace as trace_module
+
+    _chronological(window, log_files)
+    window.trace.clearSelection()
+    QApplication.clipboard().setText("kept")
+    window.copy_trace_selection()
+    assert QApplication.clipboard().text() == "kept" and "Select rows" in window.status_label.text()
+    monkeypatch.setattr(trace_module, "COPY_LIMIT", 2)
+    _select_rows(window, 0, 1, 2)
+    window.copy_trace_selection()
+    assert QApplication.clipboard().text() == "kept" and "Too many rows to copy: 3" in window.status_label.text()
+
+
+def test_the_trace_selects_several_rows(window, log_files):
+    _chronological(window, log_files)
+    _select_rows(window, 1, 2, 5)
+    assert window.trace.selected_rows().tolist() == [1, 2, 5]
+    assert window.trace.selectionMode().name == "ExtendedSelection"
+
+
+def test_the_export_dialog_for_a_selection_ignores_range_and_filter(window, log_files, tmp_path):
+    import numpy as np
+
+    _load(window, log_files[0])
+    rows = np.asarray([5, 1, 9])
+    dialog = _dialog(window, tmp_path, selection=rows)
+    try:
+        assert "3 selected frames" in dialog.whole.text() and dialog.whole.isChecked()
+        assert not any(widget.isEnabled() for widget in (dialog.between, dialog.custom, dialog.start_input,
+                                                         dialog.end_input, dialog.filtered_input))
+        request = dialog.build().request
+        assert request.start_s is None and request.end_s is None and not request.filtered
+        assert request.rows.tolist() == [5, 1, 9]
+    finally:
+        dialog.deleteLater()
+
+
+def test_export_selection_writes_only_the_selected_frames(window, log_files, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from can_toolbox.canlog import open_log
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    _chronological(window, log_files)
+    window.model.expand(0)
+    # Table rows 0-2 are the first Engine frame and its two signal rows, row 3 the first 18FF0001x frame.
+    _select_rows(window, 1, 2, 3)
+    monkeypatch.setattr(ExportDialog, "exec", lambda self: self._accept() or QDialog.DialogCode.Accepted)
+    window.export_selection()
+    wait_until(lambda: "Exported" in window.status_label.text())
+    frames = open_log(tmp_path / "drive_cut.blf").frames
+    assert frames.arbitration_id.tolist() == [0x100, 0x18FF0001]
+    assert window.last_export.frames == 2
+
+
+def test_export_selection_needs_a_selection(window, log_files, monkeypatch):
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    _chronological(window, log_files)
+    window.trace.clearSelection()
+    monkeypatch.setattr(ExportDialog, "exec", lambda self: pytest.fail("no dialog without a selection"))
+    window.export_selection()
+    assert "Select frames" in window.status_label.text()

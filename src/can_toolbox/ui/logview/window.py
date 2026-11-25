@@ -206,6 +206,7 @@ class LogViewerWindow(QMainWindow):
         self.reload_action = self._action("Reload", "F5", icon="reload")
         self.dbc_action = self._action("DBC Files…", icon="dbc")
         self.export_action = self._action("Export…", "Ctrl+E", icon="export")
+        self.export_selection_action = self._action("Export Selection…")
         self.new_workspace_action = self._action("New Workspace", "Ctrl+N")
         self.open_workspace_action = self._action("Open Workspace…")
         self.save_workspace_action = self._action("Save Workspace…", "Ctrl+S")
@@ -332,6 +333,7 @@ class LogViewerWindow(QMainWindow):
             self.file_menu.addAction(action)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.export_action)
+        self.file_menu.addAction(self.export_selection_action)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.quit_action)
 
@@ -396,6 +398,8 @@ class LogViewerWindow(QMainWindow):
         self.reload_action.triggered.connect(lambda: self.reload_log(self.logs.active))
         self.dbc_action.triggered.connect(self._edit_dbcs)
         self.export_action.triggered.connect(self._export)
+        self.export_selection_action.triggered.connect(self.export_selection)
+        self.trace.copy_requested.connect(self.copy_trace_selection)
         self.new_workspace_action.triggered.connect(self.new_workspace)
         self.open_workspace_action.triggered.connect(self._choose_workspace)
         self.save_workspace_action.triggered.connect(self._save_workspace_as)
@@ -523,6 +527,7 @@ class LogViewerWindow(QMainWindow):
         self.reload_action.setEnabled(not busy and bool(self.log_path) and Path(self.log_path).is_file())
         self.dbc_action.setEnabled(not busy)
         self.export_action.setEnabled(loaded and not busy)
+        self.export_selection_action.setEnabled(loaded and not busy)
         self.new_workspace_action.setEnabled(not busy)
         self.open_workspace_action.setEnabled(not busy)
         self.save_workspace_action.setEnabled(loaded and not busy)
@@ -656,6 +661,13 @@ class LogViewerWindow(QMainWindow):
         plot_action.setEnabled(index.isValid() and self.source is not None)
         cursor_action.setEnabled(index.isValid())
         menu.addSeparator()
+        # Ctrl+C is the trace's own key: a window-wide shortcut would also take it from the text fields.
+        copy_action = menu.addAction(tr("Copy") + "\tCtrl+C")
+        export_rows_action = menu.addAction(tr("Export Selection…"))
+        selected = bool(self.trace.selectionModel().hasSelection())
+        copy_action.setEnabled(selected)
+        export_rows_action.setEnabled(selected and not self.is_busy())
+        menu.addSeparator()
         expand_action = menu.addAction(tr("Expand All"))
         collapse_action = menu.addAction(tr("Collapse All"))
         menu.addSeparator()
@@ -668,10 +680,43 @@ class LogViewerWindow(QMainWindow):
             self._plot_message(index)
         elif chosen is cursor_action:
             self.cursor_to_frame(index)
+        elif chosen is copy_action:
+            self.copy_trace_selection()
+        elif chosen is export_rows_action:
+            self.export_selection()
         elif chosen is expand_action:
             self.expand_trace(True)
         elif chosen is collapse_action:
             self.expand_trace(False)
+
+    def copy_trace_selection(self) -> None:
+        """Ctrl+C in the trace: the selected rows as tab-separated text, with a header line."""
+        from PySide6.QtWidgets import QApplication
+
+        from can_toolbox.ui.logview.trace import COPY_LIMIT, CopyTooLarge
+
+        rows = self.trace.selected_rows()
+        if not len(rows):
+            self._set_status("Select rows in the trace first.")
+            return
+        try:
+            text = self.model.copy_text(rows, self.trace.visible_columns())
+        except CopyTooLarge as exc:
+            self._set_status("Too many rows to copy: {count} (the limit is {limit}).",
+                             count=f"{exc.count:,}", limit=f"{COPY_LIMIT:,}")
+            return
+        QApplication.clipboard().setText(text)
+        self._set_status("Copied {count} rows.", count=f"{len(rows):,}")
+
+    def export_selection(self) -> None:
+        """Export only the frames selected in the trace; a signal row stands for its frame."""
+        if self.view is None or self.is_busy():
+            return
+        frames = self.model.frame_rows_at(self.trace.selected_rows())
+        if not len(frames):
+            self._set_status("Select frames in the trace first.")
+            return
+        self.export_log(self.logs.active, selection=frames)
 
     def expand_trace(self, expanded: bool) -> None:
         """Expand or collapse every filtered frame; a huge trace asks first."""
@@ -1004,8 +1049,11 @@ class LogViewerWindow(QMainWindow):
     def _export(self) -> None:
         self.export_log(self.logs.active)
 
-    def export_log(self, entry) -> None:
-        """Export one open log; the cursors apply only to the log on screen."""
+    def export_log(self, entry, selection=None) -> None:
+        """Export one open log; the cursors apply only to the log on screen.
+
+        ``selection`` is a set of frame-table rows (from the trace) that replaces range and filter.
+        """
         if entry is None or self.is_busy():
             return
         view = entry.view
@@ -1022,6 +1070,7 @@ class LogViewerWindow(QMainWindow):
             folder=folder or str(log_path.parent), base_name=f"{log_path.stem}_cut",
             dbc_paths=tuple((Path(path), int(channel)) for path, channel in self.dbc_assignments),
             loaded_channels=entry.channel_summary() if entry.is_channel_subset() else "",
+            selection=selection,
         )
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:

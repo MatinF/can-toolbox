@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -43,7 +43,11 @@ _FLAG_FIELDS = (
 
 @dataclass(frozen=True)
 class ExportRequest:
-    """What to cut. Times are seconds from the view origin (the trace's relative time), both inclusive."""
+    """What to cut. Times are seconds from the view origin (the trace's relative time), both inclusive.
+
+    ``rows`` (indexes into the log's frame table, e.g. the frames selected in the trace) replaces the
+    range and the filter: exactly those frames are cut, in time order.
+    """
 
     start_s: float | None = None
     end_s: float | None = None
@@ -53,6 +57,8 @@ class ExportRequest:
     channel_map: tuple[tuple[int, int], ...] = ()
     # True: exported times start at 0 at the first exported frame (absolute times kept in the BLF header).
     rebase: bool = False
+    # Compared by identity of the request, not by array contents: an ndarray has no usable ``==``.
+    rows: np.ndarray | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -121,6 +127,11 @@ def parse_channel_map(text: str) -> tuple[tuple[int, int], ...]:
 
 def select_rows(view: LogView, request: ExportRequest) -> np.ndarray:
     """Time-ordered rows to export."""
+    if request.rows is not None:
+        chosen = np.unique(np.asarray(request.rows, dtype=np.int64))
+        if len(chosen) and (chosen[0] < 0 or chosen[-1] >= len(view.frames)):
+            raise ValueError("The selected frames are not in this log")
+        return chosen[np.argsort(view.frames.time_ns[chosen], kind="stable")]
     rows = view.rows if request.filtered else view.order
     times = view.frames.time_ns[rows] - view.origin_ns
     keep = np.ones(len(rows), np.bool_)

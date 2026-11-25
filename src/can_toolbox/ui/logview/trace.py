@@ -23,6 +23,16 @@ DATA_COLUMN = 7
 # Column 0 of a top-level row answers this role for the delegate: None for a frame without signals,
 # False for one that can be expanded, True for one that is.
 EXPAND_ROLE = Qt.ItemDataRole.UserRole + 1
+# Copy refuses a selection larger than this: formatting every cell happens on the GUI thread.
+COPY_LIMIT = 1_000_000
+
+
+class CopyTooLarge(ValueError):
+    """More rows were selected than Copy takes."""
+
+    def __init__(self, count: int) -> None:
+        super().__init__(f"{count} rows exceed the copy limit of {COPY_LIMIT}")
+        self.count = count
 
 
 def number_text(value) -> str:
@@ -91,6 +101,45 @@ class TraceModel(QAbstractTableModel):
         from can_toolbox.canlog.view import format_data
 
         return format_data(data) if self.display.data_hex else " ".join(str(byte) for byte in data)
+
+    # -- selection -------------------------------------------------------------------
+
+    def copy_text(self, flat_rows, columns) -> str:
+        """The rows as tab-separated text with a header line, cells as the trace shows them.
+
+        ``flat_rows`` are table rows (frames and the signal rows of open frames), ``columns`` the
+        columns to write in order. A selection past :data:`COPY_LIMIT` raises :class:`CopyTooLarge`
+        instead of being cut short.
+        """
+        flat = np.unique(np.asarray(flat_rows, np.int64))
+        if len(flat) > COPY_LIMIT:
+            raise CopyTooLarge(len(flat))
+        lines = ["\t".join(self.headers[column] for column in columns)]
+        for row in flat.tolist():
+            cells = (self.index(row, column).data() for column in columns)
+            lines.append("\t".join("" if cell is None else str(cell).replace("\t", " ").replace("\n", " ")
+                                  for cell in cells))
+        return "\n".join(lines)
+
+    def frame_rows_at(self, flat_rows) -> np.ndarray:
+        """Rows of the frame table behind table rows: what Export Selection cuts.
+
+        A signal row stands for its frame; each frame counts once; a frame that is not shown yet
+        (greyed in fixed position) shows no frame and drops out. In fixed position a row stands for
+        the frame it shows at the cursor.
+        """
+        if self.rows is None:
+            return np.zeros(0, np.int64)
+        flat = np.unique(np.asarray(flat_rows, np.int64))
+        flat = flat[(flat >= 0) & (flat < self.rowCount())]
+        if self._layout.row_count() == self._layout.top_count:
+            positions = flat
+        else:
+            positions = np.unique(np.fromiter((self._layout.locate(int(row))[0] for row in flat), np.int64,
+                                              count=len(flat)))
+        if self.present is not None:
+            positions = positions[np.asarray(self.present, np.bool_)[positions]]
+        return np.asarray(self.rows)[positions].astype(np.int64)
 
     # -- rows ------------------------------------------------------------------------
 

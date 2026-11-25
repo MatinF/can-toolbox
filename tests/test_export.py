@@ -280,3 +280,34 @@ def test_a_config_beside_the_app_applies_to_an_export(scoped_log, tmp_path, monk
     _signal_export(view, tmp_path / "default_config", dbc)
     scenario = loadmat(tmp_path / "default_config" / "cut.mat", simplify_cells=True)["Scenario"]
     assert np.atleast_1d(scenario["Inputs"]["Enable"]["Data"]).tolist() == [3, 3]
+
+
+def test_explicit_rows_replace_the_range_and_the_filter(source, tmp_path):
+    view = LogView(open_log(source))
+    view.apply(FrameFilter(FrameQuery.parse("0-7FF")))
+    # Unsorted, with a duplicate: the cut is still those frames once each, in time order.
+    wanted = view.order[[40, 7, 7, 25]]
+    request = ExportRequest(start_s=1e9, filtered=True, rows=wanted)  # the range and filter do not apply
+    rows = select_rows(view, request)
+    assert sorted(rows.tolist()) == sorted(set(wanted.tolist()))
+    assert np.all(np.diff(view.frames.time_ns[rows]) >= 0)
+    assert len(cut_table(view, request)) == 3
+    result = export_log(view, request, tmp_path / "picked.blf")
+    assert result.frames == 3
+    copy, _ = read_blf(tmp_path / "picked.blf")
+    assert np.array_equal(copy.arbitration_id, view.frames.arbitration_id[rows])
+
+
+def test_explicit_rows_outside_the_log_are_rejected(source):
+    view = LogView(open_log(source))
+    for bad in ([-1], [len(view.frames)]):
+        with pytest.raises(ValueError, match="not in this log"):
+            select_rows(view, ExportRequest(rows=np.asarray(bad)))
+    assert len(select_rows(view, ExportRequest(rows=np.zeros(0, np.int64)))) == 0
+    with pytest.raises(ValueError, match="No frames"):
+        export_log(view, ExportRequest(rows=np.zeros(0, np.int64)), source.with_name("empty.blf"))
+
+
+def test_a_request_with_rows_compares_by_its_other_fields():
+    assert ExportRequest(rows=np.arange(3)) == ExportRequest(rows=np.arange(5))  # no ambiguous array ==
+    assert ExportRequest(rebase=True, rows=np.arange(3)) != ExportRequest(rows=np.arange(3))

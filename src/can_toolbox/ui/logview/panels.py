@@ -6,8 +6,9 @@ import json
 import re
 from functools import partial
 
+import numpy as np
 from PySide6.QtCore import QPointF, QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QPainter, QPolygonF
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -103,6 +104,21 @@ class TraceView(QTableView):
 
     # True while the view moves the selection by itself (a collapse took the selected signal row away).
     selection_is_automatic = False
+    # Ctrl+C: the window owns the clipboard and the status line.
+    copy_requested = Signal()
+
+    def selected_rows(self) -> np.ndarray:
+        """Table rows of the selection, sorted, without building an index per row."""
+        selection = self.selectionModel()
+        parts = [np.arange(item.top(), item.bottom() + 1, dtype=np.int64) for item in selection.selection()] \
+            if selection is not None else []
+        return np.unique(np.concatenate(parts)) if parts else np.zeros(0, np.int64)
+
+    def visible_columns(self) -> list[int]:
+        """Column numbers in the order the user sees them, hidden ones left out."""
+        header = self.horizontalHeader()
+        columns = (header.logicalIndex(visual) for visual in range(header.count()))
+        return [column for column in columns if not self.isColumnHidden(column)]
 
     def setModel(self, model) -> None:
         previous = self.model()
@@ -136,6 +152,10 @@ class TraceView(QTableView):
         event.accept()
 
     def keyPressEvent(self, event) -> None:
+        if event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_requested.emit()
+            event.accept()
+            return
         model = self.model()
         index = self.currentIndex()
         if index.isValid() and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
@@ -189,7 +209,7 @@ def build_trace_view(model) -> TraceView:
     trace.setObjectName("traceView")
     trace.setModel(model)
     trace.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-    trace.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    trace.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
     trace.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     trace.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerItem)
     trace.setAlternatingRowColors(True)

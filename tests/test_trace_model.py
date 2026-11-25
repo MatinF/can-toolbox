@@ -524,3 +524,53 @@ def test_timestamps_follow_the_configured_decimals(app, database):
     assert len(fraction) == 3
     model.set_time_digits(9)
     assert len(model.index(1, 0).data().split(".")[1]) == 9
+
+
+def test_frame_rows_at_maps_table_rows_to_the_frames_behind_them(app, database):
+    view = synthetic_view(6, database)  # IDs 100, 101, 200, 100, 101, 200: the DBC knows 100 and 101
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    assert model.frame_rows_at([4, 1, 1, 0]).tolist() == [0, 1, 4]  # sorted, each frame once
+    model.expand(0)  # table rows: frame 0, its two signals, then frames 1...
+    assert model.rowCount() == 8
+    assert model.frame_rows_at([1, 2]).tolist() == [0]  # signal rows stand for their frame
+    assert model.frame_rows_at([0, 1, 3]).tolist() == [0, 1]
+    assert model.frame_rows_at([99, -1]).tolist() == []  # rows that are not there are ignored
+    assert TraceModel().frame_rows_at([0]).tolist() == []
+
+
+def test_frame_rows_at_leaves_out_frames_not_shown_yet(app, database):
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, np.asarray([2, 0, 1]), present=np.asarray([True, False, True]))
+    # Fixed position: the middle row shows no frame yet at the cursor, so it has nothing to export.
+    assert model.frame_rows_at([0, 1, 2]).tolist() == [2, 1]  # table order; the cut sorts by time
+
+
+def test_copy_text_writes_a_header_and_the_cells_as_shown(app, database):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    model.expand(0)
+    lines = model.copy_text([2, 0, 1], [0, 2, NAME_COLUMN, DATA_COLUMN]).split("\n")
+    assert lines[0] == "Time\tID\tName\tData"
+    assert lines[1].split("\t")[:3] == ["0.000000", "100", "Engine"]
+    assert lines[2].split("\t")[2] == "Rpm" and lines[2].split("\t")[0] == ""  # a signal row
+    assert lines[3].split("\t")[2] == "Gear" and len(lines) == 4
+    model.set_display(TraceDisplay(id_hex=False))
+    assert model.copy_text([0], [2]).split("\n")[1] == "256"
+
+
+def test_copy_refuses_more_rows_than_the_limit(app, database, monkeypatch):
+    from can_toolbox.ui.logview import trace as trace_module
+
+    view = synthetic_view(5, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    monkeypatch.setattr(trace_module, "COPY_LIMIT", 3)
+    assert model.copy_text(range(3), [0]).count("\n") == 3
+    with pytest.raises(trace_module.CopyTooLarge) as caught:
+        model.copy_text(range(4), [0])
+    assert caught.value.count == 4
