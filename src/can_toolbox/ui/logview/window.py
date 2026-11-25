@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 import os
@@ -67,6 +68,8 @@ RECENT_LOGS = 8
 EXPAND_CONFIRM_ROWS = 100_000
 # "0" turns off compiling the log kernels after the window shows (tests set it).
 WARM_UP_ENV = "CAN_TOOLBOX_WARM_UP"
+# "0" turns off the Save / Discard / Cancel question before the workspace is replaced (tests set it).
+SAVE_PROMPT_ENV = "CAN_TOOLBOX_SAVE_PROMPT"
 
 
 def _plotted(entry, drawn) -> PlottedSignal:
@@ -122,6 +125,10 @@ class LogViewerWindow(QMainWindow):
         self._go_to_text = ""
         self._closing = False
         self._pending_workspace = None
+        self._pending_workspace_path: Path | None = None
+        # The workspace file opened or saved in this session, and what it held then (see is_dirty).
+        self._workspace_path: Path | None = None
+        self._saved_workspace = None
         self._engine_log: list[str] = []
         self._status: tuple[str, dict] = ("Open a BLF, ASC or MF4 log.", {})
         self._restored_layout = False
@@ -143,6 +150,7 @@ class LogViewerWindow(QMainWindow):
         self._update_language()
         self._set_controls_enabled()
         self._restore_window_state()
+        self._mark_clean()
 
     # -- construction --------------------------------------------------------------
 
@@ -191,6 +199,7 @@ class LogViewerWindow(QMainWindow):
         self.reload_action = self._action("Reload", "F5", icon="reload")
         self.dbc_action = self._action("DBC Files…", icon="dbc")
         self.export_action = self._action("Export…", "Ctrl+E", icon="export")
+        self.new_workspace_action = self._action("New Workspace", "Ctrl+N")
         self.open_workspace_action = self._action("Open Workspace…")
         self.save_workspace_action = self._action("Save Workspace…", "Ctrl+S")
         self.quit_action = self._action("Quit", "Ctrl+Q")
@@ -312,7 +321,7 @@ class LogViewerWindow(QMainWindow):
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.dbc_action)
         self.file_menu.addSeparator()
-        for action in (self.open_workspace_action, self.save_workspace_action):
+        for action in (self.new_workspace_action, self.open_workspace_action, self.save_workspace_action):
             self.file_menu.addAction(action)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.export_action)
@@ -346,6 +355,7 @@ class LogViewerWindow(QMainWindow):
         self.reload_action.triggered.connect(lambda: self.reload_log(self.logs.active))
         self.dbc_action.triggered.connect(self._edit_dbcs)
         self.export_action.triggered.connect(self._export)
+        self.new_workspace_action.triggered.connect(self.new_workspace)
         self.open_workspace_action.triggered.connect(self._choose_workspace)
         self.save_workspace_action.triggered.connect(self._save_workspace_as)
         self.quit_action.triggered.connect(self.close)
@@ -472,6 +482,7 @@ class LogViewerWindow(QMainWindow):
         self.reload_action.setEnabled(not busy and bool(self.log_path) and Path(self.log_path).is_file())
         self.dbc_action.setEnabled(not busy)
         self.export_action.setEnabled(loaded and not busy)
+        self.new_workspace_action.setEnabled(not busy)
         self.open_workspace_action.setEnabled(not busy)
         self.save_workspace_action.setEnabled(loaded and not busy)
         self.filters.set_controls_enabled(loaded and not busy)
@@ -781,7 +792,10 @@ class LogViewerWindow(QMainWindow):
         self._show_active_log()
         if self._pending_workspace is not None and not self._queue:
             workspace, self._pending_workspace = self._pending_workspace, None
+            path, self._pending_workspace_path = self._pending_workspace_path, None
             self._apply_workspace(workspace)
+            self._workspace_path = path
+            self._mark_clean()
         if view.log.warnings or view.database.errors:
             self.open_panel(self.info_dock)
 
@@ -867,6 +881,7 @@ class LogViewerWindow(QMainWindow):
 
     def _on_failed(self, message: str) -> None:
         self._pending_workspace = None
+        self._pending_workspace_path = None
         self._set_status("Could not open the log: {error}", error=message)
 
     def _on_worker_finished(self) -> None:
@@ -1049,19 +1064,97 @@ class LogViewerWindow(QMainWindow):
             ),
         )
 
-    def _save_workspace_as(self) -> None:
+    @staticmethod
+    def _comparable(workspace):
+        """A workspace without its cursors: moving or adding a cursor is not a change worth saving."""
+        return dataclasses.replace(workspace, cursors=(0.0, 0.0), measure=False)
+
+    def _mark_clean(self) -> None:
+        """Take the current state as the saved one."""
+        self._saved_workspace = self._comparable(self.current_workspace())
+
+    def is_dirty(self) -> bool:
+        """Whether the workspace differs from what was last opened, saved or started empty.
+
+        Computed on demand (closing, New, Open), not on every edit.
+        """
+        return self._comparable(self.current_workspace()) != self._saved_workspace
+
+    def _ask_save_changes(self):
+        """The Save / Discard / Cancel question; the tests replace this."""
+        buttons = QMessageBox.StandardButton
+        return QMessageBox.question(
+            self,
+            self._tr("Unsaved Workspace"),
+            self._tr("The workspace has unsaved changes. Save them first?"),
+            buttons.Save | buttons.Discard | buttons.Cancel,
+            buttons.Save,
+        )
+
+    def confirm_discard_workspace(self) -> bool:
+        """Ask what to do with unsaved changes before they are replaced; ``False`` means stop.
+
+        Nothing is asked for a clean workspace, or for an empty session that has no file.
+        """
+        if os.environ.get(SAVE_PROMPT_ENV, "1") == "0":
+            return True
+        if self._workspace_path is None and self.view is None:
+            return True
+        if not self.is_dirty():
+            return True
+        choice = self._ask_save_changes()
+        if choice == QMessageBox.StandardButton.Discard:
+            return True
+        if choice != QMessageBox.StandardButton.Save:
+            return False
+        if self._workspace_path is not None:
+            return self.save_workspace(self._workspace_path)
+        return self._save_workspace_as()
+
+    def new_workspace(self) -> bool:
+        """Start an empty session after the unsaved changes are dealt with; ``False`` when stopped."""
+        if self.is_busy() or not self.confirm_discard_workspace():
+            return False
+        self._reset_workspace()
+        self._set_status("New workspace.")
+        return True
+
+    def _reset_workspace(self) -> None:
+        """Back to the state of a fresh window: no logs, signals, DBCs or trace settings."""
+        self._queue.clear()
+        self._pending_workspace = None
+        self._pending_workspace_path = None
+        self.signals.clear()
+        self.signal_panel.set_plot_mode(False, [])
+        self.logs.clear()
+        self.dbc_assignments = []
+        self._save_assignments()
+        self.channel_choices = {}
+        self.filters.restore_display_modes("fixed", "relative")
+        self.filters.restore_filters("", 0, "all", True)
+        self.graph.restore_cursors(0.0, 0.0, False)
+        self.log_path = ""
+        self._session_notes = []
+        self.info.clear()
+        self._update_file_label()
+        self._show_active_log()
+        self._workspace_path = None
+        self._mark_clean()
+
+    def _save_workspace_as(self) -> bool:
+        """Ask where to save; ``False`` when the dialog is cancelled or the save fails."""
         from PySide6.QtWidgets import QFileDialog
 
         from can_toolbox.canlog.workspace import SUFFIX
 
-        start = self._settings.value(SETTINGS_PREFIX + "last_workspace", "", type=str)
+        start = str(self._workspace_path or "") or self._settings.value(
+            SETTINGS_PREFIX + "last_workspace", "", type=str)
         if not start and self.log_path:
             start = str(Path(self.log_path).with_name(Path(self.log_path).stem + SUFFIX))
         path, _ = QFileDialog.getSaveFileName(self, self._tr("Save Workspace…"), start, WORKSPACE_FILTER)
-        if path:
-            self.save_workspace(Path(path))
+        return bool(path) and self.save_workspace(Path(path))
 
-    def save_workspace(self, path: Path) -> None:
+    def save_workspace(self, path: Path) -> bool:
         from can_toolbox.canlog.workspace import SUFFIX, save_workspace
 
         if not path.name.endswith(SUFFIX):
@@ -1070,9 +1163,12 @@ class LogViewerWindow(QMainWindow):
             save_workspace(path, self.current_workspace())
         except OSError as exc:
             self._set_status("Cannot save the workspace: {error}", error=exc)
-            return
+            return False
         self._settings.setValue(SETTINGS_PREFIX + "last_workspace", str(path))
+        self._workspace_path = path
+        self._mark_clean()
         self._set_status("Workspace saved: {name}", name=path.name)
+        return True
 
     def _choose_workspace(self) -> None:
         from PySide6.QtWidgets import QFileDialog
@@ -1092,6 +1188,8 @@ class LogViewerWindow(QMainWindow):
         except WorkspaceError as exc:
             self._set_status("Cannot open the workspace: {error}", error=exc)
             return
+        if not self.confirm_discard_workspace():
+            return
         self._settings.setValue(SETTINGS_PREFIX + "last_workspace", str(path))
         self.dbc_assignments = list(workspace.dbcs)
         self._save_assignments()
@@ -1102,6 +1200,7 @@ class LogViewerWindow(QMainWindow):
             self._set_status("The workspace log was not found: {path}", path=workspace.log)
             return
         self._pending_workspace = workspace
+        self._pending_workspace_path = path
         self.logs.clear()
         self.open_logs(workspace.logs or (workspace.log,))
 

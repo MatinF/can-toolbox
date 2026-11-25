@@ -225,8 +225,11 @@ class MainWindow(LogViewerWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
-            for widget in running:
-                widget.stop_workers()
+        if not self.confirm_discard_workspace():
+            event.ignore()
+            return
+        for widget in running:
+            widget.stop_workers()
         for window in self._tool_windows.values():
             window.close()
         super().closeEvent(event)

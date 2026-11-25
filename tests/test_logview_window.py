@@ -1800,3 +1800,180 @@ def test_go_to_time_offers_the_last_answer_again_and_ignores_a_cancelled_dialog(
     monkeypatch.setattr(GoToTimeDialog, "exec", lambda self: self.DialogCode.Rejected)
     window.go_to_time_action.trigger()
     assert window.graph.cursor_time[0] == before
+
+
+# -- New Workspace and unsaved changes ----------------------------------------------
+
+
+@pytest.fixture
+def ask(window, monkeypatch):
+    """Turn the Save / Discard / Cancel question on and answer it: set ``ask.answer``, read ``ask.asked``."""
+    from PySide6.QtWidgets import QMessageBox
+
+    class Answers:
+        answer = QMessageBox.StandardButton.Cancel
+        asked = 0
+
+    answers = Answers()
+
+    def fake_ask():
+        answers.asked += 1
+        return answers.answer
+
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
+    monkeypatch.setattr(window, "_ask_save_changes", fake_ask)
+    yield answers
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "0")  # so the fixture can close the window quietly
+
+
+def _fill_workspace(window, log_files):
+    from can_toolbox.canlog.refs import SignalRef
+
+    _load(window, log_files[0])
+    window.filters.filter_input.setText("engine")
+    window.filters.filter_input.returnPressed.emit()
+    window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
+    window.channel_choices = {str(log_files[0]): frozenset({1})}
+
+
+def test_a_fresh_window_is_clean_and_every_kind_of_edit_makes_it_dirty(window, log_files, tmp_path):
+    from can_toolbox.canlog.refs import SignalRef
+
+    assert not window.is_dirty()
+    _load(window, log_files[0])
+    assert window.is_dirty()  # a log is open that no workspace holds
+    window.save_workspace(tmp_path / "state.json")
+    assert not window.is_dirty()
+
+    window.graph.set_cursor(0.3)
+    assert not window.is_dirty()  # moving a cursor is not a change
+    window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
+    assert window.is_dirty()
+    window.save_workspace(tmp_path / "state.json")
+    window.filters.filter_input.setText("diag")
+    window.filters.filter_input.returnPressed.emit()
+    assert window.is_dirty()
+    window.save_workspace(tmp_path / "state.json")
+    window.dbc_assignments = []
+    assert window.is_dirty()
+
+
+def test_opening_a_workspace_leaves_the_window_clean(app, window, legacy, log_files, tmp_path):
+    _fill_workspace(window, log_files)
+    window.save_workspace(tmp_path / "session.json")
+    saved = tmp_path / "session.cantoolbox.json"
+
+    other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
+    try:
+        assert not other.is_dirty()
+        other.open_workspace(saved)
+        wait_until(lambda: other.view is not None and not other.is_busy() and other.graph.series)
+        assert not other.is_dirty() and other._workspace_path == saved
+        other.graph.set_cursor(0.1)
+        assert not other.is_dirty()
+    finally:
+        other.wait_for_workers()
+        other.close()
+        other.deleteLater()
+        app.processEvents()
+
+
+def test_new_workspace_empties_the_session(window, log_files, ask, tmp_path):
+    _fill_workspace(window, log_files)
+    window.save_workspace(tmp_path / "keep.json")
+    window.graph.restore_cursors(0.05, 0.2, True)
+    ask.answer = None  # a clean workspace must not ask
+    assert window.new_workspace()
+    assert ask.asked == 0
+    assert window.view is None and len(window.logs) == 0 and window.log_path == ""
+    assert window.signals.entries() == [] and window.model.rowCount() == 0
+    assert window.dbc_assignments == [] and window.channel_choices == {}
+    assert json.loads(window._settings.value("logview/dbc_assignments", type=str)) == []
+    assert window.filters.filter_input.text() == "" and window.filters.direction_input.currentData() == "all"
+    assert window.filters.mode() == "fixed" and window.filters.time_mode() == "relative"
+    assert window.graph.cursor_time == [0.0, 0.0] and not window.graph.measuring
+    assert window._workspace_path is None and not window.is_dirty()
+    assert window.file_label.text().startswith("No log loaded") and "New workspace" in window.status_label.text()
+
+
+def test_new_workspace_asks_before_dropping_changes(window, log_files, ask, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    answers = QMessageBox.StandardButton
+    _fill_workspace(window, log_files)
+
+    ask.answer = answers.Cancel
+    assert not window.new_workspace() and ask.asked == 1
+    assert window.view is not None and window.signals.entries()  # nothing was touched
+
+    # Save, no file yet: Save As; cancelling that dialog cancels the whole action.
+    ask.answer = answers.Save
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *_args, **_kwargs: ("", "")))
+    assert not window.new_workspace() and window.view is not None
+    target = tmp_path / "chosen.cantoolbox.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *_args, **_kwargs: (str(target), "")))
+    assert window.new_workspace() and target.is_file() and window.view is None
+
+    # Save with a known file writes it directly, no dialog.
+    _fill_workspace(window, log_files)
+    window._workspace_path = target
+    target.unlink()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *_args, **_kwargs: pytest.fail("Save As must not open")))
+    assert window.new_workspace() and target.is_file()
+
+    ask.answer = answers.Discard
+    _fill_workspace(window, log_files)
+    before = ask.asked
+    assert window.new_workspace() and ask.asked == before + 1 and window.view is None
+
+
+def test_an_empty_window_without_a_file_never_asks(window, ask):
+    window.filters.filter_input.setText("engine")  # dirty by the numbers, but nothing worth saving
+    assert window.new_workspace() and ask.asked == 0
+
+
+def test_opening_a_workspace_asks_before_replacing_unsaved_changes(window, log_files, ask, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    _fill_workspace(window, log_files)
+    window.save_workspace(tmp_path / "other.json")
+    other = tmp_path / "other.cantoolbox.json"
+    window.filters.filter_input.setText("diag")
+    window.filters.filter_input.returnPressed.emit()
+
+    ask.answer = QMessageBox.StandardButton.Cancel
+    window.open_workspace(other)
+    assert ask.asked == 1 and window.filters.filter_input.text() == "diag"  # still the edited state
+
+    ask.answer = QMessageBox.StandardButton.Discard
+    window.open_workspace(other)
+    wait_until(lambda: not window.is_busy() and window.filters.filter_input.text() == "engine")
+    assert ask.asked == 2 and not window.is_dirty()
+
+
+def test_closing_the_window_asks_before_dropping_unsaved_changes(window, log_files, ask):
+    from PySide6.QtWidgets import QMessageBox
+
+    _fill_workspace(window, log_files)
+    ask.answer = QMessageBox.StandardButton.Cancel
+    assert not window.close() and ask.asked == 1  # the close was ignored
+    assert window.view is not None
+    ask.answer = QMessageBox.StandardButton.Discard
+    assert window.close() and ask.asked == 2
+
+
+def test_the_save_question_stays_off_when_the_environment_says_so(window, log_files, monkeypatch):
+    monkeypatch.setattr(window, "_ask_save_changes", lambda: pytest.fail("must not ask"))
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "0")
+    _fill_workspace(window, log_files)
+    assert window.is_dirty() and window.confirm_discard_workspace()
+
+
+def test_new_workspace_waits_for_a_running_load(window, log_files):
+    _load(window, log_files[0])
+    assert window.new_workspace_action.isEnabled()
+    window.open_log(str(log_files[0]))
+    assert window.is_busy() and not window.new_workspace_action.isEnabled()
+    assert not window.new_workspace()
+    wait_until(lambda: not window.is_busy() and window.new_workspace_action.isEnabled())
