@@ -16,11 +16,16 @@ for the procedure.
 - **Go to Time… (Ctrl+G)** in the View menu jumps cursor 1 to a time you type (seconds from the first frame, `HH:MM:SS.ffffff`, or `YYYY-MM-DD HH:MM:SS.ffffff`) and centres the graph on it; the trace follows.
 - **Hover a plot to read its value:** the tooltip shows the signal, the time under the mouse and the value held there (the named value and the number behind it for signals with a value table).
 - The graph toolbar now reads **t1** and **t2** beside Δt, for whichever cursors are shown.
+- **Signal descriptions and regex search:** the Signal Browser shows each signal's DBC comment (hover a message or signal in the trace for it too), and both the browser search and the trace filter take a **.\*** toggle for regular expressions; an invalid pattern is marked and keeps the last result.
+- **Signal list:** optional **Mean** and **Std** columns (over the visible time range), and groups can be dragged or moved with Move Up / Down / Top / Bottom.
+- **File → New Workspace (Ctrl+N)**, and a prompt to save when you close, open another workspace or start a new one with unsaved changes.
+- **Trace display options** (View menu and trace context menu): ID and data in hex or decimal, and symbolic names. **Settings → Trace** sets the timestamp decimals.
+- **Copy (Ctrl+C)** copies the selected trace rows as tab-separated text with a header, and **File → Export Selection…** exports exactly the selected frames in any export format. The trace now accepts a multi-row selection.
 
 ### Changed
 
 - **Signal names sit inside each plot**, horizontally in its top-left corner and in the colour of its curve, instead of rotated along the left axis, so long names read in full.
-- **Workspaces saved by this version use format 4** (the trace mode is stored). CAN Toolbox 2.4 and older refuse to open them; this version still opens every older workspace.
+- **Workspaces saved by this version use format 5** (the trace mode and display options are stored). CAN Toolbox 2.4 and older refuse to open them; this version still opens every older workspace.
 - Long logs open and filter faster, because the fixed-position trace is built in a fraction of the time.
 - A new filter or another trace mode collapses the rows you had expanded. **←** collapses a row (or goes from a signal back to its frame) and **→** expands it.
 
