@@ -103,6 +103,9 @@ class LogViewerWindow(QMainWindow):
         self._queue: list[str] = []
         self.stats_worker: Task | None = None
         self.warm_worker: Task | None = None
+        self.cleanup_worker: Task | None = None
+        # Start-up notes (warm-up, old cache), kept so the info view still shows them after a log loads.
+        self._session_notes: list[str] = []
         # Channels the user chose per log path; a log not listed loads the default.
         self.channel_choices: dict[str, frozenset[int]] = {}
         # The DBC set the running load was started with.
@@ -436,13 +439,15 @@ class LogViewerWindow(QMainWindow):
         return bool(self.worker and self.worker.isRunning())
 
     def stop_workers(self) -> None:
-        for worker in (self.worker, self.stats_worker, self.warm_worker, self.decode_worker, *self._retired):
+        for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
+                       self.decode_worker, *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
-        for worker in (self.worker, self.stats_worker, self.warm_worker, self.decode_worker, *self._retired):
+        for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
+                       self.decode_worker, *self._retired):
             if worker:
                 worker.wait(timeout_ms)
 
@@ -524,6 +529,7 @@ class LogViewerWindow(QMainWindow):
                 self._apply_default_dock_sizes()
             if os.environ.get(WARM_UP_ENV, "1") != "0":
                 QTimer.singleShot(0, self._warm_up)
+                QTimer.singleShot(0, self._remove_legacy_cache)
 
     def _warm_up(self) -> None:
         """Compile the log kernels in the background so the first log opens without that wait."""
@@ -533,8 +539,31 @@ class LogViewerWindow(QMainWindow):
 
         self.warm_worker = Task(lambda _task: warm_up())
         self.warm_worker.failed.connect(
-            lambda message: self.info.appendPlainText(f"[!] Kernel warm-up failed: {message}"))
+            lambda message: self._add_session_note(f"[!] Kernel warm-up failed: {message}"))
         self.warm_worker.start()
+
+    def _remove_legacy_cache(self) -> None:
+        """Delete the log cache an earlier version wrote, once per session, off the GUI thread."""
+        if self.cleanup_worker is not None:
+            return
+        from can_toolbox.app_paths import legacy_cache_directory, remove_legacy_cache
+
+        folder = legacy_cache_directory()
+        self.cleanup_worker = Task(lambda _task: str(folder) if remove_legacy_cache(folder) else "")
+        self.cleanup_worker.succeeded.connect(self._legacy_cache_removed)
+        self.cleanup_worker.failed.connect(
+            lambda message: self._add_session_note(
+                f"[!] {self._tr('Could not remove the old log cache: {message}', message=message)}"))
+        self.cleanup_worker.start()
+
+    def _legacy_cache_removed(self, folder: str) -> None:
+        if folder:
+            self._add_session_note(self._tr("Removed the log cache of an earlier version ({path})", path=folder))
+
+    def _add_session_note(self, note: str) -> None:
+        """Show a start-up note now and keep it for every later refresh of the info view."""
+        self._session_notes.append(note)
+        self.info.appendPlainText(note)
 
     def _save_window_state(self) -> None:
         self._settings.setValue("window/geometry", self.saveGeometry())
@@ -676,14 +705,11 @@ class LogViewerWindow(QMainWindow):
         self._settings.setValue(SETTINGS_PREFIX + "last_log", self.log_path)
         self._remember_log(self.log_path)
         self._update_file_label()
-        from can_toolbox.ui.settings_dialog import frame_cache
-
         assignments = self._assignments()
         self._loading_dbcs = list(self.dbc_assignments)
         log_path = Path(self.log_path)
         channels = self.channels_for(self.log_path)
-        cache = frame_cache(self._settings)
-        self.worker = Task(lambda task: load_view(log_path, assignments, task, channels=channels, cache=cache))
+        self.worker = Task(lambda task: load_view(log_path, assignments, task, channels=channels))
         self.worker.progress.connect(self.progress.setValue)
         self.worker.succeeded.connect(self._on_loaded)
         self.worker.failed.connect(self._on_failed)
@@ -702,7 +728,7 @@ class LogViewerWindow(QMainWindow):
         return chosen if chosen is not None else default_channels(self.dbc_assignments)
 
     def choose_channels(self, entry) -> None:
-        """Ask which channels of one log to load, then load them (from the frame cache when it has the log)."""
+        """Ask which channels of one log to load, then load them."""
         if entry is None or self.is_busy():
             return
         log = entry.view.log
@@ -851,10 +877,9 @@ class LogViewerWindow(QMainWindow):
             lines.append(f"DBC [{scope}]: {Path(assignment.path).name}  ({assignment.path})")
         if view.log.channels is not None and self.logs.active is not None:
             lines.append(f"{self._tr('Channels')}: {self.logs.active.channel_summary()}")
-        if view.log.cached:
-            lines.append(self._tr("Read from the frame cache"))
         lines += [f"[!] {warning}" for warning in view.log.warnings]
         lines += [f"[DBC] {error}" for error in view.database.errors]
+        lines += self._session_notes
         self.info.setPlainText("\n".join(lines))
 
     def _edit_dbcs(self) -> None:
@@ -883,8 +908,7 @@ class LogViewerWindow(QMainWindow):
         self._apply_filter()
         self._show_info()
         self._reset_signals()
-        # A log loaded with the channels that have a DBC follows a new DBC set;
-        # the frame cache makes that reload cheap.
+        # A log loaded with the channels that have a DBC follows a new DBC set.
         stale = [entry.path for entry in self.logs if self.channels_for(entry.path) != entry.view.log.channels]
         self.open_logs(stale)
 
@@ -1353,4 +1377,7 @@ class LogViewerWindow(QMainWindow):
             # Compiling cannot be interrupted, and a QThread destroyed while it
             # runs aborts the process: let it finish.
             self.warm_worker.wait()
+        if self.cleanup_worker is not None:
+            # Deleting a folder cannot be interrupted either.
+            self.cleanup_worker.wait()
         event.accept()

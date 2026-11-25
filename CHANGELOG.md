@@ -10,6 +10,10 @@ for the procedure.
 
 ## [Unreleased]
 
+### Removed
+
+- **The log cache is gone.** Logs are always read from the file; **Settings → Log Loading** is removed, and the cache folder an earlier version wrote is deleted on the first start.
+
 ## [2.4.0] - 2026-11-25
 
 ### Added

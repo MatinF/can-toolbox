@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -39,14 +40,22 @@ def application_directory() -> Path:
     return Path.cwd()
 
 
-CACHE_DIRECTORY_ENV = "CAN_TOOLBOX_CACHE_DIR"
-
-
-def cache_directory() -> Path:
-    """Folder for the frame cache of opened logs (``CAN_TOOLBOX_CACHE_DIR`` overrides it)."""
-    override = os.environ.get(CACHE_DIRECTORY_ENV, "").strip()
-    if override:
-        return Path(override)
+def legacy_cache_directory() -> Path:
+    """Folder the 2.4 frame cache wrote to; only for removing it, drop in a later release."""
     local = os.environ.get("LOCALAPPDATA", "").strip()
     base = Path(local) if local else Path.home() / ".cache"
     return base / "CAN Toolbox" / "cache"
+
+
+def remove_legacy_cache(path: Path | None = None) -> bool:
+    """Delete the 2.4 frame cache folder; ``False`` when there is nothing to remove.
+
+    Only an existing folder named ``cache`` inside a folder named ``CAN Toolbox`` is removed;
+    any other path is left alone. A failing delete raises :class:`OSError` so the caller can
+    report it.
+    """
+    target = Path(path) if path is not None else legacy_cache_directory()
+    if target.name != "cache" or target.parent.name != "CAN Toolbox" or not target.is_dir():
+        return False
+    shutil.rmtree(target)
+    return True

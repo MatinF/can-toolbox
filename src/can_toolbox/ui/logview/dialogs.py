@@ -121,7 +121,7 @@ def default_channels(assignments) -> frozenset[int] | None:
 
 
 class ChannelDialog(QDialog):
-    """Pick the channels of one log to keep in memory; the others stay in the frame cache."""
+    """Pick the channels of one log to keep in memory; the others are not read into memory."""
 
     def __init__(self, parent, binder: TextBinder, name: str, counts: dict[int, int],
                  loaded: frozenset[int] | None, default: frozenset[int] | None) -> None:
