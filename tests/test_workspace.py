@@ -33,7 +33,7 @@ def test_round_trip_with_paths_relative_to_the_workspace(tmp_path):
     path = save_workspace(project / "drive.cantoolbox.json", workspace)
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["log"] == "logs/drive.blf" and raw["dbcs"][0] == {"path": "pt.dbc", "channel": 0}
-    assert raw["version"] == 4 and raw["trace"]["mode"] == "chronological"
+    assert raw["version"] == 5 and raw["trace"]["mode"] == "chronological"
 
     moved = tmp_path / "moved"
     project.rename(moved)
@@ -110,3 +110,55 @@ def test_a_saved_mode_survives_a_round_trip(tmp_path):
     for mode in ("chronological", "fixed"):
         path = save_workspace(tmp_path / f"{mode}.cantoolbox.json", Workspace(log="a.blf", mode=mode))
         assert load_workspace(path).mode == mode
+
+
+def test_the_order_of_the_groups_survives_a_round_trip(tmp_path):
+    names = ("Chassis", "Powertrain", "Body")
+    workspace = Workspace(
+        log="", dbcs=(), groups=tuple(
+            SignalGroup(name, (PlottedSignal(SignalRef(1, 0x100 + index, "Msg", "Sig"), color=index),))
+            for index, name in enumerate(names)),
+    )
+    path = save_workspace(tmp_path / "order.cantoolbox.json", workspace)
+    assert tuple(group.name for group in load_workspace(path).groups) == names
+
+
+def test_the_trace_display_survives_a_round_trip(tmp_path):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    display = TraceDisplay(id_hex=False, data_hex=False, symbolic=False)
+    path = save_workspace(tmp_path / "display.cantoolbox.json", Workspace(log="a.blf", display=display))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["version"] == 5 and raw["trace"]["display"] == {"id": "dec", "data": "dec", "values": "numeric"}
+    assert load_workspace(path).display == display
+
+
+def test_a_workspace_from_before_the_display_options_opens_the_way_the_trace_always_looked(tmp_path):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    path = _write(tmp_path / "old.cantoolbox.json", 4, {"mode": "fixed"})
+    assert load_workspace(path).display == TraceDisplay()
+    odd = _write(tmp_path / "odd.cantoolbox.json", 5, {"display": {"id": "octal", "values": 3}})
+    assert load_workspace(odd).display == TraceDisplay()  # anything unknown means the default
+
+
+def test_the_filter_regex_flag_round_trips_and_defaults_to_plain_text(tmp_path):
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace(filter="^Engine", filter_regex=True))
+    assert load_workspace(path).filter_regex is True
+    save_workspace(path, Workspace(filter="100-1FF"))
+    assert load_workspace(path).filter_regex is False
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["trace"]["filter_regex"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_workspace(path).filter_regex is False
+
+
+def test_a_display_block_that_is_not_an_object_is_a_workspace_error(tmp_path):
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace())
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["trace"]["display"] = "hex"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(WorkspaceError):
+        load_workspace(path)

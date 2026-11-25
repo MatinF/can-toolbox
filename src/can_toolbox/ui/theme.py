@@ -211,6 +211,9 @@ QLineEdit {
 QLineEdit:focus {
     border: 1px solid $accent;
 }
+QLineEdit[invalid="true"], QLineEdit[invalid="true"]:focus {
+    border: 1px solid $error;
+}
 QLineEdit:disabled {
     background: $field_disabled_bg;
     color: $disabled_soft;
@@ -241,6 +244,10 @@ QToolButton::menu-indicator {
 }
 QPushButton#compactButton {
     padding: 6px 2px;
+}
+QPushButton#compactButton:checked {
+    background: $pressed;
+    border: 1px solid $accent;
 }
 QPushButton#primaryButton {
     background: $accent;

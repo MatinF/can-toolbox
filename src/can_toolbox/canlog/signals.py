@@ -8,6 +8,7 @@ import numpy as np
 
 from can_toolbox.canlog.decode import MessageCodec, rows_by_message
 from can_toolbox.canlog.refs import SignalRef
+from can_toolbox.canlog.text import clean_comment
 from can_toolbox.canlog.view import LogView
 
 __all__ = ["GAP_FACTOR", "CatalogEntry", "SignalRef", "SignalSeries", "SignalSource", "estimate_period"]
@@ -65,14 +66,33 @@ class SignalSeries:
         Sample-and-hold means the sample before ``low`` is still on screen, so
         it counts. ``None`` when the signal has no sample at or before ``high``.
         """
+        window = self._window(low, high)
+        if window is None:
+            return None
+        return (float(np.min(window)), float(np.max(window)))
+
+    def mean_std(self, low: float, high: float) -> tuple[float, float] | None:
+        """Mean and population standard deviation (``ddof=0``) of the samples that :meth:`extrema` spans.
+
+        It is per sample, not time-weighted, and uses the same window as :meth:`extrema`: the
+        samples between ``low`` and ``high`` plus the one before ``low``, which is still held on
+        screen, so Min <= Mean <= Max always holds. The physical values are used, also for a
+        signal with a value table. ``None`` when the window holds no sample; one sample has std 0.
+        """
+        window = self._window(low, high)
+        if window is None:
+            return None
+        return (float(np.mean(window)), float(np.std(window)))
+
+    def _window(self, low: float, high: float) -> np.ndarray | None:
+        """The values between ``low`` and ``high`` and the sample held at ``low``; ``None`` if none."""
         if not len(self.time) or high < low:
             return None
         start = max(int(np.searchsorted(self.time, low, side="right")) - 1, 0)
         stop = int(np.searchsorted(self.time, high, side="right"))
         if stop <= start:
             return None
-        window = self.values[start:stop]
-        return (float(np.min(window)), float(np.max(window)))
+        return self.values[start:stop]
 
     def change_times(self) -> np.ndarray:
         """Times at which the held value changes, the first sample included."""
@@ -153,6 +173,9 @@ class CatalogEntry:
     message: str
     frames: int
     signals: tuple[str, ...]
+    # The DBC comment of the message and, parallel to ``signals``, of each signal; "" when it has none.
+    comment: str = ""
+    descriptions: tuple[str, ...] = ()
 
 
 class SignalSource:
@@ -183,7 +206,9 @@ class SignalSource:
                 if codec is None:
                     continue
                 names = tuple(signal.name for signal in codec.message.signals)
-                entries.append(CatalogEntry(channel, key, codec.name, count, names))
+                descriptions = tuple(clean_comment(signal.comment) for signal in codec.message.signals)
+                entries.append(CatalogEntry(channel, key, codec.name, count, names,
+                                            clean_comment(codec.message.comment), descriptions))
         entries.sort(key=lambda entry: (entry.channel, entry.message.casefold(), entry.key))
         return entries
 

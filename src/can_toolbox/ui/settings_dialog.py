@@ -40,6 +40,9 @@ DEFAULT_INITIAL_WINDOW_S = 50
 FIT_LIMIT_KEY = "graph/fit_limit_s"
 DEFAULT_FIT_LIMIT_S = 1000
 GRAPH_SECONDS = (1, 1_000_000)
+TIME_DIGITS_KEY = "trace/time_digits"
+TIME_DIGITS = (3, 6, 9)
+DEFAULT_TIME_DIGITS = 6
 
 
 def migrate_tool_settings(settings: QSettings) -> None:
@@ -78,6 +81,17 @@ def cursor_width(settings: QSettings) -> int:
 def show_samples(settings: QSettings) -> bool:
     """Whether the graph marks every sample (when the zoom leaves room for it)."""
     return bool(settings.value(SHOW_SAMPLES_KEY, True, type=bool))
+
+
+def tr_digits(count: int) -> str:
+    """The label of a timestamp precision: its decimals, as in 0.123456."""
+    return f"{count}  (0.{'1234567890'[:count]})"
+
+
+def time_digits(settings: QSettings) -> int:
+    """Decimal places of the trace timestamps."""
+    value = settings.value(TIME_DIGITS_KEY, DEFAULT_TIME_DIGITS, type=int)
+    return value if value in TIME_DIGITS else DEFAULT_TIME_DIGITS
 
 
 def _seconds(settings: QSettings, key: str, default: int) -> int:
@@ -142,6 +156,7 @@ class SettingsDialog(QDialog):
         cursor: int = DEFAULT_CURSOR_WIDTH,
         initial_window: int = DEFAULT_INITIAL_WINDOW_S,
         fit_limit: int = DEFAULT_FIT_LIMIT_S,
+        digits: int = DEFAULT_TIME_DIGITS,
     ) -> None:
         super().__init__(parent)
         self._binder = binder
@@ -187,6 +202,12 @@ class SettingsDialog(QDialog):
         graph_hint.setWordWrap(True)
         graph_form.addWidget(graph_hint, 2, 0, 1, 3)
         layout.addWidget(graph_card)
+
+        trace_card, trace_form = section(binder, "Trace")
+        self.time_digits_input = self._combo(*((tr_digits(count), str(count)) for count in TIME_DIGITS),
+                                             current=str(digits))
+        self._row(trace_form, 0, "Timestamp decimals", self.time_digits_input)
+        layout.addWidget(trace_card)
 
         matlab_card, matlab_form = section(binder, "MATLAB")
         self.matlab_input = QLineEdit(matlab)
@@ -262,6 +283,7 @@ class SettingsDialog(QDialog):
             "matlab": self.matlab_input.text().strip(),
             "initial_window": str(self.initial_window_input.value()),
             "fit_limit": str(self.fit_limit_input.value()),
+            "time_digits": str(self.time_digits_input.currentData()),
         }
 
     # -- MATLAB --------------------------------------------------------------------
@@ -332,6 +354,7 @@ def open_settings(
         mode=theme_mode(settings), matlab=matlab_executable(settings),
         width=line_width(settings), cursor=cursor_width(settings),
         initial_window=initial_window_s(settings), fit_limit=fit_limit_s(settings),
+        digits=time_digits(settings),
     )
     try:
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -345,6 +368,7 @@ def open_settings(
     settings.setValue(CURSOR_WIDTH_KEY, int(values["cursor_width"]))
     settings.setValue(INITIAL_WINDOW_KEY, int(values["initial_window"]))
     settings.setValue(FIT_LIMIT_KEY, int(values["fit_limit"]))
+    settings.setValue(TIME_DIGITS_KEY, int(values["time_digits"]))
     application = QApplication.instance()
     if application is not None:
         app_theme.configure_appearance(application, values["theme"])

@@ -21,7 +21,7 @@ from can_toolbox.canlog.reader import LogFile  # noqa: E402
 from can_toolbox.canlog.table import FLAG_ERROR, FLAG_RX, FrameTable  # noqa: E402
 from can_toolbox.canlog.view import FrameFilter, LogView  # noqa: E402
 from can_toolbox.ui.logview.panels import ARROW_WIDTH, TraceView, build_trace_view  # noqa: E402
-from can_toolbox.ui.logview.trace import EXPAND_ROLE, TraceModel  # noqa: E402
+from can_toolbox.ui.logview.trace import DATA_COLUMN, EXPAND_ROLE, NAME_COLUMN, TraceModel  # noqa: E402
 
 pytestmark = pytest.mark.gui
 
@@ -447,3 +447,130 @@ def test_the_trace_renders_with_open_rows_in_both_themes(app, database, tmp_path
         trace.close()
         trace.deleteLater()
     assert len(saved) == 2
+
+
+def test_ids_data_and_signal_values_follow_the_display_options(app, database):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    model.expand(0)
+    first = model.index(0, 0)
+    assert [first.siblingAtColumn(column).data() for column in (2, 7)] == ["100", "00 01 02 03 04 05 06 07"]
+
+    changed = []
+    model.dataChanged.connect(lambda *_args: changed.append(True))
+    model.set_display(TraceDisplay(id_hex=False, data_hex=False))
+    assert changed  # the view repaints
+    assert [first.siblingAtColumn(column).data() for column in (2, 7)] == ["256", "0 1 2 3 4 5 6 7"]
+    model.set_display(TraceDisplay(id_hex=False, data_hex=False))
+    assert len(changed) == 1  # the same display repaints nothing
+    extended = model.index(model.rowCount() - 1, 2).data()
+    assert extended.isdigit()  # no hex letters left in a decimal ID
+
+
+def test_an_extended_id_keeps_its_x_in_decimal(app, database):
+    from can_toolbox.canlog.table import FLAG_EXTENDED
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    table = synthetic_table(1, ids=(0x18FF0001,))
+    flags = table.flags | FLAG_EXTENDED
+    table = FrameTable(table.time_ns, table.arbitration_id, table.channel, table.dlc, flags, table.offsets,
+                       table.payload, table.start_time)
+    view = LogView(LogFile(Path("synthetic.blf"), table, "BLF"), database)
+    view.apply(FrameFilter())
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    assert model.index(0, 2).data() == "18FF0001x"
+    model.set_display(TraceDisplay(id_hex=False))
+    assert model.index(0, 2).data() == f"{0x18FF0001}x"
+
+
+def test_a_named_value_shows_as_a_number_when_values_are_numeric(app, tmp_path):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    dbc = tmp_path / "gear.dbc"
+    dbc.write_text(_DBC + 'VAL_ 256 Gear 0 "Park" 1 "Drive" ;\n', encoding="ascii")
+    database = LogDatabase.load([DbcAssignment(dbc, 0)])
+    table = synthetic_table(1, ids=(0x100,))
+    payload = table.payload.copy()
+    payload[2] = 1  # Gear = 1
+    table = FrameTable(table.time_ns, table.arbitration_id, table.channel, table.dlc, table.flags, table.offsets,
+                       payload, table.start_time)
+    view = LogView(LogFile(Path("synthetic.blf"), table, "BLF"), database)
+    view.apply(FrameFilter())
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    model.expand(0)
+    gear = next(model.index(row, DATA_COLUMN) for row in range(model.rowCount())
+                if model.index(row, NAME_COLUMN).data() == "Gear")
+    assert gear.data() == "Drive (1)"
+    model.set_display(TraceDisplay(symbolic=False))
+    assert gear.data() == "1"
+
+
+def test_timestamps_follow_the_configured_decimals(app, database):
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    assert model.index(1, 0).data() == "0.001000"  # six decimals by default
+    for digits, text in ((3, "0.001"), (9, "0.001000000")):
+        model.set_time_digits(digits)
+        assert model.index(1, 0).data() == text
+    model.set_time_digits(3)
+    model.set_absolute_time(True)
+    fraction = model.index(1, 0).data().split(".")[1]
+    assert len(fraction) == 3
+    model.set_time_digits(9)
+    assert len(model.index(1, 0).data().split(".")[1]) == 9
+
+
+def test_frame_rows_at_maps_table_rows_to_the_frames_behind_them(app, database):
+    view = synthetic_view(6, database)  # IDs 100, 101, 200, 100, 101, 200: the DBC knows 100 and 101
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    assert model.frame_rows_at([4, 1, 1, 0]).tolist() == [0, 1, 4]  # sorted, each frame once
+    model.expand(0)  # table rows: frame 0, its two signals, then frames 1...
+    assert model.rowCount() == 8
+    assert model.frame_rows_at([1, 2]).tolist() == [0]  # signal rows stand for their frame
+    assert model.frame_rows_at([0, 1, 3]).tolist() == [0, 1]
+    assert model.frame_rows_at([99, -1]).tolist() == []  # rows that are not there are ignored
+    assert TraceModel().frame_rows_at([0]).tolist() == []
+
+
+def test_frame_rows_at_leaves_out_frames_not_shown_yet(app, database):
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, np.asarray([2, 0, 1]), present=np.asarray([True, False, True]))
+    # Fixed position: the middle row shows no frame yet at the cursor, so it has nothing to export.
+    assert model.frame_rows_at([0, 1, 2]).tolist() == [2, 1]  # table order; the cut sorts by time
+
+
+def test_copy_text_writes_a_header_and_the_cells_as_shown(app, database):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    model.expand(0)
+    lines = model.copy_text([2, 0, 1], [0, 2, NAME_COLUMN, DATA_COLUMN]).split("\n")
+    assert lines[0] == "Time\tID\tName\tData"
+    assert lines[1].split("\t")[:3] == ["0.000000", "100", "Engine"]
+    assert lines[2].split("\t")[2] == "Rpm" and lines[2].split("\t")[0] == ""  # a signal row
+    assert lines[3].split("\t")[2] == "Gear" and len(lines) == 4
+    model.set_display(TraceDisplay(id_hex=False))
+    assert model.copy_text([0], [2]).split("\n")[1] == "256"
+
+
+def test_copy_refuses_more_rows_than_the_limit(app, database, monkeypatch):
+    from can_toolbox.ui.logview import trace as trace_module
+
+    view = synthetic_view(5, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    monkeypatch.setattr(trace_module, "COPY_LIMIT", 3)
+    assert model.copy_text(range(3), [0]).count("\n") == 3
+    with pytest.raises(trace_module.CopyTooLarge) as caught:
+        model.copy_text(range(4), [0])
+    assert caught.value.count == 4

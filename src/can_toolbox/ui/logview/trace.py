@@ -13,6 +13,7 @@ import numpy as np
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase
 
+from can_toolbox.canlog.workspace import TraceDisplay
 from can_toolbox.ui import theme as app_theme
 from can_toolbox.ui.logview.trace_layout import TraceLayout
 
@@ -22,6 +23,16 @@ DATA_COLUMN = 7
 # Column 0 of a top-level row answers this role for the delegate: None for a frame without signals,
 # False for one that can be expanded, True for one that is.
 EXPAND_ROLE = Qt.ItemDataRole.UserRole + 1
+# Copy refuses a selection larger than this: formatting every cell happens on the GUI thread.
+COPY_LIMIT = 1_000_000
+
+
+class CopyTooLarge(ValueError):
+    """More rows were selected than Copy takes."""
+
+    def __init__(self, count: int) -> None:
+        super().__init__(f"{count} rows exceed the copy limit of {COPY_LIMIT}")
+        self.count = count
 
 
 def number_text(value) -> str:
@@ -50,6 +61,8 @@ class TraceModel(QAbstractTableModel):
         self.view = None
         self.rows = None
         self.absolute_time = False
+        self.time_digits = 6
+        self.display = TraceDisplay()
         self.headers = list(COLUMNS)
         self._mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self._layout = TraceLayout()
@@ -59,6 +72,73 @@ class TraceModel(QAbstractTableModel):
         # Frames the user expanded that have no signals right now (the cursor is before their first
         # frame, or a multiplexed message has none); they open again when signals come back.
         self._dormant: set[int] = set()
+
+    # -- display ---------------------------------------------------------------------
+
+    def set_display(self, display: TraceDisplay) -> None:
+        """Write IDs, data bytes and signal values the new way."""
+        if display != self.display:
+            self.display = display
+            self._repaint_all()
+
+    def set_time_digits(self, digits: int) -> None:
+        if digits != self.time_digits:
+            self.time_digits = digits
+            self._repaint_all()
+
+    def _repaint_all(self) -> None:
+        if self.rows is not None and self.rowCount():
+            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, len(COLUMNS) - 1))
+
+    def _id_text(self, arbitration_id: int, extended: bool) -> str:
+        from can_toolbox.canlog.view import format_id
+
+        if self.display.id_hex:
+            return format_id(arbitration_id, extended)
+        return f"{arbitration_id}x" if extended else str(arbitration_id)
+
+    def _data_text(self, data: bytes) -> str:
+        from can_toolbox.canlog.view import format_data
+
+        return format_data(data) if self.display.data_hex else " ".join(str(byte) for byte in data)
+
+    # -- selection -------------------------------------------------------------------
+
+    def copy_text(self, flat_rows, columns) -> str:
+        """The rows as tab-separated text with a header line, cells as the trace shows them.
+
+        ``flat_rows`` are table rows (frames and the signal rows of open frames), ``columns`` the
+        columns to write in order. A selection past :data:`COPY_LIMIT` raises :class:`CopyTooLarge`
+        instead of being cut short.
+        """
+        flat = np.unique(np.asarray(flat_rows, np.int64))
+        if len(flat) > COPY_LIMIT:
+            raise CopyTooLarge(len(flat))
+        lines = ["\t".join(self.headers[column] for column in columns)]
+        for row in flat.tolist():
+            cells = (self.index(row, column).data() for column in columns)
+            lines.append("\t".join("" if cell is None else str(cell).replace("\t", " ").replace("\n", " ")
+                                  for cell in cells))
+        return "\n".join(lines)
+
+    def frame_rows_at(self, flat_rows) -> np.ndarray:
+        """Rows of the frame table behind table rows: what Export Selection cuts.
+
+        A signal row stands for its frame; each frame counts once; a frame that is not shown yet
+        (greyed in fixed position) shows no frame and drops out. In fixed position a row stands for
+        the frame it shows at the cursor.
+        """
+        if self.rows is None:
+            return np.zeros(0, np.int64)
+        flat = np.unique(np.asarray(flat_rows, np.int64))
+        flat = flat[(flat >= 0) & (flat < self.rowCount())]
+        if self._layout.row_count() == self._layout.top_count:
+            positions = flat
+        else:
+            positions = np.unique(self._layout.positions_of(flat))
+        if self.present is not None:
+            positions = positions[np.asarray(self.present, np.bool_)[positions]]
+        return np.asarray(self.rows)[positions].astype(np.int64)
 
     # -- rows ------------------------------------------------------------------------
 
@@ -244,14 +324,38 @@ class TraceModel(QAbstractTableModel):
             self._decoded[row] = cached
         return cached
 
-    def _decode(self, row: int) -> list:
-        from can_toolbox.canlog.database import decode_frame
+    def _codec(self, row: int):
+        """The DBC message that describes the frame in ``row``, or ``None``."""
         from can_toolbox.canlog.decode import frame_keys
 
         frames = self.view.frames
         key = int(frame_keys(frames.take([row]))[0])
-        codec = self.view.database.codec(key, int(frames.channel[row])) if key >= 0 else None
-        return decode_frame(codec, frames.data(row)) if codec is not None else []
+        return self.view.database.codec(key, int(frames.channel[row])) if key >= 0 else None
+
+    def _decode(self, row: int) -> list:
+        from can_toolbox.canlog.database import decode_frame
+
+        codec = self._codec(row)
+        return decode_frame(codec, self.view.frames.data(row)) if codec is not None else []
+
+    def message_comment(self, position: int) -> str:
+        """The DBC comment of the message at ``position``; empty when it has none."""
+        from can_toolbox.canlog.text import clean_comment
+
+        codec = self._codec(self.frame_row(position)) if self.is_present(position) else None
+        return clean_comment(codec.message.comment) if codec is not None else ""
+
+    def signal_comment(self, position: int, name: str) -> str:
+        """The DBC comment of signal ``name`` of the message at ``position``; empty when it has none."""
+        from can_toolbox.canlog.text import clean_comment
+
+        codec = self._codec(self.frame_row(position)) if self.is_present(position) else None
+        if codec is None:
+            return ""
+        try:
+            return clean_comment(codec.message.get_signal_by_name(name).comment)
+        except KeyError:
+            return ""
 
     def has_signals(self, position: int) -> bool:
         """Whether the frame is one a DBC describes; no decoding needed to tell."""
@@ -286,7 +390,7 @@ class TraceModel(QAbstractTableModel):
         if child >= 0:
             return self._signal_data(position, child, index.column(), role)
         from can_toolbox.canlog.table import FLAG_ERROR, FLAG_EXTENDED, FLAG_REMOTE, FLAG_RX
-        from can_toolbox.canlog.view import format_data, format_id, frame_type
+        from can_toolbox.canlog.view import frame_type
 
         frames = self.view.frames
         row = int(self.rows[position])
@@ -308,7 +412,8 @@ class TraceModel(QAbstractTableModel):
                 channel = int(frames.channel[row])
                 return str(channel) if channel else "-"
             if column == 2:
-                return "" if flags & FLAG_ERROR else format_id(int(frames.arbitration_id[row]), bool(flags & FLAG_EXTENDED))
+                return "" if flags & FLAG_ERROR else self._id_text(int(frames.arbitration_id[row]),
+                                                                   bool(flags & FLAG_EXTENDED))
             if column == NAME_COLUMN:
                 return "Error Frame" if flags & FLAG_ERROR else self.view.message_name(row)
             if column == 4:
@@ -318,7 +423,7 @@ class TraceModel(QAbstractTableModel):
             if column == 6:
                 return str(int(frames.dlc[row]))
             if column == DATA_COLUMN:
-                return format_data(frames.data(row))
+                return self._data_text(frames.data(row))
         elif role == Qt.ItemDataRole.FontRole and column in (0, 2, DATA_COLUMN):
             return self._mono
         elif role == Qt.ItemDataRole.ForegroundRole:
@@ -329,6 +434,8 @@ class TraceModel(QAbstractTableModel):
                 return QColor(theme.disabled_soft)
         elif role == Qt.ItemDataRole.TextAlignmentRole and column in (0, 1, 6):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        elif role == Qt.ItemDataRole.ToolTipRole and column == NAME_COLUMN and not flags & FLAG_ERROR:
+            return self.message_comment(position) or None
         return None
 
     def _signal_data(self, position: int, child: int, column: int, role):
@@ -341,7 +448,7 @@ class TraceModel(QAbstractTableModel):
             if column == NAME_COLUMN:
                 return value.name
             if column == DATA_COLUMN:
-                if value.label is not None:
+                if value.label is not None and self.display.symbolic:
                     return f"{value.label} ({number_text(value.physical)})"
                 return f"{number_text(value.physical)} {value.unit}".strip()
             return ""
@@ -352,15 +459,19 @@ class TraceModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole and column in (NAME_COLUMN, DATA_COLUMN):
             raw = value.raw
             raw_text = f"{raw} (0x{raw:X})" if isinstance(raw, int) and raw >= 0 else number_text(raw)
-            return f"{value.name}: {number_text(value.physical)} {value.unit}".strip() + f"  ·  raw {raw_text}"
+            text = f"{value.name}: {number_text(value.physical)} {value.unit}".strip() + f"  ·  raw {raw_text}"
+            comment = self.signal_comment(position, value.name)
+            return text + "\n" + comment if comment else text
         return None
 
     def _time_text(self, time_ns: int) -> str:
         view = self.view
+        digits = self.time_digits
         if not self.absolute_time:
-            return f"{(time_ns - view.origin_ns) / 1e9:.6f}"
+            return f"{(time_ns - view.origin_ns) / 1e9:.{digits}f}"
         if view.frames.start_time > 0:
             moment = datetime.datetime.fromtimestamp(view.frames.start_time + time_ns / 1e9)
-            return moment.strftime("%H:%M:%S.%f")
+            # datetime stops at microseconds; a ninth digit is padding, not resolution.
+            return moment.strftime("%H:%M:%S") + "." + f"{moment.microsecond:06d}".ljust(digits, "0")[:digits]
         # Without a wall-clock start, show the log's own time base.
-        return f"{time_ns / 1e9:.6f}"
+        return f"{time_ns / 1e9:.{digits}f}"

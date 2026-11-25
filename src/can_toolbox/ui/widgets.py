@@ -10,12 +10,37 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QLabel,
     QLineEdit,
+    QPushButton,
     QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
 from can_toolbox.i18n import translate
+
+
+def regex_toggle(binder: "TextBinder") -> QPushButton:
+    """The ``.*`` button that switches a search or filter field to regular-expression syntax."""
+    button = QPushButton(".*")
+    button.setObjectName("compactButton")
+    button.setCheckable(True)
+    button.setFixedWidth(30)
+    binder.bind(button.setToolTip, "Regular expression")
+    binder.bind(button.setAccessibleName, "Regular expression")
+    return button
+
+
+def mark_invalid(field: QWidget, message: str | None) -> None:
+    """Outline ``field`` in the error colour and show ``message`` as its tooltip; ``None`` clears it."""
+    was_invalid = field.property("invalid") is True
+    if message is None and not was_invalid:
+        return
+    if message is not None and not was_invalid:
+        field.setProperty("normalToolTip", field.toolTip())
+    field.setProperty("invalid", message is not None)
+    field.setToolTip(message if message is not None else str(field.property("normalToolTip") or ""))
+    field.style().unpolish(field)
+    field.style().polish(field)
 
 
 class TextBinder:

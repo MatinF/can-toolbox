@@ -11,7 +11,7 @@ import pytest
 
 from can_toolbox.canlog.database import DbcAssignment, LogDatabase
 from can_toolbox.canlog.reader import LogFile, frames_from_messages
-from can_toolbox.canlog.signals import SignalRef, SignalSource
+from can_toolbox.canlog.signals import SignalRef, SignalSeries, SignalSource
 from can_toolbox.canlog.view import LogView
 
 _DBC = """VERSION ""
@@ -212,3 +212,52 @@ def test_a_default_cycle_time_does_not_dash_event_messages():
     # A periodic message keeps its DBC cycle time, losses included.
     periodic = np.delete(np.arange(50) * 0.01, [10, 11, 12, 30])
     assert _signal_period(SimpleNamespace(cycle_time=10), plain, periodic) == pytest.approx(0.01)
+
+
+_COMMENTED_DBC = """VERSION ""
+NS_ :
+BS_:
+BU_: ECU
+BO_ 256 Engine: 8 ECU
+ SG_ Rpm : 0|16@1+ (0.25,0) [0|16383] "rpm" ECU
+ SG_ Gear : 16|3@1+ (1,0) [0|7] "" ECU
+BO_ 512 Brake: 2 ECU
+ SG_ Pressure : 0|12@1- (0.1,0) [-200|200] "bar" ECU
+CM_ BO_ 256 "  Engine data
+sent every 10 ms  ";
+CM_ SG_ 256 Rpm "Crankshaft speed,
+filtered";
+"""
+
+
+def test_catalog_carries_message_and_signal_comments(tmp_path):
+    dbc = tmp_path / "commented.dbc"
+    dbc.write_text(_COMMENTED_DBC, encoding="ascii")
+    messages = [can.Message(timestamp=1.0, arbitration_id=0x100, is_extended_id=False, data=bytes(8), channel=0),
+                can.Message(timestamp=1.1, arbitration_id=0x200, is_extended_id=False, data=bytes(2), channel=0)]
+    view = LogView(LogFile(Path("x.blf"), frames_from_messages(messages), "BLF"),
+                   LogDatabase.load([DbcAssignment(dbc)]))
+    brake, engine = SignalSource(view).catalog()
+    assert engine.comment == "Engine data\nsent every 10 ms"  # stripped, line break kept for the tooltip
+    assert engine.descriptions == ("Crankshaft speed,\nfiltered", "")  # parallel to signals; none is ""
+    assert (brake.comment, brake.descriptions) == ("", ("",))
+
+
+def test_mean_and_std_use_the_extrema_window_per_sample():
+    series = SignalSeries(ref=SignalRef(1, 0x100, "Engine", "Rpm"), time=np.array([0.0, 1.0, 2.0, 3.0]),
+                          values=np.array([10.0, 20.0, 5.0, 30.0]))
+    mean, std = series.mean_std(0.0, 3.0)
+    assert mean == pytest.approx(16.25) and std == pytest.approx(np.std([10, 20, 5, 30]))  # ddof=0
+    # Like extrema, the sample before the window is still held and counts: 20 at 1.5.
+    assert series.mean_std(1.5, 2.5) == pytest.approx((12.5, 7.5))
+    assert series.extrema(1.5, 2.5) == (5.0, 20.0)
+    assert series.mean_std(2.0, 2.0) == pytest.approx((5.0, 0.0))  # one sample: std 0
+    assert series.mean_std(-2.0, -1.0) is None and series.mean_std(2.0, 1.0) is None
+    empty = SignalSeries(ref=series.ref, time=np.zeros(0), values=np.zeros(0))
+    assert empty.mean_std(0.0, 1.0) is None
+
+
+def test_mean_and_std_use_the_physical_value_of_a_named_signal():
+    series = SignalSeries(ref=SignalRef(1, 0x100, "Engine", "Gear"), time=np.array([0.0, 1.0]),
+                          values=np.array([1.0, 3.0]), choices={1: "Drive", 3: "Reverse"})
+    assert series.mean_std(0.0, 1.0) == pytest.approx((2.0, 1.0))

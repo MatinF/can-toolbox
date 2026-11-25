@@ -18,6 +18,7 @@ from can_toolbox.canlog.view import (
     FrameQuery,
     IdMatch,
     LogView,
+    QueryError,
     dense_pair_codes,
     format_data,
     format_id,
@@ -110,6 +111,29 @@ def test_query_parsing_and_filters(dbcs):
     assert view.apply(FrameFilter(direction="tx")).tolist() == [2]
     assert view.apply(FrameFilter(include_errors=False, include_remote=False)).tolist() == [0, 2, 1, 3]
     assert view.apply(FrameFilter(FrameQuery.parse("nothing-here"))).tolist() == []
+
+
+def test_regex_query_searches_the_message_name_and_the_id_text(dbcs):
+    view = LogView(_log(_messages()), LogDatabase.load([DbcAssignment(dbcs[0])]))
+
+    def rows(text: str) -> list[int]:
+        return view.apply(FrameFilter(FrameQuery.parse(text, regex=True))).tolist()
+
+    assert rows("^eng") == [0, 1, 3]
+    assert rows("ENGINE|DIAG") == [0, 2, 1, 3]  # case-insensitive, both names, in time order
+    assert rows("^100$") == [0, 1, 3]  # the ID as the trace shows it
+    assert rows("x$") == [2]  # extended IDs end in x
+    assert rows("^18ff") == [2]
+    assert rows("^nothing$") == []
+    assert rows("") == rows("   ") == view.apply(FrameFilter()).tolist()
+    # Off, the text keeps its substring syntax: a regex metacharacter is just a name fragment.
+    assert view.apply(FrameFilter(FrameQuery.parse("^eng"))).tolist() == []
+
+
+def test_regex_query_with_a_bad_pattern_raises_query_error():
+    with pytest.raises(QueryError, match="unterminated subpattern"):
+        FrameQuery.parse("(eng", regex=True)
+    assert issubclass(QueryError, ValueError)
 
 
 def test_find_wraps_in_both_directions_and_time_lookup():

@@ -10,6 +10,8 @@ import pytest
 
 # The window does not compile the log kernels in the background unless a test asks for it.
 os.environ.setdefault("CAN_TOOLBOX_WARM_UP", "0")
+# Closing a window never asks to save its workspace, or a test would wait for an answer.
+os.environ.setdefault("CAN_TOOLBOX_SAVE_PROMPT", "0")
 
 
 

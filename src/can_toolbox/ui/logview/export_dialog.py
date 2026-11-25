@@ -63,8 +63,11 @@ class ExportDialog(QDialog):
         base_name: str,
         dbc_paths: tuple[tuple[Path, int], ...] = (),
         loaded_channels: str = "",
+        selection=None,
     ) -> None:
         super().__init__(parent)
+        # Frame-table rows picked in the trace: they replace the range and the filter.
+        self._selection = selection
         self._binder = binder
         self._tr = binder.tr
         self._settings = settings
@@ -135,6 +138,11 @@ class ExportDialog(QDialog):
                                            shown=f"{filtered_count:,}", total=f"{total_count:,}"))
         self.filtered_input.setChecked(filtered_count != total_count)
         grid.addWidget(self.filtered_input, 3, 0, 1, 2)
+        if self._selection is not None:
+            self.whole.setText(tr("{count} selected frames", count=f"{len(self._selection):,}"))
+            self.whole.setChecked(True)
+            for widget in (self.between, self.custom, self.start_input, self.end_input, self.filtered_input):
+                widget.setEnabled(False)
         if self._loaded_channels:
             # Export cuts the frames in memory; channels left out at load are not there.
             self.channels_note = QLabel(tr("Only the loaded channels are exported: {channels}",
@@ -300,7 +308,9 @@ class ExportDialog(QDialog):
         if not formats:
             raise ValueError(self._tr("Choose at least one output format."))
         start = end = None
-        if self.between.isChecked() and self._cursors is not None:
+        if self._selection is not None:
+            pass  # exactly the selected frames: no range, no filter
+        elif self.between.isChecked() and self._cursors is not None:
             start, end = sorted(self._cursors)
         elif self.custom.isChecked():
             try:
@@ -324,8 +334,10 @@ class ExportDialog(QDialog):
             raise ValueError(self._tr(
                 "MAT signals and Simulink Dataset need a DBC, an Excel template or a mapping config."
             ))
-        request = ExportRequest(start_s=start, end_s=end, filtered=self.filtered_input.isChecked(),
-                                channel_map=channel_map, rebase=bool(self.time_input.currentData()))
+        request = ExportRequest(start_s=start, end_s=end,
+                                filtered=self._selection is None and self.filtered_input.isChecked(),
+                                channel_map=channel_map, rebase=bool(self.time_input.currentData()),
+                                rows=self._selection)
         return ExportJob(
             request=request,
             formats=formats,

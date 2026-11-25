@@ -3,13 +3,17 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 pytest.importorskip("PySide6.QtCore")
 import can  # noqa: E402
+from PySide6.QtCore import QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QFontMetrics  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from can_toolbox.canlog.refs import SignalRef  # noqa: E402
+from can_toolbox.canlog.signals import SignalSeries  # noqa: E402
 from tests.test_logview_window import (  # noqa: E402, F401 - fixtures
     _DBC,
     _load,
@@ -295,3 +299,253 @@ def test_a_fit_limit_below_the_initial_window_still_opens_at_the_end(window, set
     low, high = window.graph.x_range()
     assert low <= window.graph.cursor_time[0] <= high
     assert high == pytest.approx(1500.0 + 0.2) and high - low <= 10 + 0.4 + 1e-9
+
+
+# -- P1.1 signal name in the lane ---------------------------------------------------------
+
+
+def _curve_color(view, theme):
+    return QColor(theme.curves[view.entry.color_index % len(theme.curves)])
+
+
+def test_the_signal_name_is_a_horizontal_label_in_the_lane_corner(window):
+    from can_toolbox.ui import theme as app_theme
+    from can_toolbox.ui.graphics import LABEL_BACKDROP_ALPHA
+
+    _plot(window, RPM)
+    graph = window.graph
+    view = graph._order[0]
+    plot, label = view.plot, view.label
+    axis = plot.getAxis("left")
+    # The axis keeps its numbers only; the full name and unit stay in its tooltip.
+    assert axis.labelText == "" and not axis.label.isVisible()
+    assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
+    assert label.parentItem() is plot.vb
+    assert label.name == "Rpm" and label.shown == "Rpm"
+    assert 0 < label.pos().x() < 20 and 0 < label.pos().y() < 20  # top-left corner, in pixels
+    assert label.color == _curve_color(view, app_theme.current_theme())
+    assert label.backdrop.alpha() == LABEL_BACKDROP_ALPHA
+    # Pixel-fixed: neither panning nor zooming moves it.
+    before = label.pos()
+    graph.set_x_range(100.0, 140.0)
+    QApplication.processEvents()
+    assert label.pos() == before
+    # It follows the lane's width.
+    assert label._width == pytest.approx(plot.vb.width(), abs=1)
+
+
+def test_the_lane_label_takes_no_mouse_input(window):
+    _plot(window, RPM)
+    label = window.graph._order[0].label
+    assert label.acceptedMouseButtons() == Qt.MouseButton.NoButton
+    assert not label.acceptHoverEvents()
+
+
+def test_a_long_signal_name_shows_in_full_on_a_wide_lane_and_elides_on_a_narrow_one(window):
+    _plot(window, RPM)
+    label = window.graph._order[0].label
+    full = "Engine_speed_demand_from_the_transmission_control_unit"
+    assert QFontMetrics(QApplication.font()).horizontalAdvance(full) > 68  # more than the old axis label had
+    label.configure(full, "red", label.backdrop)
+    label.fit(900)
+    assert label.shown == full
+    label.fit(160)
+    assert label.shown != full and label.shown.endswith("…") and full.startswith(label.shown[:-1])
+    assert label.boundingRect().width() <= 160
+    label.fit(900)
+    assert label.shown == full and label.name == full  # growing the lane brings the name back
+
+
+def test_the_lane_label_backdrop_and_colour_follow_the_theme(window):
+    from can_toolbox.ui import theme as app_theme
+    from can_toolbox.ui.graphics import LABEL_BACKDROP_ALPHA
+
+    _plot(window, RPM)
+    graph = window.graph
+    for theme in (app_theme.DARK, app_theme.LIGHT):
+        graph.apply_theme(theme)
+        view = graph._order[0]
+        expected = QColor(theme.plot_bg)
+        expected.setAlpha(LABEL_BACKDROP_ALPHA)
+        assert view.label.backdrop == expected
+        assert view.label.color == _curve_color(view, theme)
+    assert app_theme.DARK.plot_bg != app_theme.LIGHT.plot_bg
+
+
+# -- P1.2 t1 / t2 beside Δt ---------------------------------------------------------------
+
+
+def test_the_toolbar_reads_t1_t2_and_delta_for_the_cursors_that_are_shown(window):
+    graph = window.graph
+    _plot(window, RPM)  # a lane gives the cursors their lines to drag
+    graph.set_cursor(12.5)
+    assert graph.cursor_mode() == "one"
+    assert graph.delta_label.text() == "t1 = 12.500000 s"
+    window.cursor_mode_two_action.trigger()
+    first, second = graph.cursor_time
+    assert graph.delta_label.text() == f"t1 = {first:.6f} s   t2 = {second:.6f} s   Δt = {second - first:.6f} s"
+    graph.set_cursor(20.0)  # the keys, the buttons and Go to Time all end here
+    assert graph.delta_label.text().startswith("t1 = 20.000000 s   t2 = ")
+    assert f"Δt = {second - 20.0:.6f} s" in graph.delta_label.text()
+    graph._cursors[1][0].setValue(30.0)  # a drag of cursor 2
+    assert graph.delta_label.text() == "t1 = 20.000000 s   t2 = 30.000000 s   Δt = 10.000000 s"
+    window.cursor_mode_one_action.trigger()
+    assert graph.delta_label.text() == "t1 = 20.000000 s"
+    window.cursor_mode_one_action.trigger()
+    assert graph.cursor_mode() == "none" and graph.delta_label.text() == ""
+    window.cursor2_action.setChecked(True)
+    # Switching a cursor on brings it to the middle of the view.
+    assert graph.cursor_mode() == "second" and graph.delta_label.text() == f"t2 = {graph.cursor_time[1]:.6f} s"
+
+
+# -- P1.3 hover value ---------------------------------------------------------------------
+
+
+def _tr(key, **parameters):
+    return key.format(**parameters) if parameters else key
+
+
+def _series(times, values, **fields):
+    return SignalSeries(RPM, np.array(times, dtype=float), np.array(values, dtype=float), **fields)
+
+
+def test_hover_text_holds_the_value_of_the_last_sample_at_or_before_the_time():
+    from can_toolbox.ui.graphics import hover_text
+
+    series = _series([1.0, 2.0, 3.0], [10, 20, 30], unit="rpm")
+    title = "Rpm (Engine, CAN 1) [rpm]"
+    assert hover_text(series, 2.5, _tr) == f"{title}\nt = 2.500000 s\n20 rpm"  # between two samples
+    assert hover_text(series, 3.0, _tr) == f"{title}\nt = 3.000000 s\n30 rpm"  # exactly on one
+    assert hover_text(series, 99.0, _tr).endswith("30 rpm")  # held past the last sample
+    assert hover_text(series, 0.5, _tr) == f"{title}\nt = 0.500000 s\nno sample"  # before the first
+    assert hover_text(_series([], []), 1.0, _tr).endswith("no sample")  # an empty lane
+    assert hover_text(_series([1.0], [5]), 1.0, _tr).startswith("Rpm (Engine, CAN 1)\n")  # no unit, no brackets
+
+
+def test_hover_text_names_a_value_table_entry_and_adds_the_number_behind_it():
+    from can_toolbox.ui.graphics import hover_text
+
+    series = _series([1.0, 2.0], [0, 1], choices={0: "Park", 1: "Drive"})
+    assert hover_text(series, 1.5, _tr).splitlines()[2:] == ["Park", "y = 0"]
+    assert hover_text(series, 2.0, _tr).splitlines()[2:] == ["Drive", "y = 1"]
+    assert hover_text(series, 0.0, _tr).splitlines()[2:] == ["no sample"]
+    scaled = _series([1.0], [10.0], choices={20: "Twenty"}, scale=0.5)  # the table is keyed by the raw value
+    assert hover_text(scaled, 1.0, _tr).splitlines()[2:] == ["Twenty", "y = 10"]
+
+
+def _scene_pos(lane_view, seconds):
+    vb = lane_view.plot.vb
+    low, high = vb.viewRange()[1]
+    return vb.mapViewToScene(QPointF(seconds, (low + high) / 2))
+
+
+def test_hovering_a_lane_shows_its_value_at_the_mouse_time(window, monkeypatch):
+    from can_toolbox.ui import graphics
+
+    _plot(window, RPM, GEAR)
+    graph = window.graph
+    QApplication.processEvents()
+    low, high = graph.x_range()
+    seconds = int((low + high) / 2) + 0.7  # frames come every 0.5 s: the sample held is at x.5 (odd index)
+    shown, hidden = [], []
+    monkeypatch.setattr(graphics.QToolTip, "showText", lambda point, text, widget=None: shown.append(text))
+    monkeypatch.setattr(graphics.QToolTip, "hideText", lambda: hidden.append(True))
+
+    rpm_view, gear_view = graph._order
+    position = _scene_pos(rpm_view, seconds)
+    assert rpm_view.plot.vb.sceneBoundingRect().contains(position)
+    graph._hover_moved((position,))
+    index = int(round((seconds - 0.2) / 0.5))
+    lines = shown[-1].splitlines()
+    assert lines[0] == "Rpm (Engine, CAN 1) [rpm]" and lines[1] == f"t = {seconds:.6f} s"
+    assert lines[2] == f"{1984 + (index % 256) / 4:g} rpm"
+
+    graph._hover_moved((_scene_pos(gear_view, seconds),))
+    lines = shown[-1].splitlines()
+    assert lines[0] == "Gear (Engine, CAN 1)"
+    assert lines[2:] == [["Park", "Drive"][index % 2], f"y = {index % 2}"]
+
+    # Outside every lane the tooltip goes.
+    hidden.clear()
+    graph._hover_moved((QPointF(-20.0, -20.0),))
+    assert hidden == [True] and len(shown) == 2
+    assert graph.hover_at(QPointF(-20.0, -20.0)) is None
+
+
+def test_the_hover_tooltip_stays_away_while_a_mouse_button_is_down(window, monkeypatch):
+    from can_toolbox.ui import graphics
+
+    _plot(window, RPM)
+    graph = window.graph
+    QApplication.processEvents()
+    shown, hidden = [], []
+    monkeypatch.setattr(graphics.QToolTip, "showText", lambda point, text, widget=None: shown.append(text))
+    monkeypatch.setattr(graphics.QToolTip, "hideText", lambda: hidden.append(True))
+    monkeypatch.setattr(QApplication, "mouseButtons", staticmethod(lambda: Qt.MouseButton.LeftButton))
+    graph._hover_moved((_scene_pos(graph._order[0], 1480.2),))  # dragging a cursor, say
+    assert not shown and hidden == [True]
+
+
+# -- P1.4 Go to time ----------------------------------------------------------------------
+
+
+def test_go_to_centres_the_view_on_the_time_and_keeps_its_width(window):
+    graph = window.graph
+    _plot(window, RPM)
+    low, high = graph.x_range()
+    width = high - low
+    moved = []
+    graph.cursor_moved.connect(moved.append)
+    graph.go_to(700.0)
+    new_low, new_high = graph.x_range()
+    assert (new_low + new_high) / 2 == pytest.approx(700.0) and new_high - new_low == pytest.approx(width)
+    assert graph.cursor_time[0] == 700.0 and moved == [700.0]
+    assert graph.delta_label.text() == "t1 = 700.000000 s"
+    assert graph.time_scrollbar.value() == round(new_low * 1000)
+
+    # Near either end the view stays inside the log, so the cursor sits off-centre.
+    graph.go_to(1499.0)
+    new_low, new_high = graph.x_range()
+    assert new_high == pytest.approx(1500.0 + graph._padding()) and new_low < 1499.0 < new_high
+    assert new_high - new_low == pytest.approx(width)
+    graph.go_to(0.0)
+    new_low, new_high = graph.x_range()
+    assert new_low == pytest.approx(-graph._padding()) and new_high - new_low == pytest.approx(width)
+    assert graph.cursor_time[0] == 0.0
+
+
+def test_go_to_shows_cursor_1_when_it_was_hidden(window):
+    graph = window.graph
+    _plot(window, RPM)
+    window.cursor_mode_one_action.trigger()
+    assert graph.cursor_mode() == "none"
+    graph.go_to(300.0)
+    assert graph.cursor_mode() == "one" and graph._cursors[0][0].isVisible()
+    assert graph.cursor_time[0] == 300.0 and graph.delta_label.text() == "t1 = 300.000000 s"
+
+
+def test_go_to_works_before_any_signal_is_plotted(window):
+    graph = window.graph
+    assert not graph._plots
+    graph.go_to(400.0)
+    low, high = graph.x_range()
+    assert (low + high) / 2 == pytest.approx(400.0) and graph.cursor_time[0] == 400.0
+
+
+def test_reordering_groups_reorders_the_lanes_and_keeps_zoom_and_cursors(window):
+    graph, signals = window.graph, window.signals
+    first, second = signals.new_group("Speed"), signals.new_group("Gear")
+    signals.add(RPM, first)
+    signals.add(GEAR, second)
+    wait_until(lambda: not window.is_decoding())
+    QApplication.processEvents()
+    graph.set_x_range(700.0, 760.0)
+    graph.set_cursor(730.0)
+    rpm_plot, gear_plot = graph._plots
+    assert [entry.ref for entry, _series in graph.plotted] == [RPM, GEAR]
+
+    signals.shift_groups([second], "up")
+    QApplication.processEvents()
+    assert graph._plots == [gear_plot, rpm_plot]  # the same plots, in the new order
+    assert [entry.ref for entry, _series in graph.plotted] == [GEAR, RPM]
+    assert graph.x_range() == pytest.approx((700.0, 760.0)) and graph.cursor_time[0] == 730.0

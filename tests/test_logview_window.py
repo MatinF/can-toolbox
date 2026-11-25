@@ -279,7 +279,7 @@ def test_graph_plots_signals_and_syncs_cursor_with_trace(window, log_files):
     window.cursor2_action.setChecked(True)
     assert window.graph.measuring
     window.graph._cursors[1][0].setValue(0.1)
-    assert "Δt = 0.074900 s" in window.graph.delta_label.text()
+    assert window.graph.delta_label.text() == "t1 = 0.025100 s   t2 = 0.100000 s   Δt = 0.074900 s"
     assert _value(panel, 0, 6) == "0"
     assert not panel.view.isColumnHidden(3) and not panel.view.isColumnHidden(6)
 
@@ -784,15 +784,16 @@ def test_line_width_setting_is_applied_to_the_curves(window, log_files, settings
     assert line_width(settings) == DEFAULT_LINE_WIDTH  # an unknown value falls back
 
 
-def test_lane_is_labelled_on_its_axis_with_the_full_name_as_tooltip(window, log_files):
+def test_lane_is_labelled_inside_the_lane_with_the_full_name_as_tooltip(window, log_files):
     _load(window, log_files[0])
     tree = window.signal_browser.tree
     window.plot_signal(tree.topLevelItem(0).child(0).data(0, Qt.ItemDataRole.UserRole))
     plot = window.graph._plots[0]
     assert plot.titleLabel.text == ""  # no title row: the lane is short
     axis = plot.getAxis("left")
-    assert "Rpm" in axis.labelText
-    assert axis.label.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
+    assert axis.labelText == ""  # the axis shows numbers only
+    assert window.graph._order[0].label.shown == "Rpm"
+    assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
 
 
 def test_expand_all_asks_before_decoding_a_huge_trace(window, log_files, monkeypatch):
@@ -923,7 +924,7 @@ def test_workspace_restores_every_log(window, log_files, tmp_path, legacy, app):
     saved = tmp_path / "multi.cantoolbox.json"
 
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 4 and len(data["logs"]) == 2 and data["active"] == 0
+    assert data["version"] == 5 and len(data["logs"]) == 2 and data["active"] == 0
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1594,7 +1595,7 @@ def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path
     window.save_workspace(tmp_path / "chrono.json")
     saved = tmp_path / "chrono.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 4 and data["trace"]["mode"] == "chronological"
+    assert data["version"] == 5 and data["trace"]["mode"] == "chronological"
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1637,3 +1638,575 @@ def test_collapsing_under_a_selected_signal_does_not_move_cursor_1(window, log_f
     window.model.collapse(0)
     assert _selected(window) == (0, -1)
     assert window.graph.cursor_time[0] == pytest.approx(before)
+
+
+def _go_to_dialog(window, text="", *, duration=None, start_epoch=None):
+    from can_toolbox.ui.logview.dialogs import GoToTimeDialog
+
+    view = window.view
+    return GoToTimeDialog(
+        window, window._binder, window.duration() if duration is None else duration,
+        view.frames.start_time if start_epoch is None else start_epoch, view.origin_ns, text,
+    )
+
+
+def _press_ok(dialog):
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+
+
+def test_go_to_time_dialog_accepts_seconds_and_wall_clock_times(window, log_files):
+    import datetime
+
+    _load(window, log_files[0])
+    view = window.view
+    assert view.frames.start_time > 0 and window.duration() == pytest.approx(1.0)
+    dialog = _go_to_dialog(window, "0,25")
+    _press_ok(dialog)
+    assert dialog.result() == dialog.DialogCode.Accepted and dialog.seconds() == pytest.approx(0.25)
+
+    moment = datetime.datetime.fromtimestamp(view.frames.start_time + view.origin_ns / 1e9 + 0.25)
+    for text in (moment.strftime("%H:%M:%S.%f"), moment.strftime("%Y-%m-%d %H:%M:%S.%f")):
+        dialog = _go_to_dialog(window, text)
+        _press_ok(dialog)
+        assert dialog.result() == dialog.DialogCode.Accepted
+        assert dialog.seconds() == pytest.approx(0.25, abs=1e-5)
+
+
+def test_go_to_time_dialog_stays_open_with_a_message_for_a_bad_time(window, log_files):
+    _load(window, log_files[0])
+    cases = {
+        "abc": "Not a time",
+        "": "Not a time",
+        "5": "outside the log",  # the log is 1 s long
+        "-0.5": "outside the log",
+        "1.000001": "outside the log",
+    }
+    for text, message in cases.items():
+        dialog = _go_to_dialog(window, text)
+        _press_ok(dialog)
+        assert dialog.result() != dialog.DialogCode.Accepted, text
+        assert message in dialog.error_label.text(), text
+    # The edge itself is a valid time.
+    dialog = _go_to_dialog(window, "1")
+    _press_ok(dialog)
+    assert dialog.result() == dialog.DialogCode.Accepted and dialog.seconds() == 1.0
+    # A wrong entry is corrected in place and the message goes.
+    dialog = _go_to_dialog(window, "7")
+    _press_ok(dialog)
+    assert dialog.error_label.text()
+    dialog.time_input.setText("0.5")
+    _press_ok(dialog)
+    assert dialog.result() == dialog.DialogCode.Accepted and not dialog.error_label.text()
+
+
+def test_go_to_time_dialog_says_when_the_log_has_no_start_time(window, log_files):
+    _load(window, log_files[0])
+    dialog = _go_to_dialog(window, "10:00:00", start_epoch=0.0)
+    _press_ok(dialog)
+    assert dialog.result() != dialog.DialogCode.Accepted and "no start time" in dialog.error_label.text()
+    dialog = _go_to_dialog(window, "0.5", start_epoch=0.0)  # seconds never need one
+    _press_ok(dialog)
+    assert dialog.result() == dialog.DialogCode.Accepted
+
+
+def test_go_to_time_dialog_error_is_translated(window, log_files):
+    _load(window, log_files[0])
+    window._binder.set_language("vi")
+    try:
+        dialog = _go_to_dialog(window, "nonsense")
+        _press_ok(dialog)
+        assert "Không đọc được thời điểm" in dialog.error_label.text()
+    finally:
+        window._binder.set_language("en")
+
+
+def test_go_to_time_is_a_ctrl_g_action_in_the_view_menu(window, log_files):
+    action = window.go_to_time_action
+    assert action.shortcut().toString() == "Ctrl+G" and action in window.view_menu.actions()
+    assert action.text() == "Go to Time…"
+    assert not action.isEnabled()  # no log yet
+    _load(window, log_files[0])
+    assert action.isEnabled()
+    window._binder.set_language("vi")
+    try:
+        assert action.text() == "Đi tới thời điểm…"
+    finally:
+        window._binder.set_language("en")
+
+
+def _answer_go_to(monkeypatch, text, *, asked=None):
+    """Make the Go to Time dialog answer ``text`` at once; ``asked`` collects what it offered."""
+    from can_toolbox.ui.logview.dialogs import GoToTimeDialog
+
+    def exec_(self):
+        if asked is not None:
+            asked.append(self.time_input.text())
+        self.time_input.setText(text)
+        self._accept()
+        return self.result()
+
+    monkeypatch.setattr(GoToTimeDialog, "exec", exec_)
+
+
+def test_go_to_time_moves_cursor_1_and_the_fixed_position_trace(window, log_files, monkeypatch):
+    _load(window, log_files[0])
+    assert window.filters.mode() == "fixed"
+    _answer_go_to(monkeypatch, "0.0251")
+    window.go_to_time_action.trigger()
+    assert window.graph.cursor_time[0] == pytest.approx(0.0251)
+    assert _cell(window, 0, 0) == "0.020000"  # every row shows its newest frame at or before the cursor
+    assert window.graph.delta_label.text() == "t1 = 0.025100 s"
+
+
+def test_go_to_time_selects_the_frame_at_or_before_the_time_in_chronological_mode(window, log_files, monkeypatch):
+    _chronological(window, log_files)
+    _answer_go_to(monkeypatch, "0.0251")
+    window.go_to_time_action.trigger()
+    assert window.graph.cursor_time[0] == pytest.approx(0.0251)
+    assert _selected(window) == (5, -1)  # 18FF0001x at 25 ms
+    _answer_go_to(monkeypatch, "0.0249")
+    window.go_to_time_action.trigger()
+    assert _selected(window) == (4, -1)
+
+
+def test_go_to_time_shows_cursor_1_again_and_updates_the_signal_values(window, log_files, monkeypatch):
+    from can_toolbox.canlog.refs import SignalRef
+
+    _load(window, log_files[0])
+    window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
+    window.cursor_mode_one_action.trigger()  # hides cursor 1
+    assert not window.cursor1_action.isChecked()
+    _answer_go_to(monkeypatch, "0.0251")
+    window.go_to_time_action.trigger()
+    assert window.cursor1_action.isChecked() and window.graph.cursor_mode() == "one"
+    assert _value(window.signal_panel, 0, 1) == "Park"  # frame 2 at 20 ms: Gear = 0
+    _answer_go_to(monkeypatch, "0.035")
+    window.go_to_time_action.trigger()
+    assert _value(window.signal_panel, 0, 1) == "Drive"  # frame 3 at 30 ms: Gear = 1
+
+
+def test_go_to_time_offers_the_last_answer_again_and_ignores_a_cancelled_dialog(window, log_files, monkeypatch):
+    from can_toolbox.ui.logview.dialogs import GoToTimeDialog
+
+    _load(window, log_files[0])
+    asked = []
+    _answer_go_to(monkeypatch, "0.3", asked=asked)
+    window.go_to_time_action.trigger()
+    window.go_to_time_action.trigger()
+    assert asked == ["", "0.3"]
+    before = window.graph.cursor_time[0]
+    monkeypatch.setattr(GoToTimeDialog, "exec", lambda self: self.DialogCode.Rejected)
+    window.go_to_time_action.trigger()
+    assert window.graph.cursor_time[0] == before
+
+
+# -- New Workspace and unsaved changes ----------------------------------------------
+
+
+@pytest.fixture
+def ask(window, monkeypatch):
+    """Turn the Save / Discard / Cancel question on and answer it: set ``ask.answer``, read ``ask.asked``."""
+    from PySide6.QtWidgets import QMessageBox
+
+    class Answers:
+        answer = QMessageBox.StandardButton.Cancel
+        asked = 0
+
+    answers = Answers()
+
+    def fake_ask():
+        answers.asked += 1
+        return answers.answer
+
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
+    monkeypatch.setattr(window, "_ask_save_changes", fake_ask)
+    yield answers
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "0")  # so the fixture can close the window quietly
+
+
+def _fill_workspace(window, log_files):
+    from can_toolbox.canlog.refs import SignalRef
+
+    _load(window, log_files[0])
+    window.filters.filter_input.setText("engine")
+    window.filters.filter_input.returnPressed.emit()
+    window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
+    window.channel_choices = {str(log_files[0]): frozenset({1})}
+
+
+def test_a_fresh_window_is_clean_and_every_kind_of_edit_makes_it_dirty(window, log_files, tmp_path):
+    from can_toolbox.canlog.refs import SignalRef
+
+    assert not window.is_dirty()
+    _load(window, log_files[0])
+    assert window.is_dirty()  # a log is open that no workspace holds
+    window.save_workspace(tmp_path / "state.json")
+    assert not window.is_dirty()
+
+    window.graph.set_cursor(0.3)
+    assert not window.is_dirty()  # moving a cursor is not a change
+    window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
+    assert window.is_dirty()
+    window.save_workspace(tmp_path / "state.json")
+    window.filters.filter_input.setText("diag")
+    window.filters.filter_input.returnPressed.emit()
+    assert window.is_dirty()
+    window.save_workspace(tmp_path / "state.json")
+    window.dbc_assignments = []
+    assert window.is_dirty()
+
+
+def test_opening_a_workspace_leaves_the_window_clean(app, window, legacy, log_files, tmp_path):
+    _fill_workspace(window, log_files)
+    window.save_workspace(tmp_path / "session.json")
+    saved = tmp_path / "session.cantoolbox.json"
+
+    other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
+    try:
+        assert not other.is_dirty()
+        other.open_workspace(saved)
+        wait_until(lambda: other.view is not None and not other.is_busy() and other.graph.series)
+        assert not other.is_dirty() and other._workspace_path == saved
+        other.graph.set_cursor(0.1)
+        assert not other.is_dirty()
+    finally:
+        other.wait_for_workers()
+        other.close()
+        other.deleteLater()
+        app.processEvents()
+
+
+def test_new_workspace_empties_the_session(window, log_files, ask, tmp_path):
+    _fill_workspace(window, log_files)
+    window.save_workspace(tmp_path / "keep.json")
+    window.graph.restore_cursors(0.05, 0.2, True)
+    ask.answer = None  # a clean workspace must not ask
+    assert window.new_workspace()
+    assert ask.asked == 0
+    assert window.view is None and len(window.logs) == 0 and window.log_path == ""
+    assert window.signals.entries() == [] and window.model.rowCount() == 0
+    assert window.dbc_assignments == [] and window.channel_choices == {}
+    assert json.loads(window._settings.value("logview/dbc_assignments", type=str)) == []
+    assert window.filters.filter_input.text() == "" and window.filters.direction_input.currentData() == "all"
+    assert window.filters.mode() == "fixed" and window.filters.time_mode() == "relative"
+    assert window.graph.cursor_time == [0.0, 0.0] and not window.graph.measuring
+    assert window._workspace_path is None and not window.is_dirty()
+    assert window.file_label.text().startswith("No log loaded") and "New workspace" in window.status_label.text()
+
+
+def test_new_workspace_asks_before_dropping_changes(window, log_files, ask, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog, QMessageBox
+
+    answers = QMessageBox.StandardButton
+    _fill_workspace(window, log_files)
+
+    ask.answer = answers.Cancel
+    assert not window.new_workspace() and ask.asked == 1
+    assert window.view is not None and window.signals.entries()  # nothing was touched
+
+    # Save, no file yet: Save As; cancelling that dialog cancels the whole action.
+    ask.answer = answers.Save
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *_args, **_kwargs: ("", "")))
+    assert not window.new_workspace() and window.view is not None
+    target = tmp_path / "chosen.cantoolbox.json"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", staticmethod(lambda *_args, **_kwargs: (str(target), "")))
+    assert window.new_workspace() and target.is_file() and window.view is None
+
+    # Save with a known file writes it directly, no dialog.
+    _fill_workspace(window, log_files)
+    window._workspace_path = target
+    target.unlink()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                        staticmethod(lambda *_args, **_kwargs: pytest.fail("Save As must not open")))
+    assert window.new_workspace() and target.is_file()
+
+    ask.answer = answers.Discard
+    _fill_workspace(window, log_files)
+    before = ask.asked
+    assert window.new_workspace() and ask.asked == before + 1 and window.view is None
+
+
+def test_an_empty_window_without_a_file_never_asks(window, ask):
+    window.filters.filter_input.setText("engine")  # dirty by the numbers, but nothing worth saving
+    assert window.new_workspace() and ask.asked == 0
+
+
+def test_opening_a_workspace_asks_before_replacing_unsaved_changes(window, log_files, ask, tmp_path):
+    from PySide6.QtWidgets import QMessageBox
+
+    _fill_workspace(window, log_files)
+    window.save_workspace(tmp_path / "other.json")
+    other = tmp_path / "other.cantoolbox.json"
+    window.filters.filter_input.setText("diag")
+    window.filters.filter_input.returnPressed.emit()
+
+    ask.answer = QMessageBox.StandardButton.Cancel
+    window.open_workspace(other)
+    assert ask.asked == 1 and window.filters.filter_input.text() == "diag"  # still the edited state
+
+    ask.answer = QMessageBox.StandardButton.Discard
+    window.open_workspace(other)
+    wait_until(lambda: not window.is_busy() and window.filters.filter_input.text() == "engine")
+    assert ask.asked == 2 and not window.is_dirty()
+
+
+def test_closing_the_window_asks_before_dropping_unsaved_changes(window, log_files, ask):
+    from PySide6.QtWidgets import QMessageBox
+
+    _fill_workspace(window, log_files)
+    ask.answer = QMessageBox.StandardButton.Cancel
+    assert not window.close() and ask.asked == 1  # the close was ignored
+    assert window.view is not None
+    ask.answer = QMessageBox.StandardButton.Discard
+    assert window.close() and ask.asked == 2
+
+
+def test_the_save_question_stays_off_when_the_environment_says_so(window, log_files, monkeypatch):
+    monkeypatch.setattr(window, "_ask_save_changes", lambda: pytest.fail("must not ask"))
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "0")
+    _fill_workspace(window, log_files)
+    assert window.is_dirty() and window.confirm_discard_workspace()
+
+
+def test_new_workspace_waits_for_a_running_load(window, log_files):
+    _load(window, log_files[0])
+    assert window.new_workspace_action.isEnabled()
+    window.open_log(str(log_files[0]))
+    assert window.is_busy() and not window.new_workspace_action.isEnabled()
+    assert not window.new_workspace()
+    wait_until(lambda: not window.is_busy() and window.new_workspace_action.isEnabled())
+
+
+# -- trace display options ----------------------------------------------------------
+
+
+def test_the_display_menu_changes_the_trace_and_the_workspace_keeps_it(app, window, legacy, log_files, tmp_path):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    _load(window, log_files[0])
+    assert window.model.index(0, 2).data() == "100" and window._display_actions[("id_hex", True)].isChecked()
+    window._display_actions[("id_hex", False)].trigger()
+    window._display_actions[("symbolic", False)].trigger()
+    assert window.model.index(0, 2).data() == "256"
+    assert window.model.display == TraceDisplay(id_hex=False, data_hex=True, symbolic=False)
+    assert not window._display_actions[("id_hex", True)].isChecked()
+    window.save_workspace(tmp_path / "display.json")
+
+    other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
+    try:
+        other.open_workspace(tmp_path / "display.cantoolbox.json")
+        wait_until(lambda: other.view is not None and not other.is_busy())
+        assert other.model.display == window.model.display
+        assert other._display_actions[("id_hex", False)].isChecked()
+        assert other.model.index(0, 2).data() == "256"
+        assert not other.is_dirty()
+    finally:
+        other.wait_for_workers()
+        other.close()
+        other.deleteLater()
+        app.processEvents()
+
+
+def test_new_workspace_restores_the_default_display(window, log_files):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    _load(window, log_files[0])
+    window._display_actions[("data_hex", False)].trigger()
+    assert window.new_workspace()
+    assert window.model.display == TraceDisplay() and window._display_actions[("data_hex", True)].isChecked()
+
+
+def test_the_timestamp_decimals_come_from_settings(app, settings, legacy, log_files):
+    from can_toolbox.ui.settings_dialog import TIME_DIGITS_KEY
+
+    settings.setValue(TIME_DIGITS_KEY, 3)
+    viewer = MainWindow(settings, legacy=legacy)
+    try:
+        _load(viewer, log_files[0])
+        assert viewer.model.time_digits == 3
+        assert len(viewer.model.index(0, 0).data().split(".")[1]) == 3
+        settings.setValue(TIME_DIGITS_KEY, 9)
+        viewer.apply_graph_settings()
+        assert len(viewer.model.index(0, 0).data().split(".")[1]) == 9
+        settings.setValue(TIME_DIGITS_KEY, 5)  # not a choice: the default applies
+        viewer.apply_graph_settings()
+        assert viewer.model.time_digits == 6
+    finally:
+        viewer.wait_for_workers()
+        viewer.close()
+        viewer.deleteLater()
+        app.processEvents()
+
+
+# -- copy and export selection ------------------------------------------------------
+
+
+def _select_rows(window, *rows):
+    from PySide6.QtCore import QItemSelection, QItemSelectionModel
+
+    selection = QItemSelection()
+    for row in rows:
+        index = window.model.index(row, 0)
+        selection.select(index, index.siblingAtColumn(7))
+    window.trace.selectionModel().select(
+        selection, QItemSelectionModel.SelectionFlag.ClearAndSelect | QItemSelectionModel.SelectionFlag.Rows)
+
+
+def test_ctrl_c_copies_the_selected_rows_with_a_header(window, log_files):
+    from PySide6.QtTest import QTest
+
+    _chronological(window, log_files)
+    window.model.expand(0)  # the first Engine frame and its signals
+    _select_rows(window, 0, 1, 2, 3)
+    assert window.trace.selected_rows().tolist() == [0, 1, 2, 3]
+    QApplication.clipboard().setText("before")
+    QTest.keyClick(window.trace, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    lines = QApplication.clipboard().text().split("\n")
+    assert lines[0] == "Time\tChn\tID\tName\tDir\tType\tDLC\tData"
+    assert lines[1].split("\t")[:4] == ["0.000000", "1", "100", "Engine"]
+    assert lines[2].split("\t")[3] == "Rpm" and lines[3].split("\t")[3] == "Gear"  # signal rows are copied too
+    assert lines[4].split("\t")[2] == "18FF0001x" and len(lines) == 5
+    assert "Copied 4 rows" in window.status_label.text()
+
+
+def test_copy_follows_the_hidden_columns_and_the_display_options(window, log_files):
+    _chronological(window, log_files)
+    window.trace.setColumnHidden(1, True)
+    window._display_actions[("id_hex", False)].trigger()
+    _select_rows(window, 0)
+    window.copy_trace_selection()
+    lines = QApplication.clipboard().text().split("\n")
+    assert lines[0] == "Time\tID\tName\tDir\tType\tDLC\tData"
+    assert lines[1].split("\t")[1] == "256"
+
+
+def test_copy_with_nothing_selected_or_too_much_selected_says_so(window, log_files, monkeypatch):
+    from can_toolbox.ui.logview import trace as trace_module
+
+    _chronological(window, log_files)
+    window.trace.clearSelection()
+    QApplication.clipboard().setText("kept")
+    window.copy_trace_selection()
+    assert QApplication.clipboard().text() == "kept" and "Select rows" in window.status_label.text()
+    monkeypatch.setattr(trace_module, "COPY_LIMIT", 2)
+    _select_rows(window, 0, 1, 2)
+    window.copy_trace_selection()
+    assert QApplication.clipboard().text() == "kept" and "Too many rows to copy: 3" in window.status_label.text()
+
+
+def test_the_trace_selects_several_rows(window, log_files):
+    _chronological(window, log_files)
+    _select_rows(window, 1, 2, 5)
+    assert window.trace.selected_rows().tolist() == [1, 2, 5]
+    assert window.trace.selectionMode().name == "ExtendedSelection"
+
+
+def test_the_export_dialog_for_a_selection_ignores_range_and_filter(window, log_files, tmp_path):
+    import numpy as np
+
+    _load(window, log_files[0])
+    rows = np.asarray([5, 1, 9])
+    dialog = _dialog(window, tmp_path, selection=rows)
+    try:
+        assert "3 selected frames" in dialog.whole.text() and dialog.whole.isChecked()
+        assert not any(widget.isEnabled() for widget in (dialog.between, dialog.custom, dialog.start_input,
+                                                         dialog.end_input, dialog.filtered_input))
+        request = dialog.build().request
+        assert request.start_s is None and request.end_s is None and not request.filtered
+        assert request.rows.tolist() == [5, 1, 9]
+    finally:
+        dialog.deleteLater()
+
+
+def test_export_selection_writes_only_the_selected_frames(window, log_files, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from can_toolbox.canlog import open_log
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    _chronological(window, log_files)
+    window.model.expand(0)
+    # Table rows 0-2 are the first Engine frame and its two signal rows, row 3 the first 18FF0001x frame.
+    _select_rows(window, 1, 2, 3)
+    monkeypatch.setattr(ExportDialog, "exec", lambda self: self._accept() or QDialog.DialogCode.Accepted)
+    window.export_selection()
+    wait_until(lambda: "Exported" in window.status_label.text())
+    frames = open_log(tmp_path / "drive_cut.blf").frames
+    assert frames.arbitration_id.tolist() == [0x100, 0x18FF0001]
+    assert window.last_export.frames == 2
+
+
+def test_export_selection_needs_a_selection(window, log_files, monkeypatch):
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    _chronological(window, log_files)
+    window.trace.clearSelection()
+    monkeypatch.setattr(ExportDialog, "exec", lambda self: pytest.fail("no dialog without a selection"))
+    window.export_selection()
+    assert "Select frames" in window.status_label.text()
+
+
+# -- workspace regressions from review -------------------------------------------
+
+
+def test_a_workspace_that_does_not_open_never_overwrites_the_previous_file(window, log_files, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from can_toolbox.canlog.workspace import Workspace, save_workspace
+
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
+    _load(window, log_files[0])
+    first = tmp_path / "a.cantoolbox.json"
+    window.save_workspace(first)
+    saved = first.read_text(encoding="utf-8")
+    broken = tmp_path / "b.cantoolbox.json"
+    save_workspace(broken, Workspace(log=str(tmp_path / "gone.blf"), filter="abc"))
+    window.open_workspace(broken)
+    assert "not found" in window.status_label.text()
+    answers = []
+    monkeypatch.setattr(window, "_ask_save_changes",
+                        lambda: answers.append("asked") or QMessageBox.StandardButton.Save)
+    monkeypatch.setattr(window, "_save_workspace_as", lambda: answers.append("save as") or False)
+    assert window.confirm_discard_workspace() is False
+    assert answers == ["asked", "save as"]  # asks where to write; a.cantoolbox.json is left alone
+    assert first.read_text(encoding="utf-8") == saved
+
+
+def test_nothing_is_saved_while_a_workspace_is_still_loading(window, log_files, monkeypatch):
+    monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
+    _load(window, log_files[0])
+    window._pending_workspace = object()
+    monkeypatch.setattr(window, "_ask_save_changes", lambda: pytest.fail("a half-loaded state is not offered"))
+    assert window.confirm_discard_workspace() is True
+    window._pending_workspace = None
+
+
+def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
+    from can_toolbox.canlog.workspace import load_workspace
+
+    _load(window, log_files[0])
+    window.filters.regex_button.setChecked(True)
+    window.filters.filter_input.setText("^(Engine|Brake)")
+    saved = window.current_workspace()
+    assert saved.filter_regex is True
+    window.save_workspace(tmp_path / "r.cantoolbox.json")
+    window.filters.regex_button.setChecked(False)
+    assert window.is_dirty()
+    window.open_workspace(tmp_path / "r.cantoolbox.json")
+    wait_until(lambda: window._pending_workspace is None and not window.is_busy())
+    assert window.filters.regex_button.isChecked() and window.filters.filter_input.text() == "^(Engine|Brake)"
+    assert load_workspace(tmp_path / "r.cantoolbox.json").filter_regex is True
+    assert not window.is_dirty()
+    window.new_workspace()
+    assert not window.filters.regex_button.isChecked()
+
+
+def test_an_invalid_regex_in_a_workspace_does_not_keep_the_previous_filter(window, log_files):
+    _load(window, log_files[0])
+    window.filters.filter_input.setText("Engine")
+    assert window.filters.current_filter().query
+    window.filters.restore_filters("(", 0, "all", True, True)
+    assert window.filters.filter_input.property("invalid")
+    assert not window.filters.current_filter().query

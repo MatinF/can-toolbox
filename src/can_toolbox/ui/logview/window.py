@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 import os
@@ -25,13 +26,14 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from can_toolbox.canlog.workspace import PlottedSignal, SignalGroup
+from can_toolbox.canlog.workspace import PlottedSignal, SignalGroup, TraceDisplay
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
     LOG_SUFFIXES,
     WORKSPACE_FILTER,
     ChannelDialog,
     DbcDialog,
+    GoToTimeDialog,
     default_channels,
 )
 from can_toolbox.ui.logview.export_dialog import ExportDialog
@@ -66,6 +68,8 @@ RECENT_LOGS = 8
 EXPAND_CONFIRM_ROWS = 100_000
 # "0" turns off compiling the log kernels after the window shows (tests set it).
 WARM_UP_ENV = "CAN_TOOLBOX_WARM_UP"
+# "0" turns off the Save / Discard / Cancel question before the workspace is replaced (tests set it).
+SAVE_PROMPT_ENV = "CAN_TOOLBOX_SAVE_PROMPT"
 
 
 def _plotted(entry, drawn) -> PlottedSignal:
@@ -117,8 +121,14 @@ class LogViewerWindow(QMainWindow):
         self._fixed = None  # FixedIndex of the trace; only built in fixed position
         # Set while the window moves the trace selection itself, so that it is not taken for the user's.
         self._syncing_trace = False
+        # What Go to Time last accepted, offered again the next time in this session.
+        self._go_to_text = ""
         self._closing = False
         self._pending_workspace = None
+        self._pending_workspace_path: Path | None = None
+        # The workspace file opened or saved in this session, and what it held then (see is_dirty).
+        self._workspace_path: Path | None = None
+        self._saved_workspace = None
         self._engine_log: list[str] = []
         self._status: tuple[str, dict] = ("Open a BLF, ASC or MF4 log.", {})
         self._restored_layout = False
@@ -140,6 +150,7 @@ class LogViewerWindow(QMainWindow):
         self._update_language()
         self._set_controls_enabled()
         self._restore_window_state()
+        self._mark_clean()
 
     # -- construction --------------------------------------------------------------
 
@@ -151,17 +162,24 @@ class LogViewerWindow(QMainWindow):
         self.trace = build_trace_view(self.model)
         self.statistics = build_statistics_table()
         self.info = build_info_view()
-        from can_toolbox.ui.settings_dialog import SHOW_SAMPLES_KEY, cursor_width, line_width, show_samples
+        from can_toolbox.ui.settings_dialog import (
+            SHOW_SAMPLES_KEY,
+            cursor_width,
+            line_width,
+            show_samples,
+            time_digits,
+        )
 
         self.graph = GraphPanel(self._binder, actions=self.graph_actions)
+        self.model.set_time_digits(time_digits(self._settings))
         self.graph.set_line_width(line_width(self._settings))
         self.graph.set_cursor_width(cursor_width(self._settings))
         self.graph.set_show_samples(show_samples(self._settings))
         self.graph.samples_toggled.connect(lambda shown: self._settings.setValue(SHOW_SAMPLES_KEY, shown))
         self.signal_panel = SignalPanel(self.signals, self._binder, self._settings)
-        self.signal_browser = SignalBrowser(self._binder)
+        self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
-        self.filters = FilterBar(self._binder)
+        self.filters = FilterBar(self._binder, settings=self._settings)
         # Graphics is the work surface every dock arranges itself around. Without a
         # real central widget Qt hands the leftover width to the dock areas, which
         # leaves dead space beside the panels. The signal list shares it, as in a
@@ -188,6 +206,8 @@ class LogViewerWindow(QMainWindow):
         self.reload_action = self._action("Reload", "F5", icon="reload")
         self.dbc_action = self._action("DBC Files…", icon="dbc")
         self.export_action = self._action("Export…", "Ctrl+E", icon="export")
+        self.export_selection_action = self._action("Export Selection…")
+        self.new_workspace_action = self._action("New Workspace", "Ctrl+N")
         self.open_workspace_action = self._action("Open Workspace…")
         self.save_workspace_action = self._action("Save Workspace…", "Ctrl+S")
         self.quit_action = self._action("Quit", "Ctrl+Q")
@@ -202,6 +222,7 @@ class LogViewerWindow(QMainWindow):
         # Ctrl+. one cursor, Ctrl+, two; pressing the mode already on hides the cursors.
         self.cursor_mode_one_action = self._action("One cursor", "Ctrl+.")
         self.cursor_mode_two_action = self._action("Two cursors", "Ctrl+,")
+        self.go_to_time_action = self._action("Go to Time…", "Ctrl+G")
         self.statistics_action = self._action("Statistics", icon="statistics")
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
@@ -308,10 +329,11 @@ class LogViewerWindow(QMainWindow):
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.dbc_action)
         self.file_menu.addSeparator()
-        for action in (self.open_workspace_action, self.save_workspace_action):
+        for action in (self.new_workspace_action, self.open_workspace_action, self.save_workspace_action):
             self.file_menu.addAction(action)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.export_action)
+        self.file_menu.addAction(self.export_selection_action)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.quit_action)
 
@@ -328,7 +350,42 @@ class LogViewerWindow(QMainWindow):
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.cursor_mode_one_action)
         self.view_menu.addAction(self.cursor_mode_two_action)
+        self.view_menu.addAction(self.go_to_time_action)
+        self.view_menu.addSeparator()
+        self._build_display_menu()
+        self.view_menu.addMenu(self.display_menu)
 
+
+    def _build_display_menu(self) -> None:
+        """Hex or decimal IDs and data bytes, symbolic or numeric signal values: one choice each."""
+        from PySide6.QtGui import QActionGroup
+
+        self.display_menu = QMenu(self)
+        self._binder.bind(self.display_menu.setTitle, "Display")
+        self._display_actions: dict[tuple[str, bool], QAction] = {}
+        for field, title, choices in (
+            ("id_hex", "ID", (("Hex", True), ("Dec", False))),
+            ("data_hex", "Data", (("Hex", True), ("Dec", False))),
+            ("symbolic", "Signal values", (("Symbolic", True), ("Numeric", False))),
+        ):
+            self._binder.bind(self.display_menu.addSection("").setText, title)
+            group = QActionGroup(self)
+            for key, value in choices:
+                action = self._action(key, checkable=True)
+                action.setChecked(getattr(self.model.display, field) == value)
+                group.addAction(action)
+                self.display_menu.addAction(action)
+                self._display_actions[(field, value)] = action
+                action.triggered.connect(partial(self._display_chosen, field, value))
+
+    def _display_chosen(self, field: str, value: bool, _checked: bool = False) -> None:
+        self._set_display(dataclasses.replace(self.model.display, **{field: value}))
+
+    def _set_display(self, display: TraceDisplay) -> None:
+        """Show IDs, data and values this way, and tick the menu to match."""
+        self.model.set_display(display)
+        for (field, value), action in self._display_actions.items():
+            action.setChecked(getattr(display, field) == value)
 
     def _build_extra_menus(self) -> None:
         """Hook: menus the application shell appends after File and View."""
@@ -341,6 +398,9 @@ class LogViewerWindow(QMainWindow):
         self.reload_action.triggered.connect(lambda: self.reload_log(self.logs.active))
         self.dbc_action.triggered.connect(self._edit_dbcs)
         self.export_action.triggered.connect(self._export)
+        self.export_selection_action.triggered.connect(self.export_selection)
+        self.trace.copy_requested.connect(self.copy_trace_selection)
+        self.new_workspace_action.triggered.connect(self.new_workspace)
         self.open_workspace_action.triggered.connect(self._choose_workspace)
         self.save_workspace_action.triggered.connect(self._save_workspace_as)
         self.quit_action.triggered.connect(self.close)
@@ -384,6 +444,7 @@ class LogViewerWindow(QMainWindow):
         self.cursor2_action.toggled.connect(self.graph.set_measuring)
         self.cursor_mode_one_action.triggered.connect(lambda: self.set_cursor_mode("one"))
         self.cursor_mode_two_action.triggered.connect(lambda: self.set_cursor_mode("two"))
+        self.go_to_time_action.triggered.connect(self._choose_go_to_time)
         self.statistics_action.triggered.connect(lambda: self.open_panel(self.statistics_dock))
         self.info_action.triggered.connect(lambda: self.open_panel(self.info_dock))
         self.signal_search_action.triggered.connect(self._open_signal_search)
@@ -466,6 +527,8 @@ class LogViewerWindow(QMainWindow):
         self.reload_action.setEnabled(not busy and bool(self.log_path) and Path(self.log_path).is_file())
         self.dbc_action.setEnabled(not busy)
         self.export_action.setEnabled(loaded and not busy)
+        self.export_selection_action.setEnabled(loaded and not busy)
+        self.new_workspace_action.setEnabled(not busy)
         self.open_workspace_action.setEnabled(not busy)
         self.save_workspace_action.setEnabled(loaded and not busy)
         self.filters.set_controls_enabled(loaded and not busy)
@@ -473,7 +536,8 @@ class LogViewerWindow(QMainWindow):
         for action in self.graph_actions:
             action.setEnabled(loaded and not busy)
         self.signal_panel.setEnabled(loaded and not busy)
-        for action in (self.statistics_action, self.info_action, self.signal_search_action):
+        for action in (self.statistics_action, self.info_action, self.signal_search_action,
+                       self.go_to_time_action):
             action.setEnabled(loaded and not busy)
 
     # -- recent logs ---------------------------------------------------------------
@@ -597,8 +661,17 @@ class LogViewerWindow(QMainWindow):
         plot_action.setEnabled(index.isValid() and self.source is not None)
         cursor_action.setEnabled(index.isValid())
         menu.addSeparator()
+        # Ctrl+C is the trace's own key: a window-wide shortcut would also take it from the text fields.
+        copy_action = menu.addAction(tr("Copy") + "\tCtrl+C")
+        export_rows_action = menu.addAction(tr("Export Selection…"))
+        selected = bool(self.trace.selectionModel().hasSelection())
+        copy_action.setEnabled(selected)
+        export_rows_action.setEnabled(selected and not self.is_busy())
+        menu.addSeparator()
         expand_action = menu.addAction(tr("Expand All"))
         collapse_action = menu.addAction(tr("Collapse All"))
+        menu.addSeparator()
+        menu.addMenu(self.display_menu)
         menu.addSeparator()
         for action in (self.statistics_action, self.info_action, self.signal_search_action):
             menu.addAction(action)
@@ -607,10 +680,43 @@ class LogViewerWindow(QMainWindow):
             self._plot_message(index)
         elif chosen is cursor_action:
             self.cursor_to_frame(index)
+        elif chosen is copy_action:
+            self.copy_trace_selection()
+        elif chosen is export_rows_action:
+            self.export_selection()
         elif chosen is expand_action:
             self.expand_trace(True)
         elif chosen is collapse_action:
             self.expand_trace(False)
+
+    def copy_trace_selection(self) -> None:
+        """Ctrl+C in the trace: the selected rows as tab-separated text, with a header line."""
+        from PySide6.QtWidgets import QApplication
+
+        from can_toolbox.ui.logview.trace import COPY_LIMIT, CopyTooLarge
+
+        rows = self.trace.selected_rows()
+        if not len(rows):
+            self._set_status("Select rows in the trace first.")
+            return
+        try:
+            text = self.model.copy_text(rows, self.trace.visible_columns())
+        except CopyTooLarge as exc:
+            self._set_status("Too many rows to copy: {count} (the limit is {limit}).",
+                             count=f"{exc.count:,}", limit=f"{COPY_LIMIT:,}")
+            return
+        QApplication.clipboard().setText(text)
+        self._set_status("Copied {count} rows.", count=f"{len(rows):,}")
+
+    def export_selection(self) -> None:
+        """Export only the frames selected in the trace; a signal row stands for its frame."""
+        if self.view is None or self.is_busy():
+            return
+        frames = self.model.frame_rows_at(self.trace.selected_rows())
+        if not len(frames):
+            self._set_status("Select frames in the trace first.")
+            return
+        self.export_log(self.logs.active, selection=frames)
 
     def expand_trace(self, expanded: bool) -> None:
         """Expand or collapse every filtered frame; a huge trace asks first."""
@@ -774,7 +880,10 @@ class LogViewerWindow(QMainWindow):
         self._show_active_log()
         if self._pending_workspace is not None and not self._queue:
             workspace, self._pending_workspace = self._pending_workspace, None
+            path, self._pending_workspace_path = self._pending_workspace_path, None
             self._apply_workspace(workspace)
+            self._workspace_path = path
+            self._mark_clean()
         if view.log.warnings or view.database.errors:
             self.open_panel(self.info_dock)
 
@@ -826,9 +935,10 @@ class LogViewerWindow(QMainWindow):
 
     def apply_graph_settings(self) -> None:
         """The fit limit changed in Settings: bound the time axis again."""
-        from can_toolbox.ui.settings_dialog import fit_limit_s
+        from can_toolbox.ui.settings_dialog import fit_limit_s, time_digits
 
         self.graph.set_time_bounds(self.duration(), fit_limit_s(self._settings))
+        self.model.set_time_digits(time_digits(self._settings))
 
     def set_cursor_mode(self, mode: str) -> None:
         """Ctrl+. shows cursor 1 alone, Ctrl+, both; asking for the mode already on hides both."""
@@ -839,8 +949,28 @@ class LogViewerWindow(QMainWindow):
         self.cursor2_action.setChecked(second)
         self.cursor1_action.setChecked(first)
 
+    def _choose_go_to_time(self) -> None:
+        """Ctrl+G: ask for a time and put cursor 1 there, with the view centred on it."""
+        view = self.view
+        if view is None:
+            return
+        dialog = GoToTimeDialog(self, self._binder, self.duration(), view.frames.start_time,
+                                view.origin_ns, self._go_to_text)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            self._go_to_text = dialog.text()
+            seconds = dialog.seconds()
+        finally:
+            dialog.deleteLater()
+        if not self.cursor1_action.isChecked():
+            self.cursor1_action.setChecked(True)  # shows cursor 1 through the graph
+        self.graph.go_to(seconds)
+        self._update_signal_values()
+
     def _on_failed(self, message: str) -> None:
         self._pending_workspace = None
+        self._pending_workspace_path = None
         self._set_status("Could not open the log: {error}", error=message)
 
     def _on_worker_finished(self) -> None:
@@ -919,8 +1049,11 @@ class LogViewerWindow(QMainWindow):
     def _export(self) -> None:
         self.export_log(self.logs.active)
 
-    def export_log(self, entry) -> None:
-        """Export one open log; the cursors apply only to the log on screen."""
+    def export_log(self, entry, selection=None) -> None:
+        """Export one open log; the cursors apply only to the log on screen.
+
+        ``selection`` is a set of frame-table rows (from the trace) that replaces range and filter.
+        """
         if entry is None or self.is_busy():
             return
         view = entry.view
@@ -937,6 +1070,7 @@ class LogViewerWindow(QMainWindow):
             folder=folder or str(log_path.parent), base_name=f"{log_path.stem}_cut",
             dbc_paths=tuple((Path(path), int(channel)) for path, channel in self.dbc_assignments),
             loaded_channels=entry.channel_summary() if entry.is_channel_subset() else "",
+            selection=selection,
         )
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -1021,21 +1155,104 @@ class LogViewerWindow(QMainWindow):
                 (entry.path, tuple(sorted(self.channel_choices[str(Path(entry.path))])))
                 for entry in self.logs if str(Path(entry.path)) in self.channel_choices
             ),
+            display=self.model.display,
+            filter_regex=self.filters.filter_regex(),
         )
 
-    def _save_workspace_as(self) -> None:
+    @staticmethod
+    def _comparable(workspace):
+        """A workspace without its cursors: moving or adding a cursor is not a change worth saving."""
+        return dataclasses.replace(workspace, cursors=(0.0, 0.0), measure=False)
+
+    def _mark_clean(self) -> None:
+        """Take the current state as the saved one."""
+        self._saved_workspace = self._comparable(self.current_workspace())
+
+    def is_dirty(self) -> bool:
+        """Whether the workspace differs from what was last opened, saved or started empty.
+
+        Computed on demand (closing, New, Open), not on every edit.
+        """
+        return self._comparable(self.current_workspace()) != self._saved_workspace
+
+    def _ask_save_changes(self):
+        """The Save / Discard / Cancel question; the tests replace this."""
+        buttons = QMessageBox.StandardButton
+        return QMessageBox.question(
+            self,
+            self._tr("Unsaved Workspace"),
+            self._tr("The workspace has unsaved changes. Save them first?"),
+            buttons.Save | buttons.Discard | buttons.Cancel,
+            buttons.Save,
+        )
+
+    def confirm_discard_workspace(self) -> bool:
+        """Ask what to do with unsaved changes before they are replaced; ``False`` means stop.
+
+        Nothing is asked for a clean workspace, or for an empty session that has no file.
+        """
+        if os.environ.get(SAVE_PROMPT_ENV, "1") == "0":
+            return True
+        if self._workspace_path is None and self.view is None:
+            return True
+        if self._pending_workspace is not None:
+            return True  # a workspace is still loading: the window holds a half-built state, not worth saving
+        if not self.is_dirty():
+            return True
+        choice = self._ask_save_changes()
+        if choice == QMessageBox.StandardButton.Discard:
+            return True
+        if choice != QMessageBox.StandardButton.Save:
+            return False
+        if self._workspace_path is not None:
+            return self.save_workspace(self._workspace_path)
+        return self._save_workspace_as()
+
+    def new_workspace(self) -> bool:
+        """Start an empty session after the unsaved changes are dealt with; ``False`` when stopped."""
+        if self.is_busy() or not self.confirm_discard_workspace():
+            return False
+        self._reset_workspace()
+        self._set_status("New workspace.")
+        return True
+
+    def _reset_workspace(self) -> None:
+        """Back to the state of a fresh window: no logs, signals, DBCs or trace settings."""
+        self._queue.clear()
+        self._pending_workspace = None
+        self._pending_workspace_path = None
+        self.signals.clear()
+        self.signal_panel.set_plot_mode(False, [])
+        self.logs.clear()
+        self.dbc_assignments = []
+        self._save_assignments()
+        self.channel_choices = {}
+        self.filters.restore_display_modes("fixed", "relative")
+        self._set_display(TraceDisplay())
+        self.filters.restore_filters("", 0, "all", True, False)
+        self.graph.restore_cursors(0.0, 0.0, False)
+        self.log_path = ""
+        self._session_notes = []
+        self.info.clear()
+        self._update_file_label()
+        self._show_active_log()
+        self._workspace_path = None
+        self._mark_clean()
+
+    def _save_workspace_as(self) -> bool:
+        """Ask where to save; ``False`` when the dialog is cancelled or the save fails."""
         from PySide6.QtWidgets import QFileDialog
 
         from can_toolbox.canlog.workspace import SUFFIX
 
-        start = self._settings.value(SETTINGS_PREFIX + "last_workspace", "", type=str)
+        start = str(self._workspace_path or "") or self._settings.value(
+            SETTINGS_PREFIX + "last_workspace", "", type=str)
         if not start and self.log_path:
             start = str(Path(self.log_path).with_name(Path(self.log_path).stem + SUFFIX))
         path, _ = QFileDialog.getSaveFileName(self, self._tr("Save Workspace…"), start, WORKSPACE_FILTER)
-        if path:
-            self.save_workspace(Path(path))
+        return bool(path) and self.save_workspace(Path(path))
 
-    def save_workspace(self, path: Path) -> None:
+    def save_workspace(self, path: Path) -> bool:
         from can_toolbox.canlog.workspace import SUFFIX, save_workspace
 
         if not path.name.endswith(SUFFIX):
@@ -1044,9 +1261,12 @@ class LogViewerWindow(QMainWindow):
             save_workspace(path, self.current_workspace())
         except OSError as exc:
             self._set_status("Cannot save the workspace: {error}", error=exc)
-            return
+            return False
         self._settings.setValue(SETTINGS_PREFIX + "last_workspace", str(path))
+        self._workspace_path = path
+        self._mark_clean()
         self._set_status("Workspace saved: {name}", name=path.name)
+        return True
 
     def _choose_workspace(self) -> None:
         from PySide6.QtWidgets import QFileDialog
@@ -1066,16 +1286,23 @@ class LogViewerWindow(QMainWindow):
         except WorkspaceError as exc:
             self._set_status("Cannot open the workspace: {error}", error=exc)
             return
+        if not self.confirm_discard_workspace():
+            return
         self._settings.setValue(SETTINGS_PREFIX + "last_workspace", str(path))
+        # From here the window no longer matches the file it came from: if this workspace does not
+        # open, a later Save must ask where to write instead of overwriting that file.
+        self._workspace_path = None
         self.dbc_assignments = list(workspace.dbcs)
         self._save_assignments()
         self.channel_choices = {str(Path(log)): frozenset(numbers) for log, numbers in workspace.channels}
         self.filters.restore_display_modes(workspace.mode, workspace.time)
+        self._set_display(workspace.display)
         if not workspace.log or not Path(workspace.log).is_file():
             self._update_file_label()
             self._set_status("The workspace log was not found: {path}", path=workspace.log)
             return
         self._pending_workspace = workspace
+        self._pending_workspace_path = path
         self.logs.clear()
         self.open_logs(workspace.logs or (workspace.log,))
 
@@ -1083,7 +1310,8 @@ class LogViewerWindow(QMainWindow):
         """Restore trace settings, the signal list and the cursors once the logs are loaded."""
         if workspace.logs and workspace.active < len(self.logs):
             self.logs.set_active(self.logs.entries[workspace.active])
-        self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors)
+        self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors,
+                                     workspace.filter_regex)
         self._apply_filter()
         self.signals.clear()
         missing: list[str] = []
