@@ -68,12 +68,6 @@ EXPAND_CONFIRM_ROWS = 100_000
 WARM_UP_ENV = "CAN_TOOLBOX_WARM_UP"
 
 
-def _frame_index(index):
-    """The frame row an index belongs to; a signal row answers for its frame."""
-    parent = index.parent()
-    return parent if parent.isValid() else index
-
-
 def _plotted(entry, drawn) -> PlottedSignal:
     """What a workspace stores: whether this signal is drawn, and its colour."""
     return PlottedSignal(entry.ref, entry in drawn, entry.color_index)
@@ -120,7 +114,9 @@ class LogViewerWindow(QMainWindow):
         self.decode_worker: Task | None = None
         self._decode_queue: list = []
         self._decoding: set = set()
-        self._fixed = None  # FixedIndex of the trace
+        self._fixed = None  # FixedIndex of the trace; only built in fixed position
+        # Set while the window moves the trace selection itself, so that it is not taken for the user's.
+        self._syncing_trace = False
         self._closing = False
         self._pending_workspace = None
         self._engine_log: list[str] = []
@@ -350,6 +346,7 @@ class LogViewerWindow(QMainWindow):
         self.quit_action.triggered.connect(self.close)
         self.cancel_button.clicked.connect(self._cancel_load)
         self.filters.filter_changed.connect(self._apply_filter)
+        self.filters.mode_changed.connect(self._apply_filter)
         self.filters.time_mode_changed.connect(self._apply_time_mode)
         self.filters.find_requested.connect(self._find)
         self.filters.expand_requested.connect(self.expand_trace)
@@ -361,6 +358,7 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.channels_requested.connect(self.choose_channels)
         self.logs_panel.close_requested.connect(self.close_logs)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
+        self.trace.selectionModel().currentRowChanged.connect(self._trace_moved)
         self.statistics_dock.visibilityChanged.connect(lambda _visible: self._refresh_statistics())
         self.signal_browser.plot_requested.connect(self.plot_signal)
         self.signal_browser.add_selected.connect(self._plot_selected)
@@ -618,7 +616,7 @@ class LogViewerWindow(QMainWindow):
         """Expand or collapse every filtered frame; a huge trace asks first."""
         if self.view is None:
             return
-        rows = self.model.rowCount()
+        rows = self.model.top_count()
         if expanded and rows > EXPAND_CONFIRM_ROWS:
             reply = QMessageBox.question(
                 self,
@@ -630,9 +628,13 @@ class LogViewerWindow(QMainWindow):
             if reply != QMessageBox.StandardButton.Yes:
                 return
         if expanded:
-            self.trace.expandAll()
+            self.model.expand_all()
         else:
-            self.trace.collapseAll()
+            self.model.collapse_all()
+        # The selection stays on its row; the rows around it moved, so bring it back into view.
+        current = self.trace.currentIndex()
+        if current.isValid():
+            self.trace.scrollTo(current, QAbstractItemView.ScrollHint.PositionAtCenter)
 
     def _plot_message(self, index) -> None:
         """Plot every signal of the message under the cursor, as CANoe's trace does."""
@@ -641,7 +643,7 @@ class LogViewerWindow(QMainWindow):
 
         if self.source is None or not index.isValid():
             return
-        row = self.model.frame_row(_frame_index(index).row())
+        row = self.model.frame_row(self.model.locate(index)[0])
         frames = self.view.frames
         key = int(frame_keys(frames.take([row]))[0])
         channel = int(frames.channel[row])
@@ -1005,6 +1007,7 @@ class LogViewerWindow(QMainWindow):
             channel=int(self.filters.channel_input.currentData() or 0),
             direction=self.filters.direction_input.currentData(),
             errors=self.filters.errors_input.isChecked(),
+            mode=self.filters.mode(),
             time=self.filters.time_mode(),
             signals=tuple(_plotted(entry, drawn) for entry in self.signals.root),
             groups=tuple(
@@ -1067,7 +1070,7 @@ class LogViewerWindow(QMainWindow):
         self.dbc_assignments = list(workspace.dbcs)
         self._save_assignments()
         self.channel_choices = {str(Path(log)): frozenset(numbers) for log, numbers in workspace.channels}
-        self.filters.restore_time_mode(workspace.time)
+        self.filters.restore_display_modes(workspace.mode, workspace.time)
         if not workspace.log or not Path(workspace.log).is_file():
             self._update_file_label()
             self._set_status("The workspace log was not found: {path}", path=workspace.log)
@@ -1116,16 +1119,26 @@ class LogViewerWindow(QMainWindow):
         return self.filters.current_filter()
 
     def _apply_filter(self, *_args) -> None:
+        """Filter the log and list it again: every frame, or one row per message at cursor 1.
+
+        A new filter or mode collapses every expanded row.
+        """
         if self.view is None:
             return
         self.view.apply(self.filters.current_filter())
-        # One row per channel and ID, showing its newest frame at cursor 1, as CANoe's
-        # fixed-position trace: a long log costs one row per message, not per frame.
-        self._fixed = self.view.fixed_index()
-        self.model.set_rows(self.view, *self._fixed.rows_at(self._cursor_ns()))
+        if self.filters.mode() == "fixed":
+            # One row per channel and ID, showing its newest frame at cursor 1, as CANoe's
+            # fixed-position trace: a long log costs one row per message, not per frame.
+            self._fixed = self.view.fixed_index()
+            self.model.set_rows(self.view, *self._fixed.rows_at(self._cursor_ns()))
+        else:
+            # Every filtered frame, in time order. Nothing here depends on how many there are.
+            self._fixed = None
+            self.model.set_rows(self.view, self.view.rows)
+            self._select_trace_at_cursor()
         self._stats_dirty = True
         self._refresh_statistics()
-        shown = self.model.rowCount()
+        shown = self.model.top_count()
         if "channels" in self._loaded_summary:
             self._set_status("{count} frames, {duration} s  ·  {shown} shown  ·  channels {channels} loaded",
                              shown=f"{shown:,}", **self._loaded_summary)
@@ -1143,12 +1156,14 @@ class LogViewerWindow(QMainWindow):
             return
         query = FrameQuery.parse(self.filters.find_input.text())
         selected = self.trace.currentIndex()
-        current = _frame_index(selected).row() if selected.isValid() else -1
-        position = self.view.find(query, current, forward, rows=self.model.rows, where=self.model.present)
+        current = self.model.locate(selected)[0] if selected.isValid() else -1
+        # Fixed position skips the rows that show no frame at the cursor yet.
+        where = self.model.present if self.filters.mode() == "fixed" else None
+        position = self.view.find(query, current, forward, rows=self.model.rows, where=where)
         if position < 0:
             self._set_status("No frame matches {query}.", query=self.filters.find_input.text())
             return
-        index = self.model.index(position, 0)
+        index = self.model.top_index(position)
         self.trace.setCurrentIndex(index)
         self.trace.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
 
@@ -1312,22 +1327,63 @@ class LogViewerWindow(QMainWindow):
         return self.view.origin_ns + int(round(seconds * 1e9))
 
     def _cursor_moved(self, seconds: float) -> None:
-        """Cursor 1 drives the trace: every row shows its newest frame at or before it."""
-        if self.view is None or self._fixed is None:
+        """Cursor 1 drives the trace.
+
+        Fixed position: every row shows its newest frame at or before the cursor. Chronological: the
+        last frame at or before it is the selected row.
+        """
+        if self.view is None:
             return
-        self.model.update_rows(*self._fixed.rows_at(self._cursor_ns(seconds)))
+        if self.filters.mode() == "fixed":
+            if self._fixed is not None:
+                self.model.update_rows(*self._fixed.rows_at(self._cursor_ns(seconds)))
+            return
+        self._select_trace_at_cursor(seconds)
+
+    def _select_trace_at_cursor(self, seconds: float | None = None) -> None:
+        """Chronological: select the last frame at or before cursor 1 and scroll it to the middle."""
+        if self.view is None or not self.model.top_count():
+            return
+        position = self.view.position_at_time(self._cursor_ns(seconds))
+        current = self.trace.currentIndex()
+        # A signal row of that frame stays selected: it already stands for the frame.
+        keep = current.isValid() and self.model.locate(current)[0] == position
+        index = current if keep else self.model.top_index(position)
+        self._syncing_trace = True
+        try:
+            self.trace.setCurrentIndex(index)
+            self.trace.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
+        finally:
+            self._syncing_trace = False
+
+    def _trace_moved(self, current, _previous=None) -> None:
+        """Chronological: choosing a row (a frame, or one of its signals) puts cursor 1 on that frame."""
+        if (self.view is None or not current.isValid() or self._syncing_trace
+                or self.filters.mode() != "chronological"):
+            return
+        row = self.model.frame_row(self.model.locate(current)[0])
+        # set_cursor does not echo cursor_moved, so the trace is not asked to follow again.
+        self.graph.set_cursor((int(self.view.frames.time_ns[row]) - self.view.origin_ns) / 1e9)
 
     def cursor_to_frame(self, index) -> None:
         """Put cursor 1 on the frame a trace row shows."""
         if self.view is None or not index.isValid():
             return
-        position = _frame_index(index).row()
+        position = self.model.locate(index)[0]
         if not self.model.is_present(position):
             return
         row = self.model.frame_row(position)
         seconds = (int(self.view.frames.time_ns[row]) - self.view.origin_ns) / 1e9
         self.graph.set_cursor(seconds)
-        self._cursor_moved(seconds)
+        if self.filters.mode() == "fixed":
+            self._cursor_moved(seconds)
+        else:
+            # The row asked for is the one selected, even when other frames share its time stamp.
+            self._syncing_trace = True
+            try:
+                self.trace.setCurrentIndex(index)
+            finally:
+                self._syncing_trace = False
         self._update_signal_values()
 
     # -- drag & drop ---------------------------------------------------------------

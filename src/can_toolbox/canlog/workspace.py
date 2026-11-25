@@ -12,10 +12,12 @@ from can_toolbox.canlog.refs import SignalRef
 SUFFIX = ".cantoolbox.json"
 FORMAT = "can-toolbox-workspace"
 # 2: the graph keeps groups, per-signal visibility and colours.
-# 3: several logs can be open at once. The trace "mode" key of older files is
-#    ignored: the trace is always in fixed position at the cursor. Files without "channels" load the
-#    default channels (those with a DBC); older releases ignore the key.
-VERSION = 3
+# 3: several logs can be open at once. Files without "channels" load the default channels
+#    (those with a DBC); older releases ignore the key.
+# 4: the trace "mode" (chronological or fixed position) is stored again. Files from 2.4 have no mode
+#    and open in fixed position.
+VERSION = 4
+TRACE_MODES = ("chronological", "fixed")
 
 
 class WorkspaceError(ValueError):
@@ -48,6 +50,7 @@ class Workspace:
     channel: int = 0
     direction: str = "all"
     errors: bool = True
+    mode: str = "fixed"
     time: str = "relative"
     signals: tuple[PlottedSignal, ...] = ()
     groups: tuple[SignalGroup, ...] = ()
@@ -114,6 +117,7 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
             "channel": workspace.channel,
             "direction": workspace.direction,
             "errors": workspace.errors,
+            "mode": workspace.mode,
             "time": workspace.time,
         },
         "graph": {
@@ -158,6 +162,9 @@ def load_workspace(path: Path) -> Workspace:
             log = logs[0]
         trace = data.get("trace", {})
         graph = data.get("graph", {})
+        # An unknown or missing mode (a file from 2.4) opens in fixed position.
+        mode = str(trace.get("mode", "fixed"))
+        mode = mode if mode in TRACE_MODES else "fixed"
         cursors = [float(value) for value in graph.get("cursors", [0.0, 0.0])][:2]
         return Workspace(
             log=log,
@@ -168,6 +175,7 @@ def load_workspace(path: Path) -> Workspace:
             channel=int(trace.get("channel", 0)),
             direction=str(trace.get("direction", "all")),
             errors=bool(trace.get("errors", True)),
+            mode=mode,
             time=str(trace.get("time", "relative")),
             signals=tuple(_read_signal(item) for item in graph.get("signals", [])),
             groups=tuple(

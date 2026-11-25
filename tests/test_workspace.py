@@ -24,7 +24,7 @@ def test_round_trip_with_paths_relative_to_the_workspace(tmp_path):
     dbc = project / "pt.dbc"
     workspace = Workspace(
         log=str(log), dbcs=((str(dbc), 0), (str(project / "body.dbc"), 2)), filter="100-1FF engine",
-        channel=2, direction="tx", errors=False, time="absolute",
+        channel=2, direction="tx", errors=False, mode="chronological", time="absolute",
         signals=(PlottedSignal(SignalRef(2, 0x98FF0001, "Diag", "Code"), visible=False, color=3),),
         groups=(SignalGroup("Powertrain", (PlottedSignal(SignalRef(1, 0x100, "Engine", "Rpm"), color=0),),
                             expanded=False),),
@@ -33,15 +33,15 @@ def test_round_trip_with_paths_relative_to_the_workspace(tmp_path):
     path = save_workspace(project / "drive.cantoolbox.json", workspace)
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["log"] == "logs/drive.blf" and raw["dbcs"][0] == {"path": "pt.dbc", "channel": 0}
-    assert "mode" not in raw["trace"]
+    assert raw["version"] == 4 and raw["trace"]["mode"] == "chronological"
 
     moved = tmp_path / "moved"
     project.rename(moved)
     loaded = load_workspace(moved / "drive.cantoolbox.json")
     assert loaded.log == str((moved / "logs" / "drive.blf").resolve())
     assert loaded.dbcs[1] == (str((moved / "body.dbc").resolve()), 2)
-    assert (loaded.filter, loaded.channel, loaded.direction, loaded.errors, loaded.time) == (
-        "100-1FF engine", 2, "tx", False, "absolute")
+    assert (loaded.filter, loaded.channel, loaded.direction, loaded.errors, loaded.mode, loaded.time) == (
+        "100-1FF engine", 2, "tx", False, "chronological", "absolute")
     assert loaded.signals == workspace.signals and loaded.groups == workspace.groups
     assert loaded.cursors == (1.25, 3.5) and loaded.measure and loaded.plot_mode
 
@@ -80,9 +80,33 @@ def test_version_1_signals_load_as_visible_root_entries(tmp_path):
     assert loaded.cursors == (0.5, 1.5) and loaded.measure and not loaded.plot_mode
 
 
-def test_a_chronological_trace_mode_from_an_older_file_is_ignored(tmp_path):
-    path = tmp_path / "old.cantoolbox.json"
-    path.write_text(json.dumps({"format": "can-toolbox-workspace", "version": 3, "logs": ["a.blf"],
-                                "trace": {"mode": "chronological", "time": "absolute"}}), encoding="utf-8")
+def _write(path, version, trace):
+    path.write_text(json.dumps({"format": "can-toolbox-workspace", "version": version, "logs": ["a.blf"],
+                                "trace": trace}), encoding="utf-8")
+    return path
+
+
+def test_the_trace_mode_defaults_to_fixed_position(tmp_path):
+    assert Workspace().mode == "fixed"
+    # A file from 2.4 (version 3) has no mode, and neither has an empty trace section.
+    assert load_workspace(_write(tmp_path / "v3.cantoolbox.json", 3, {"time": "absolute"})).mode == "fixed"
+    assert load_workspace(_write(tmp_path / "empty.cantoolbox.json", 4, {})).mode == "fixed"
+
+
+@pytest.mark.parametrize("version", [1, 2, 3, 4])
+def test_a_stored_trace_mode_opens_as_it_was_saved(tmp_path, version):
+    """Files from 2.3 and older (version 1 to 3) stored the mode; it opens again as saved."""
+    path = _write(tmp_path / "old.cantoolbox.json", version, {"mode": "chronological", "time": "absolute"})
     loaded = load_workspace(path)
-    assert loaded.time == "absolute" and not hasattr(loaded, "mode")
+    assert loaded.mode == "chronological" and loaded.time == "absolute"
+    assert load_workspace(_write(path, version, {"mode": "fixed"})).mode == "fixed"
+
+
+def test_an_unknown_trace_mode_opens_in_fixed_position(tmp_path):
+    assert load_workspace(_write(tmp_path / "odd.cantoolbox.json", 4, {"mode": "sideways"})).mode == "fixed"
+
+
+def test_a_saved_mode_survives_a_round_trip(tmp_path):
+    for mode in ("chronological", "fixed"):
+        path = save_workspace(tmp_path / f"{mode}.cantoolbox.json", Workspace(log="a.blf", mode=mode))
+        assert load_workspace(path).mode == mode

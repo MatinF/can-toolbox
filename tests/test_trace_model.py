@@ -1,0 +1,449 @@
+"""The flat trace model and its view: structure, expansion, keys and the cost of building it (offscreen Qt)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6.QtCore")
+from PySide6.QtCore import QEvent, QModelIndex, QPoint, QPointF, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QMouseEvent, QPixmap  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from can_toolbox.canlog.database import DbcAssignment, LogDatabase  # noqa: E402
+from can_toolbox.canlog.reader import LogFile  # noqa: E402
+from can_toolbox.canlog.table import FLAG_ERROR, FLAG_RX, FrameTable  # noqa: E402
+from can_toolbox.canlog.view import FrameFilter, LogView  # noqa: E402
+from can_toolbox.ui.logview.panels import ARROW_WIDTH, TraceView, build_trace_view  # noqa: E402
+from can_toolbox.ui.logview.trace import EXPAND_ROLE, TraceModel  # noqa: E402
+
+pytestmark = pytest.mark.gui
+
+_DBC = """VERSION ""
+NS_ :
+BS_:
+BU_: ECU
+BO_ 256 Engine: 8 ECU
+ SG_ Rpm : 0|16@1+ (0.25,0) [0|16383] "rpm" ECU
+ SG_ Gear : 16|3@1+ (1,0) [0|7] "" ECU
+BO_ 257 Brake: 8 ECU
+ SG_ Pressure : 0|8@1+ (1,0) [0|255] "bar" ECU
+"""
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture(scope="module")
+def database(tmp_path_factory) -> LogDatabase:
+    path = tmp_path_factory.mktemp("dbc") / "engine.dbc"
+    path.write_text(_DBC, encoding="ascii")
+    return LogDatabase.load([DbcAssignment(Path(path), 0)])
+
+
+def synthetic_table(count: int, ids: tuple[int, ...] = (0x100, 0x101, 0x200)) -> FrameTable:
+    """``count`` frames 1 ms apart that cycle through ``ids`` (0x100 and 0x101 are in the DBC)."""
+    arbitration = np.resize(np.asarray(ids, np.uint32), count)
+    return FrameTable(
+        time_ns=np.arange(count, dtype=np.int64) * 1_000_000,
+        arbitration_id=arbitration,
+        channel=np.ones(count, np.uint16),
+        dlc=np.full(count, 8, np.uint8),
+        flags=np.full(count, FLAG_RX, np.uint8),
+        offsets=np.arange(count + 1, dtype=np.int64) * 8,
+        payload=(np.arange(count * 8) % 251).astype(np.uint8),
+        start_time=1_700_000_000.0,
+    )
+
+
+def synthetic_view(count: int, database: LogDatabase) -> LogView:
+    view = LogView(LogFile(Path("synthetic.blf"), synthetic_table(count), "BLF"), database)
+    view.apply(FrameFilter())
+    return view
+
+
+class CountingModel(TraceModel):
+    """Counts what a view asks of the model."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    def data(self, index, role=Qt.ItemDataRole.DisplayRole):
+        self.calls += 1
+        return super().data(index, role)
+
+    def rowCount(self, parent=QModelIndex()):
+        self.calls += 1
+        return super().rowCount(parent)
+
+    def index(self, row, column, parent=QModelIndex()):
+        self.calls += 1
+        return super().index(row, column, parent)
+
+
+class FakeModel(TraceModel):
+    """Frame ``row`` has ``counts[row]`` signal rows; no log needed."""
+
+    def __init__(self, counts) -> None:
+        super().__init__()
+        self.counts = list(counts)
+
+    def _decode(self, row: int) -> list:
+        return [SimpleNamespace(name=f"signal {row}.{child}", label=None, physical=float(child), unit="V", raw=child)
+                for child in range(self.counts[row])]
+
+    def has_signals(self, position: int) -> bool:
+        return self.is_present(position) and self.counts[self.frame_row(position)] > 0
+
+
+def fake_model(counts, rows=None, present=None) -> FakeModel:
+    """A model whose top-level rows show frames ``rows`` (default: all, in order) of a table of that many."""
+    model = FakeModel(counts)
+    view = LogView(LogFile(Path("synthetic.blf"), synthetic_table(len(counts)), "BLF"))
+    model.set_rows(view, np.arange(len(counts)) if rows is None else np.asarray(rows), present)
+    return model
+
+
+def structure(model) -> list[tuple[int, int]]:
+    return [model.locate(model.index(row, 0)) for row in range(model.rowCount())]
+
+
+# -- cost of building ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("expanded", [False, True])
+def test_building_and_painting_the_trace_costs_the_same_for_any_number_of_frames(app, database, expanded):
+    """The view asks the model only about the rows it shows; the frame count does not matter."""
+    calls = {}
+    for count in (100_000, 1_000_000):
+        view = synthetic_view(count, database)
+        model = CountingModel()
+        trace = build_trace_view(model)
+        trace.resize(900, 420)
+        trace.show()
+        app.processEvents()
+        model.calls = 0
+        model.set_rows(view, view.rows)
+        if expanded:
+            assert model.expand(0) and model.expand(1)  # Engine (2 signals) and Brake (1)
+            assert model.rowCount() == count + 3
+        app.processEvents()
+        trace.grab()
+        calls[count] = model.calls
+        assert model.top_count() == count
+        trace.close()
+        trace.deleteLater()
+    assert 0 < calls[100_000] < 50_000
+    assert calls[1_000_000] < 50_000
+    assert calls[1_000_000] <= calls[100_000]
+
+
+def test_a_huge_trace_scrolls_and_selects_without_asking_for_every_row(app, database):
+    view = synthetic_view(1_000_000, database)
+    model = CountingModel()
+    trace = build_trace_view(model)
+    trace.resize(900, 420)
+    trace.show()
+    model.set_rows(view, view.rows)
+    app.processEvents()
+    model.calls = 0
+    last = model.top_index(999_999)
+    trace.setCurrentIndex(last)
+    trace.scrollTo(last, trace.ScrollHint.PositionAtCenter)
+    trace.scrollToBottom()
+    trace.grab()
+    assert model.calls < 50_000
+    assert model.locate(trace.currentIndex()) == (999_999, -1)
+    trace.close()
+    trace.deleteLater()
+
+
+# -- layout in the model ---------------------------------------------------------------
+
+
+def test_expand_and_collapse_insert_and_remove_the_signal_rows(app):
+    model = fake_model([2, 0, 3, 1])
+    inserted, removed = [], []
+    model.rowsInserted.connect(lambda _parent, first, last: inserted.append((first, last)))
+    model.rowsRemoved.connect(lambda _parent, first, last: removed.append((first, last)))
+    assert model.rowCount() == model.top_count() == 4
+
+    assert model.expand(2)
+    assert inserted == [(3, 5)] and model.rowCount() == 7
+    assert structure(model) == [(0, -1), (1, -1), (2, -1), (2, 0), (2, 1), (2, 2), (3, -1)]
+    assert not model.expand(2)  # already open
+    assert not model.expand(1)  # a frame without signals
+
+    assert model.expand(0)
+    assert inserted[-1] == (1, 2) and model.rowCount() == 9
+    assert all(model.top_index(position).row() == row for position, row in ((0, 0), (1, 3), (2, 4), (3, 8)))
+
+    assert model.collapse(2)
+    assert removed == [(5, 7)] and model.rowCount() == 6
+    assert not model.collapse(2) and not model.collapse(1)
+    assert structure(model) == [(0, -1), (0, 0), (0, 1), (1, -1), (2, -1), (3, -1)]
+    model.toggle(0)
+    assert model.rowCount() == 4 and not model.is_expanded(0)
+    model.toggle(0)
+    assert model.is_expanded(0) and model.rowCount() == 6
+
+
+def test_every_displayed_row_locates_back_to_its_frame_and_signal(app):
+    counts = [1, 0, 4, 2, 0, 3]
+    model = fake_model(counts)
+    for position in (5, 0, 3, 2):
+        model.expand(position)
+    expected = [(position, -1) if child < 0 else (position, child)
+                for position, count in enumerate(counts)
+                if model.is_expanded(position) or True
+                for child in ([-1] + (list(range(count)) if model.is_expanded(position) else []))]
+    assert structure(model) == expected
+    for row, (position, child) in enumerate(expected):
+        if child < 0:
+            assert model.top_index(position).row() == row
+        else:
+            assert model.data(model.index(row, 3)) == f"signal {position}.{child}"
+
+
+def test_expand_all_and_collapse_all_keep_the_selection(app):
+    counts = [2, 0, 3, 1]
+    model = fake_model(counts)
+    trace = build_trace_view(model)
+    model.expand(2)
+    trace.setCurrentIndex(model.index(4, 0))  # the second signal of frame 2
+    assert model.locate(trace.currentIndex()) == (2, 1)
+
+    model.expand_all()
+    assert model.rowCount() == 4 + sum(counts) and all(model.is_expanded(p) for p in (0, 2, 3))
+    assert not model.is_expanded(1)
+    assert model.locate(trace.currentIndex()) == (2, 1)  # followed its row to the new place
+    assert trace.currentIndex().row() == 1 + 2 + 1 + 1 + 1  # frame 0 + its 2, frame 1, frame 2, signal 0
+
+    model.collapse_all()
+    assert model.rowCount() == 4 and not any(model.is_expanded(p) for p in range(4))
+    assert model.locate(trace.currentIndex()) == (2, -1)  # its signal row is gone: the frame is selected
+    trace.deleteLater()
+
+
+def test_the_expand_role_tells_the_delegate_what_to_draw(app):
+    model = fake_model([2, 0])
+    assert model.data(model.index(0, 0), EXPAND_ROLE) is False
+    assert model.data(model.index(1, 0), EXPAND_ROLE) is None
+    assert model.data(model.index(0, 1), EXPAND_ROLE) is None
+    model.expand(0)
+    assert model.data(model.index(0, 0), EXPAND_ROLE) is True
+    assert model.data(model.index(1, 0), EXPAND_ROLE) is None  # a signal row
+
+
+# -- fixed position: frames swap under open rows -----------------------------------------
+
+
+def test_frames_swapping_under_open_rows_resize_them_and_keep_the_selection(app):
+    # Two rows over a table of six frames. Frames 0, 3, 4 and 5 are one message at four moments: 3, 1, 0
+    # and 4 signals. The other row always shows frame 1 (2 signals).
+    model = fake_model([3, 2, 0, 1, 0, 4], rows=[0, 1])
+    trace = build_trace_view(model)
+    resets = []
+    model.modelReset.connect(lambda: resets.append(1))
+    model.expand(0)
+    model.expand(1)
+    trace.setCurrentIndex(model.index(3, 0))  # signal 2 of position 0
+    assert model.locate(trace.currentIndex()) == (0, 2) and model.rowCount() == 2 + 3 + 2
+
+    # Position 0 now shows frame 3 (one signal): the selected signal row disappears, its frame is selected.
+    model.update_rows(np.array([3, 1]))
+    assert model.rowCount() == 2 + 1 + 2 and model.is_expanded(0) and model.is_expanded(1)
+    assert model.locate(trace.currentIndex()) == (0, -1)
+
+    # Back to a frame with three: the row grows again; the selected frame stays selected.
+    trace.setCurrentIndex(model.index(1, 0))  # signal 0 of position 0 (the one that remains)
+    model.update_rows(np.array([0, 1]))
+    assert model.rowCount() == 2 + 3 + 2
+    assert model.locate(trace.currentIndex()) == (0, 0)  # a signal that still exists stays selected
+
+    # A frame without signals: the open row empties but remembers it was open.
+    model.update_rows(np.array([4, 1]))
+    assert model.rowCount() == 2 + 2 and model.top_count() == 2
+    assert model.locate(trace.currentIndex()) == (0, -1)
+    model.update_rows(np.array([5, 1]))
+    assert model.is_expanded(0) and model.rowCount() == 2 + 4 + 2
+    assert not resets
+    trace.deleteLater()
+
+
+def test_a_row_that_was_never_opened_stays_closed_when_signals_appear(app):
+    model = fake_model([0, 2], rows=[0])
+    model.update_rows(np.array([1]))
+    assert not model.is_expanded(0) and model.rowCount() == 1
+    model.expand(0)
+    model.update_rows(np.array([0]))
+    model.collapse(0)  # closing a row that is empty right now forgets it
+    model.update_rows(np.array([1]))
+    assert not model.is_expanded(0) and model.rowCount() == 1
+
+
+def test_update_rows_reports_the_changed_cells_including_open_signal_rows(app):
+    model = fake_model([2, 2, 2])
+    model.expand(0)
+    changes = []
+    model.dataChanged.connect(lambda top_left, bottom_right, *_: changes.append((top_left.row(), bottom_right.row())))
+    model.update_rows(np.array([1, 1, 2]))
+    # Position 0 (flat rows 0..2, signal rows included) changed; its two signal rows were rewritten.
+    assert changes == [(0, 2)]
+    changes.clear()
+    model.update_rows(np.array([1, 1, 2]))
+    assert changes == []  # nothing differs
+
+
+# -- the view: arrow, keys, double-click --------------------------------------------------
+
+
+def shown_trace(app, model):
+    trace = build_trace_view(model)
+    trace.resize(900, 300)
+    trace.show()
+    app.processEvents()
+    return trace
+
+
+def arrow_point(trace: TraceView, row: int) -> QPoint:
+    index = trace.model().index(row, 0)
+    return QPoint(trace.columnViewportPosition(0) + ARROW_WIDTH // 2, trace.visualRect(index).center().y())
+
+
+def test_clicking_the_arrow_expands_and_collapses_without_selecting(app):
+    model = fake_model([2, 0, 3])
+    trace = shown_trace(app, model)
+    QTest.mouseClick(trace.viewport(), Qt.MouseButton.LeftButton, pos=arrow_point(trace, 0))
+    assert model.is_expanded(0) and model.rowCount() == 5
+    assert not trace.selectionModel().hasSelection()
+    QTest.mouseClick(trace.viewport(), Qt.MouseButton.LeftButton, pos=arrow_point(trace, 0))
+    assert not model.is_expanded(0) and model.rowCount() == 3
+
+    # A frame without signals has no arrow: the click selects the row as usual.
+    QTest.mouseClick(trace.viewport(), Qt.MouseButton.LeftButton, pos=arrow_point(trace, 1))
+    assert model.locate(trace.currentIndex()) == (1, -1) and model.rowCount() == 3
+    # Outside the arrow a click only selects.
+    cell = QPoint(trace.columnViewportPosition(0) + 100, trace.visualRect(model.index(0, 0)).center().y())
+    QTest.mouseClick(trace.viewport(), Qt.MouseButton.LeftButton, pos=cell)
+    assert not model.is_expanded(0) and model.locate(trace.currentIndex()) == (0, -1)
+    trace.close()
+    trace.deleteLater()
+
+
+def double_click(trace: TraceView, pos: QPoint) -> None:
+    """The events a real double-click delivers (QTest.mouseDClick sends another order)."""
+    for kind in (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+                 QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseButtonRelease):
+        pressed = Qt.MouseButton.NoButton if kind == QEvent.Type.MouseButtonRelease else Qt.MouseButton.LeftButton
+        event = QMouseEvent(kind, QPointF(pos), QPointF(pos), Qt.MouseButton.LeftButton, pressed,
+                            Qt.KeyboardModifier.NoModifier)
+        QApplication.sendEvent(trace.viewport(), event)
+
+
+def test_double_click_toggles_once_and_the_arrow_is_not_toggled_twice(app):
+    model = fake_model([2, 0, 3])
+    trace = shown_trace(app, model)
+    cell = QPoint(trace.columnViewportPosition(3) + 20, trace.visualRect(model.index(0, 3)).center().y())
+    double_click(trace, cell)
+    assert model.is_expanded(0)
+    double_click(trace, cell)
+    assert not model.is_expanded(0)
+    # A double-click on the arrow is two clicks on it: open, then (the second is ignored) still open.
+    double_click(trace, arrow_point(trace, 0))
+    assert model.is_expanded(0)
+    trace.close()
+    trace.deleteLater()
+
+
+def test_arrow_keys_open_close_and_climb_to_the_frame(app):
+    model = fake_model([2, 0, 3])
+    trace = shown_trace(app, model)
+    trace.setCurrentIndex(model.index(0, 0))
+    QTest.keyClick(trace, Qt.Key.Key_Right)
+    assert model.is_expanded(0) and model.rowCount() == 5
+    assert model.locate(trace.currentIndex()) == (0, -1)
+
+    QTest.keyClick(trace, Qt.Key.Key_Down)
+    QTest.keyClick(trace, Qt.Key.Key_Down)
+    assert model.locate(trace.currentIndex()) == (0, 1)
+    QTest.keyClick(trace, Qt.Key.Key_Left)  # from a signal row: up to its frame, still open
+    assert model.locate(trace.currentIndex()) == (0, -1) and model.is_expanded(0)
+    QTest.keyClick(trace, Qt.Key.Key_Left)  # from the frame: close it
+    assert not model.is_expanded(0) and model.rowCount() == 3
+
+    QTest.keyClick(trace, Qt.Key.Key_Return)
+    assert model.is_expanded(0)
+    QTest.keyClick(trace, Qt.Key.Key_Down)
+    QTest.keyClick(trace, Qt.Key.Key_Down)
+    QTest.keyClick(trace, Qt.Key.Key_Return)  # on a signal row Enter closes the frame and selects it
+    assert not model.is_expanded(0) and model.locate(trace.currentIndex()) == (0, -1)
+
+    trace.setCurrentIndex(model.top_index(1))
+    QTest.keyClick(trace, Qt.Key.Key_Right)  # no signals: nothing to open
+    assert model.rowCount() == 3
+    trace.close()
+    trace.deleteLater()
+
+
+def test_the_trace_renders_with_open_rows_in_both_themes(app, database, tmp_path):
+    """Draw the trace offscreen with some rows open; the PNGs are for a human to look at."""
+    import tempfile
+
+    from can_toolbox.ui import theme as app_theme
+
+    frames = synthetic_table(12, ids=(0x100, 0x101, 0x200))
+    flags = frames.flags.copy()
+    flags[5] = FLAG_ERROR
+    table = FrameTable(frames.time_ns, frames.arbitration_id, frames.channel, frames.dlc, flags, frames.offsets,
+                       frames.payload, frames.start_time)
+    view = LogView(LogFile(Path("synthetic.blf"), table, "BLF"), database)
+    view.apply(FrameFilter())
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    trace = build_trace_view(model)
+    trace.resize(820, 330)
+    model.expand(0)
+    model.expand(4)
+    trace.setCurrentIndex(model.index(2, 0))
+    saved = []
+    style, palette, sheet = app.style().objectName(), app.palette(), app.styleSheet()
+    try:
+        for name in ("light", "dark"):
+            assert app_theme.configure_appearance(app, name).name == name
+            trace.show()
+            app.processEvents()
+            target = Path(tempfile.gettempdir()) / f"can_toolbox_trace_{name}.png"
+            pixmap: QPixmap = trace.grab()
+            assert pixmap.save(str(target)) and target.stat().st_size > 1000
+            saved.append(target)
+            # The arrow is drawn in the theme's colour on a frame with signals, not on one without.
+            image = pixmap.toImage()
+            origin = trace.viewport().mapTo(trace, QPoint(0, 0))
+
+            def arrow_pixel(row: int) -> str:
+                centre = trace.visualRect(model.index(row, 0)).center()
+                return image.pixelColor(origin.x() + ARROW_WIDTH // 2, origin.y() + centre.y()).name()
+
+            chevron = QColor(app_theme.current_theme().chevron).name()
+            assert arrow_pixel(0) == chevron  # open
+            assert arrow_pixel(3) == chevron  # closed (Brake)
+            assert arrow_pixel(4) != chevron  # ID 200 is in no DBC
+            assert arrow_pixel(1) != chevron  # a signal row
+    finally:
+        app_theme.configure_appearance(app, "light")
+        app.setStyle(style)
+        app.setPalette(palette)
+        app.setStyleSheet(sheet)
+        trace.close()
+        trace.deleteLater()
+    assert len(saved) == 2
