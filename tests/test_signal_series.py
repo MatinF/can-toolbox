@@ -212,3 +212,32 @@ def test_a_default_cycle_time_does_not_dash_event_messages():
     # A periodic message keeps its DBC cycle time, losses included.
     periodic = np.delete(np.arange(50) * 0.01, [10, 11, 12, 30])
     assert _signal_period(SimpleNamespace(cycle_time=10), plain, periodic) == pytest.approx(0.01)
+
+
+_COMMENTED_DBC = """VERSION ""
+NS_ :
+BS_:
+BU_: ECU
+BO_ 256 Engine: 8 ECU
+ SG_ Rpm : 0|16@1+ (0.25,0) [0|16383] "rpm" ECU
+ SG_ Gear : 16|3@1+ (1,0) [0|7] "" ECU
+BO_ 512 Brake: 2 ECU
+ SG_ Pressure : 0|12@1- (0.1,0) [-200|200] "bar" ECU
+CM_ BO_ 256 "  Engine data
+sent every 10 ms  ";
+CM_ SG_ 256 Rpm "Crankshaft speed,
+filtered";
+"""
+
+
+def test_catalog_carries_message_and_signal_comments(tmp_path):
+    dbc = tmp_path / "commented.dbc"
+    dbc.write_text(_COMMENTED_DBC, encoding="ascii")
+    messages = [can.Message(timestamp=1.0, arbitration_id=0x100, is_extended_id=False, data=bytes(8), channel=0),
+                can.Message(timestamp=1.1, arbitration_id=0x200, is_extended_id=False, data=bytes(2), channel=0)]
+    view = LogView(LogFile(Path("x.blf"), frames_from_messages(messages), "BLF"),
+                   LogDatabase.load([DbcAssignment(dbc)]))
+    brake, engine = SignalSource(view).catalog()
+    assert engine.comment == "Engine data\nsent every 10 ms"  # stripped, line break kept for the tooltip
+    assert engine.descriptions == ("Crankshaft speed,\nfiltered", "")  # parallel to signals; none is ""
+    assert (brake.comment, brake.descriptions) == ("", ("",))

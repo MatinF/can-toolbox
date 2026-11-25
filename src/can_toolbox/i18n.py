@@ -240,6 +240,8 @@ SHELL_VI = {
     "ID": "ID",
     "Signal Values": "Giá trị signal",
     "Search signals": "Tìm signal",
+    "Description": "Mô tả",
+    "Regular expression": "Biểu thức chính quy",
     "Add to Graph": "Thêm vào đồ thị",
     "Fit": "Vừa khung",
     "Fit X": "Vừa trục X",

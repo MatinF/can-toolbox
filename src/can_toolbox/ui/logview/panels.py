@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import json
+import re
 from functools import partial
 
-from PySide6.QtCore import QPointF, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -28,8 +30,13 @@ from PySide6.QtWidgets import (
 )
 
 from can_toolbox.ui import theme as app_theme
+from can_toolbox.ui.logview.signal_tree import SignalTree
 from can_toolbox.ui.logview.trace import EXPAND_ROLE, NAME_COLUMN
-from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder
+from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, mark_invalid, regex_toggle
+
+TRACE_REGEX_KEY = "logview/trace/filter_regex"
+BROWSER_REGEX_KEY = "logview/browser/search_regex"
+BROWSER_COLUMNS_KEY = "logview/browser/columns"
 
 STATISTICS_COLUMNS = (
     "Chn", "ID", "Name", "Count", "First (s)", "Cycle min (ms)", "Cycle avg (ms)", "Cycle max (ms)",
@@ -259,12 +266,18 @@ class FilterBar(QWidget):
     find_requested = Signal(bool)
     expand_requested = Signal(bool)
 
-    def __init__(self, binder: TextBinder, parent: QWidget | None = None) -> None:
+    def __init__(self, binder: TextBinder, parent: QWidget | None = None, *,
+                 settings: QSettings | None = None) -> None:
         super().__init__(parent)
         self._binder = binder
+        self._settings = settings
+        self._last_query = None  # the last filter text that parsed, kept while a new regex is invalid
         self.filter_input = QLineEdit()
         self.filter_input.setClearButtonEnabled(True)
         self.filter_input.setMinimumWidth(170)
+        self.regex_button = regex_toggle(binder)
+        if settings is not None:
+            self.regex_button.setChecked(settings.value(TRACE_REGEX_KEY, False, type=bool))
         self.channel_input = NoWheelComboBox()
         self.direction_input = NoWheelComboBox()
         for key, value in (("All", "all"), ("Rx", "rx"), ("Tx", "tx")):
@@ -305,6 +318,7 @@ class FilterBar(QWidget):
         layout.setSpacing(5)
         # The fields with a placeholder name themselves; the combos get a label.
         self._add_labeled(layout, "Filter", self.filter_input, 3, labelled=False)
+        layout.addWidget(self.regex_button)
         self._add_labeled(layout, "Channel", self.channel_input)
         self._add_labeled(layout, "Direction", self.direction_input)
         layout.addWidget(self.errors_input)
@@ -321,6 +335,8 @@ class FilterBar(QWidget):
 
         self.filter_input.returnPressed.connect(self.filter_changed)
         self.filter_input.textChanged.connect(lambda text: self.filter_changed.emit() if not text else None)
+        self.filter_input.textChanged.connect(lambda _text: self._show_regex_error())
+        self.regex_button.toggled.connect(self._regex_toggled)
         for combo in (self.channel_input, self.direction_input):
             combo.currentIndexChanged.connect(self.filter_changed)
         self.errors_input.toggled.connect(self.filter_changed)
@@ -347,12 +363,38 @@ class FilterBar(QWidget):
 
     # -- state ---------------------------------------------------------------------
 
+    def _regex_error(self) -> str | None:
+        """Why the filter text is not a valid regular expression, or ``None`` (also with regex off)."""
+        if not self.regex_button.isChecked():
+            return None
+        try:
+            re.compile(self.filter_input.text().strip())
+        except re.error as error:
+            return str(error)
+        return None
+
+    def _show_regex_error(self) -> str | None:
+        error = self._regex_error()
+        mark_invalid(self.filter_input, error)
+        return error
+
+    def _regex_toggled(self, checked: bool) -> None:
+        if self._settings is not None:
+            self._settings.setValue(TRACE_REGEX_KEY, checked)
+        self._show_regex_error()
+        self.filter_changed.emit()
+
     def current_filter(self):
+        """The filter the controls describe; an invalid regex keeps the previous text filter."""
         from can_toolbox.canlog.view import FrameFilter, FrameQuery
 
+        if self._show_regex_error() is None:
+            self._last_query = FrameQuery.parse(self.filter_input.text(), regex=self.regex_button.isChecked())
+        elif self._last_query is None:
+            self._last_query = FrameQuery()
         channel = int(self.channel_input.currentData() or 0)
         return FrameFilter(
-            query=FrameQuery.parse(self.filter_input.text()),
+            query=self._last_query,
             channels=frozenset({channel}) if channel else frozenset(),
             direction=self.direction_input.currentData(),
             include_errors=self.errors_input.isChecked(),
@@ -374,8 +416,8 @@ class FilterBar(QWidget):
         self.channel_input.blockSignals(False)
 
     def set_controls_enabled(self, enabled: bool) -> None:
-        for widget in (self.filter_input, self.channel_input, self.direction_input, self.errors_input,
-                       self.mode_input, self.time_input, self.find_input, self.find_prev_button,
+        for widget in (self.filter_input, self.regex_button, self.channel_input, self.direction_input,
+                       self.errors_input, self.mode_input, self.time_input, self.find_input, self.find_prev_button,
                        self.find_next_button, self.expand_button, self.collapse_button):
             widget.setEnabled(enabled)
 
@@ -424,11 +466,11 @@ class SignalBrowser(QWidget):
     title_key = "Signal Browser"
     subtitle_key = "Pick signals from the open log and add them to the graph."
 
-    def __init__(self, binder: TextBinder, parent: QWidget | None = None) -> None:
+    def __init__(self, binder: TextBinder, parent: QWidget | None = None, *,
+                 settings: QSettings | None = None) -> None:
         super().__init__(parent)
-        from can_toolbox.ui.graphics import SignalTree
-
         self._binder = binder
+        self._settings = settings
         self._catalog: list = []
         self.search_input = QLineEdit()
         self.search_input.setClearButtonEnabled(True)
@@ -440,7 +482,13 @@ class SignalBrowser(QWidget):
         binder.bind(self.message_input.setAccessibleName, "Message")
         for combo in (self.channel_input, self.message_input):
             combo.setMinimumWidth(130)
+        self.regex_button = regex_toggle(binder)
         self.tree = SignalTree()
+        binder.bind(lambda text: self.tree.headerItem().setText(0, text), "Signal")
+        binder.bind(lambda text: self.tree.headerItem().setText(1, text), "Description")
+        if settings is not None:
+            self.regex_button.setChecked(settings.value(BROWSER_REGEX_KEY, False, type=bool))
+            self.tree.set_description_visible("description" in self._saved_columns())
         self.add_button = binder.widget(QPushButton, "Add to Graph")
 
         filters = QHBoxLayout()
@@ -453,12 +501,18 @@ class SignalBrowser(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
-        layout.addWidget(self.search_input)
+        search = QHBoxLayout()
+        search.setSpacing(6)
+        search.addWidget(self.search_input, 1)
+        search.addWidget(self.regex_button)
+        layout.addLayout(search)
         layout.addLayout(filters)
         layout.addWidget(self.tree, 1)
         layout.addWidget(self.add_button)
 
         self.search_input.textChanged.connect(lambda _text: self._apply_filters())
+        self.regex_button.toggled.connect(self._regex_toggled)
+        self.tree.description_toggled.connect(self._save_columns)
         self.channel_input.currentIndexChanged.connect(lambda _index: self._apply_filters())
         self.message_input.currentIndexChanged.connect(lambda _index: self._apply_filters())
         self.tree.signal_activated.connect(self.plot_requested)
@@ -490,10 +544,36 @@ class SignalBrowser(QWidget):
             combo.setCurrentIndex(max(combo.findData(previous), 0))
             combo.blockSignals(False)
 
+    def _saved_columns(self) -> list[str]:
+        """The optional columns the user left visible; the Description column by default."""
+        if self._settings is None:
+            return ["description"]
+        try:
+            columns = json.loads(self._settings.value(BROWSER_COLUMNS_KEY, '["description"]', type=str))
+        except ValueError:
+            return ["description"]
+        return [str(column) for column in columns] if isinstance(columns, list) else ["description"]
+
+    def _save_columns(self, description_visible: bool) -> None:
+        if self._settings is not None:
+            self._settings.setValue(BROWSER_COLUMNS_KEY, json.dumps(["description"] if description_visible else []))
+
+    def _regex_toggled(self, checked: bool) -> None:
+        if self._settings is not None:
+            self._settings.setValue(BROWSER_REGEX_KEY, checked)
+        self._apply_filters()
+
     def _apply_filters(self) -> None:
-        self.tree.apply_filter(self.search_input.text(),
-                               channel=self.channel_input.currentData(),
-                               message=self.message_input.currentData())
+        """Filter the tree; an invalid regex marks the field and keeps what was shown before."""
+        try:
+            self.tree.apply_filter(self.search_input.text(),
+                                   channel=self.channel_input.currentData(),
+                                   message=self.message_input.currentData(),
+                                   regex=self.regex_button.isChecked())
+        except re.error as error:
+            mark_invalid(self.search_input, str(error))
+            return
+        mark_invalid(self.search_input, None)
 
     def update_language(self) -> None:
         self._fill_filter_choices()
@@ -502,5 +582,6 @@ class SignalBrowser(QWidget):
         return self.tree.selected_refs()
 
     def set_controls_enabled(self, enabled: bool) -> None:
-        for widget in (self.search_input, self.add_button, self.channel_input, self.message_input):
+        for widget in (self.search_input, self.regex_button, self.add_button, self.channel_input,
+                       self.message_input):
             widget.setEnabled(enabled)

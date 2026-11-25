@@ -8,6 +8,7 @@ import numpy as np
 
 from can_toolbox.canlog.decode import MessageCodec, rows_by_message
 from can_toolbox.canlog.refs import SignalRef
+from can_toolbox.canlog.text import clean_comment
 from can_toolbox.canlog.view import LogView
 
 __all__ = ["GAP_FACTOR", "CatalogEntry", "SignalRef", "SignalSeries", "SignalSource", "estimate_period"]
@@ -153,6 +154,9 @@ class CatalogEntry:
     message: str
     frames: int
     signals: tuple[str, ...]
+    # The DBC comment of the message and, parallel to ``signals``, of each signal; "" when it has none.
+    comment: str = ""
+    descriptions: tuple[str, ...] = ()
 
 
 class SignalSource:
@@ -183,7 +187,9 @@ class SignalSource:
                 if codec is None:
                     continue
                 names = tuple(signal.name for signal in codec.message.signals)
-                entries.append(CatalogEntry(channel, key, codec.name, count, names))
+                descriptions = tuple(clean_comment(signal.comment) for signal in codec.message.signals)
+                entries.append(CatalogEntry(channel, key, codec.name, count, names,
+                                            clean_comment(codec.message.comment), descriptions))
         entries.sort(key=lambda entry: (entry.channel, entry.message.casefold(), entry.key))
         return entries
 

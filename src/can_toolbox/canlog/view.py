@@ -32,20 +32,34 @@ class IdMatch:
     extended: bool | None = None
 
 
+class QueryError(ValueError):
+    """A filter text that cannot be used, such as an invalid regular expression."""
+
+
 @dataclass(frozen=True)
 class FrameQuery:
     """Identifiers, ID ranges and message-name fragments; a frame matching any term passes.
 
     Text syntax, terms separated by commas or spaces: ``100`` (hex ID),
     ``18FF0001x`` (extended, CANoe notation), ``100-1FF`` (range) and any
-    other word as a case-insensitive message-name fragment.
+    other word as a case-insensitive message-name fragment. With ``regex=True`` the
+    whole text is one case-insensitive regular expression searched in the message
+    name and in the ID as the trace shows it (``100``, ``18FF0001x``).
     """
 
     ids: tuple[IdMatch, ...] = ()
     names: tuple[str, ...] = ()
+    pattern: re.Pattern | None = None
 
     @classmethod
-    def parse(cls, text: str) -> FrameQuery:
+    def parse(cls, text: str, regex: bool = False) -> FrameQuery:
+        if regex:
+            if not text.strip():
+                return cls()
+            try:
+                return cls(pattern=re.compile(text.strip(), re.IGNORECASE))
+            except re.error as error:
+                raise QueryError(str(error)) from error
         ids: list[IdMatch] = []
         names: list[str] = []
         for term in re.split(r"[,\s;]+", text.strip()):
@@ -63,15 +77,24 @@ class FrameQuery:
         return cls(tuple(ids), tuple(names))
 
     def __bool__(self) -> bool:
-        return bool(self.ids or self.names)
+        return bool(self.ids or self.names or self.pattern)
+
+    def _pattern_hit(self, pair: tuple[int, int], names: dict[tuple[int, int], str]) -> bool:
+        """Whether the regex matches the message name or the ID text of one (channel, key) pair."""
+        return bool(self.pattern.search(names.get(pair, "")) or self.pattern.search(format_key(pair[1])))
 
     def mask(self, table: FrameTable, rows: np.ndarray, names: dict[tuple[int, int], str]) -> np.ndarray:
         """Boolean mask over ``rows``; ``names`` maps (channel, message key) to a message name."""
         if not self:
             return np.ones(len(rows), np.bool_)
+        hit = np.zeros(len(rows), np.bool_)
+        if self.pattern is not None:
+            pairs = pair_keys(table, rows)
+            unique, inverse = np.unique(pairs, return_inverse=True)
+            wanted = np.asarray([self._pattern_hit(_split_pair(int(pair)), names) for pair in unique], np.bool_)
+            return wanted[inverse] if len(unique) else hit
         ids = table.arbitration_id[rows]
         extended = table.has_flag(FLAG_EXTENDED)[rows]
-        hit = np.zeros(len(rows), np.bool_)
         for match in self.ids:
             term = (ids >= match.low) & (ids <= match.high)
             if match.extended is not None:

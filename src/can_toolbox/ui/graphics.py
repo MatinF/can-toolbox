@@ -11,7 +11,6 @@ import pyqtgraph as pg
 from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFontMetrics, QImage, QKeySequence
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QApplication,
     QFileDialog,
     QGraphicsItem,
@@ -23,8 +22,6 @@ from PySide6.QtWidgets import (
     QToolBar,
     QToolButton,
     QToolTip,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -170,66 +167,6 @@ def ref_to_mime(ref: SignalRef) -> QMimeData:
 def ref_from_mime(data: QMimeData) -> SignalRef | None:
     refs = refs_from_mime(data)
     return refs[0] if refs else None
-
-
-class SignalTree(QTreeWidget):
-    """Messages and signals that the log and DBCs provide; drag a signal onto the graph."""
-
-    signal_activated = Signal(object)
-
-    def __init__(self, parent=None) -> None:
-        super().__init__(parent)
-        self.setHeaderHidden(True)
-        self.setDragEnabled(True)
-        self.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
-        self.itemDoubleClicked.connect(self._activate)
-
-    def populate(self, entries) -> None:
-        from can_toolbox.canlog.view import format_key
-
-        self.clear()
-        for entry in entries:
-            parent = QTreeWidgetItem([f"{entry.message}  [{format_key(entry.key)}, CAN {entry.channel}]"])
-            parent.setToolTip(0, f"{entry.frames:,} frames")
-            parent.setFlags(parent.flags() & ~Qt.ItemFlag.ItemIsDragEnabled)
-            parent.setData(0, Qt.ItemDataRole.UserRole + 1, (entry.channel, entry.message))
-            for name in entry.signals:
-                child = QTreeWidgetItem([name])
-                child.setData(0, Qt.ItemDataRole.UserRole, SignalRef(entry.channel, entry.key, entry.message, name))
-                parent.addChild(child)
-            self.addTopLevelItem(parent)
-
-    def apply_filter(self, text: str, *, channel=None, message=None) -> None:
-        """Show the signals matching the search text, channel and message."""
-        needle = text.strip().casefold()
-        for index in range(self.topLevelItemCount()):
-            parent = self.topLevelItem(index)
-            owner = parent.data(0, Qt.ItemDataRole.UserRole + 1) or (None, None)
-            if (channel is not None and owner[0] != channel) or (message is not None and owner[1] != message):
-                parent.setHidden(True)
-                continue
-            parent_hit = needle in parent.text(0).casefold()
-            visible = 0
-            for child_index in range(parent.childCount()):
-                child = parent.child(child_index)
-                hit = not needle or parent_hit or needle in child.text(0).casefold()
-                child.setHidden(not hit)
-                visible += hit
-            parent.setHidden(visible == 0)
-            parent.setExpanded((bool(needle) or message is not None) and visible > 0)
-
-    def selected_refs(self) -> list[SignalRef]:
-        return [ref for item in self.selectedItems() if (ref := item.data(0, Qt.ItemDataRole.UserRole))]
-
-    def mimeData(self, items):
-        refs = [item.data(0, Qt.ItemDataRole.UserRole) for item in items]
-        refs = [ref for ref in refs if ref]
-        return refs_to_mime(refs) if refs else QMimeData()
-
-    def _activate(self, item, _column) -> None:
-        ref = item.data(0, Qt.ItemDataRole.UserRole)
-        if ref:
-            self.signal_activated.emit(ref)
 
 
 def lane_title(series) -> str:

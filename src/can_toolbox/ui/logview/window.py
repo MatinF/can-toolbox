@@ -162,9 +162,9 @@ class LogViewerWindow(QMainWindow):
         self.graph.set_show_samples(show_samples(self._settings))
         self.graph.samples_toggled.connect(lambda shown: self._settings.setValue(SHOW_SAMPLES_KEY, shown))
         self.signal_panel = SignalPanel(self.signals, self._binder, self._settings)
-        self.signal_browser = SignalBrowser(self._binder)
+        self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
-        self.filters = FilterBar(self._binder)
+        self.filters = FilterBar(self._binder, settings=self._settings)
         # Graphics is the work surface every dock arranges itself around. Without a
         # real central widget Qt hands the leftover width to the dock areas, which
         # leaves dead space beside the panels. The signal list shares it, as in a

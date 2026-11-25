@@ -244,14 +244,38 @@ class TraceModel(QAbstractTableModel):
             self._decoded[row] = cached
         return cached
 
-    def _decode(self, row: int) -> list:
-        from can_toolbox.canlog.database import decode_frame
+    def _codec(self, row: int):
+        """The DBC message that describes the frame in ``row``, or ``None``."""
         from can_toolbox.canlog.decode import frame_keys
 
         frames = self.view.frames
         key = int(frame_keys(frames.take([row]))[0])
-        codec = self.view.database.codec(key, int(frames.channel[row])) if key >= 0 else None
-        return decode_frame(codec, frames.data(row)) if codec is not None else []
+        return self.view.database.codec(key, int(frames.channel[row])) if key >= 0 else None
+
+    def _decode(self, row: int) -> list:
+        from can_toolbox.canlog.database import decode_frame
+
+        codec = self._codec(row)
+        return decode_frame(codec, self.view.frames.data(row)) if codec is not None else []
+
+    def message_comment(self, position: int) -> str:
+        """The DBC comment of the message at ``position``; empty when it has none."""
+        from can_toolbox.canlog.text import clean_comment
+
+        codec = self._codec(self.frame_row(position)) if self.is_present(position) else None
+        return clean_comment(codec.message.comment) if codec is not None else ""
+
+    def signal_comment(self, position: int, name: str) -> str:
+        """The DBC comment of signal ``name`` of the message at ``position``; empty when it has none."""
+        from can_toolbox.canlog.text import clean_comment
+
+        codec = self._codec(self.frame_row(position)) if self.is_present(position) else None
+        if codec is None:
+            return ""
+        try:
+            return clean_comment(codec.message.get_signal_by_name(name).comment)
+        except KeyError:
+            return ""
 
     def has_signals(self, position: int) -> bool:
         """Whether the frame is one a DBC describes; no decoding needed to tell."""
@@ -329,6 +353,8 @@ class TraceModel(QAbstractTableModel):
                 return QColor(theme.disabled_soft)
         elif role == Qt.ItemDataRole.TextAlignmentRole and column in (0, 1, 6):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        elif role == Qt.ItemDataRole.ToolTipRole and column == NAME_COLUMN and not flags & FLAG_ERROR:
+            return self.message_comment(position) or None
         return None
 
     def _signal_data(self, position: int, child: int, column: int, role):
@@ -352,7 +378,9 @@ class TraceModel(QAbstractTableModel):
         if role == Qt.ItemDataRole.ToolTipRole and column in (NAME_COLUMN, DATA_COLUMN):
             raw = value.raw
             raw_text = f"{raw} (0x{raw:X})" if isinstance(raw, int) and raw >= 0 else number_text(raw)
-            return f"{value.name}: {number_text(value.physical)} {value.unit}".strip() + f"  ·  raw {raw_text}"
+            text = f"{value.name}: {number_text(value.physical)} {value.unit}".strip() + f"  ·  raw {raw_text}"
+            comment = self.signal_comment(position, value.name)
+            return text + "\n" + comment if comment else text
         return None
 
     def _time_text(self, time_ns: int) -> str:
