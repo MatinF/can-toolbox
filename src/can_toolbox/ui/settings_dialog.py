@@ -49,6 +49,9 @@ def migrate_tool_settings(settings: QSettings) -> None:
         if value:
             settings.setValue(MATLAB_KEY, value)
     settings.remove(LEGACY_MATLAB_KEY)
+    # 2.4 kept a frame cache with these settings; the cache is gone.
+    for key in ("cache/enabled", "cache/limit_gb"):
+        settings.remove(key)
 
 
 def matlab_executable(settings: QSettings) -> str:

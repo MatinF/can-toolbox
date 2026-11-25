@@ -334,6 +334,21 @@ def test_remove_legacy_cache_deletes_only_the_old_cache_folder(tmp_path):
     assert not remove_legacy_cache(cache)
 
 
+def test_remove_legacy_cache_leaves_a_junction_and_its_target(tmp_path):
+    winapi = pytest.importorskip("_winapi")
+    from can_toolbox.app_paths import remove_legacy_cache
+
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    (target / "keep.txt").write_text("keep", encoding="utf-8")
+    link = tmp_path / "CAN Toolbox" / "cache"
+    link.parent.mkdir()
+    winapi.CreateJunction(str(target), str(link))
+
+    assert not remove_legacy_cache(link)
+    assert (target / "keep.txt").is_file() and link.exists()
+
+
 def test_legacy_cache_directory_is_under_local_app_data(monkeypatch, tmp_path):
     from can_toolbox.app_paths import legacy_cache_directory
 

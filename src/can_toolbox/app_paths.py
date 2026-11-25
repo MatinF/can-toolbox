@@ -57,5 +57,13 @@ def remove_legacy_cache(path: Path | None = None) -> bool:
     target = Path(path) if path is not None else legacy_cache_directory()
     if target.name != "cache" or target.parent.name != "CAN Toolbox" or not target.is_dir():
         return False
-    shutil.rmtree(target)
+    # A link or junction in its place was not written by 2.4: leave it and its target alone.
+    is_junction = getattr(os.path, "isjunction", None)
+    if target.is_symlink() or (is_junction is not None and is_junction(target)):
+        return False
+    try:
+        shutil.rmtree(target)
+    except FileNotFoundError:
+        # Another instance removed it at the same moment.
+        return False
     return True
