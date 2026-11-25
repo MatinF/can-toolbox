@@ -13,6 +13,7 @@ import numpy as np
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
 from PySide6.QtGui import QColor, QFontDatabase
 
+from can_toolbox.canlog.workspace import TraceDisplay
 from can_toolbox.ui import theme as app_theme
 from can_toolbox.ui.logview.trace_layout import TraceLayout
 
@@ -50,6 +51,8 @@ class TraceModel(QAbstractTableModel):
         self.view = None
         self.rows = None
         self.absolute_time = False
+        self.time_digits = 6
+        self.display = TraceDisplay()
         self.headers = list(COLUMNS)
         self._mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self._layout = TraceLayout()
@@ -59,6 +62,35 @@ class TraceModel(QAbstractTableModel):
         # Frames the user expanded that have no signals right now (the cursor is before their first
         # frame, or a multiplexed message has none); they open again when signals come back.
         self._dormant: set[int] = set()
+
+    # -- display ---------------------------------------------------------------------
+
+    def set_display(self, display: TraceDisplay) -> None:
+        """Write IDs, data bytes and signal values the new way."""
+        if display != self.display:
+            self.display = display
+            self._repaint_all()
+
+    def set_time_digits(self, digits: int) -> None:
+        if digits != self.time_digits:
+            self.time_digits = digits
+            self._repaint_all()
+
+    def _repaint_all(self) -> None:
+        if self.rows is not None and self.rowCount():
+            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, len(COLUMNS) - 1))
+
+    def _id_text(self, arbitration_id: int, extended: bool) -> str:
+        from can_toolbox.canlog.view import format_id
+
+        if self.display.id_hex:
+            return format_id(arbitration_id, extended)
+        return f"{arbitration_id}x" if extended else str(arbitration_id)
+
+    def _data_text(self, data: bytes) -> str:
+        from can_toolbox.canlog.view import format_data
+
+        return format_data(data) if self.display.data_hex else " ".join(str(byte) for byte in data)
 
     # -- rows ------------------------------------------------------------------------
 
@@ -310,7 +342,7 @@ class TraceModel(QAbstractTableModel):
         if child >= 0:
             return self._signal_data(position, child, index.column(), role)
         from can_toolbox.canlog.table import FLAG_ERROR, FLAG_EXTENDED, FLAG_REMOTE, FLAG_RX
-        from can_toolbox.canlog.view import format_data, format_id, frame_type
+        from can_toolbox.canlog.view import frame_type
 
         frames = self.view.frames
         row = int(self.rows[position])
@@ -332,7 +364,8 @@ class TraceModel(QAbstractTableModel):
                 channel = int(frames.channel[row])
                 return str(channel) if channel else "-"
             if column == 2:
-                return "" if flags & FLAG_ERROR else format_id(int(frames.arbitration_id[row]), bool(flags & FLAG_EXTENDED))
+                return "" if flags & FLAG_ERROR else self._id_text(int(frames.arbitration_id[row]),
+                                                                   bool(flags & FLAG_EXTENDED))
             if column == NAME_COLUMN:
                 return "Error Frame" if flags & FLAG_ERROR else self.view.message_name(row)
             if column == 4:
@@ -342,7 +375,7 @@ class TraceModel(QAbstractTableModel):
             if column == 6:
                 return str(int(frames.dlc[row]))
             if column == DATA_COLUMN:
-                return format_data(frames.data(row))
+                return self._data_text(frames.data(row))
         elif role == Qt.ItemDataRole.FontRole and column in (0, 2, DATA_COLUMN):
             return self._mono
         elif role == Qt.ItemDataRole.ForegroundRole:
@@ -367,7 +400,7 @@ class TraceModel(QAbstractTableModel):
             if column == NAME_COLUMN:
                 return value.name
             if column == DATA_COLUMN:
-                if value.label is not None:
+                if value.label is not None and self.display.symbolic:
                     return f"{value.label} ({number_text(value.physical)})"
                 return f"{number_text(value.physical)} {value.unit}".strip()
             return ""
@@ -385,10 +418,12 @@ class TraceModel(QAbstractTableModel):
 
     def _time_text(self, time_ns: int) -> str:
         view = self.view
+        digits = self.time_digits
         if not self.absolute_time:
-            return f"{(time_ns - view.origin_ns) / 1e9:.6f}"
+            return f"{(time_ns - view.origin_ns) / 1e9:.{digits}f}"
         if view.frames.start_time > 0:
             moment = datetime.datetime.fromtimestamp(view.frames.start_time + time_ns / 1e9)
-            return moment.strftime("%H:%M:%S.%f")
+            # datetime stops at microseconds; a ninth digit is padding, not resolution.
+            return moment.strftime("%H:%M:%S") + "." + f"{moment.microsecond:06d}".ljust(digits, "0")[:digits]
         # Without a wall-clock start, show the log's own time base.
-        return f"{time_ns / 1e9:.6f}"
+        return f"{time_ns / 1e9:.{digits}f}"

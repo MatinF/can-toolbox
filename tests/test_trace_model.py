@@ -21,7 +21,7 @@ from can_toolbox.canlog.reader import LogFile  # noqa: E402
 from can_toolbox.canlog.table import FLAG_ERROR, FLAG_RX, FrameTable  # noqa: E402
 from can_toolbox.canlog.view import FrameFilter, LogView  # noqa: E402
 from can_toolbox.ui.logview.panels import ARROW_WIDTH, TraceView, build_trace_view  # noqa: E402
-from can_toolbox.ui.logview.trace import EXPAND_ROLE, TraceModel  # noqa: E402
+from can_toolbox.ui.logview.trace import DATA_COLUMN, EXPAND_ROLE, NAME_COLUMN, TraceModel  # noqa: E402
 
 pytestmark = pytest.mark.gui
 
@@ -447,3 +447,80 @@ def test_the_trace_renders_with_open_rows_in_both_themes(app, database, tmp_path
         trace.close()
         trace.deleteLater()
     assert len(saved) == 2
+
+
+def test_ids_data_and_signal_values_follow_the_display_options(app, database):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    model.expand(0)
+    first = model.index(0, 0)
+    assert [first.siblingAtColumn(column).data() for column in (2, 7)] == ["100", "00 01 02 03 04 05 06 07"]
+
+    changed = []
+    model.dataChanged.connect(lambda *_args: changed.append(True))
+    model.set_display(TraceDisplay(id_hex=False, data_hex=False))
+    assert changed  # the view repaints
+    assert [first.siblingAtColumn(column).data() for column in (2, 7)] == ["256", "0 1 2 3 4 5 6 7"]
+    model.set_display(TraceDisplay(id_hex=False, data_hex=False))
+    assert len(changed) == 1  # the same display repaints nothing
+    extended = model.index(model.rowCount() - 1, 2).data()
+    assert extended.isdigit()  # no hex letters left in a decimal ID
+
+
+def test_an_extended_id_keeps_its_x_in_decimal(app, database):
+    from can_toolbox.canlog.table import FLAG_EXTENDED
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    table = synthetic_table(1, ids=(0x18FF0001,))
+    flags = table.flags | FLAG_EXTENDED
+    table = FrameTable(table.time_ns, table.arbitration_id, table.channel, table.dlc, flags, table.offsets,
+                       table.payload, table.start_time)
+    view = LogView(LogFile(Path("synthetic.blf"), table, "BLF"), database)
+    view.apply(FrameFilter())
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    assert model.index(0, 2).data() == "18FF0001x"
+    model.set_display(TraceDisplay(id_hex=False))
+    assert model.index(0, 2).data() == f"{0x18FF0001}x"
+
+
+def test_a_named_value_shows_as_a_number_when_values_are_numeric(app, tmp_path):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    dbc = tmp_path / "gear.dbc"
+    dbc.write_text(_DBC + 'VAL_ 256 Gear 0 "Park" 1 "Drive" ;\n', encoding="ascii")
+    database = LogDatabase.load([DbcAssignment(dbc, 0)])
+    table = synthetic_table(1, ids=(0x100,))
+    payload = table.payload.copy()
+    payload[2] = 1  # Gear = 1
+    table = FrameTable(table.time_ns, table.arbitration_id, table.channel, table.dlc, table.flags, table.offsets,
+                       payload, table.start_time)
+    view = LogView(LogFile(Path("synthetic.blf"), table, "BLF"), database)
+    view.apply(FrameFilter())
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    model.expand(0)
+    gear = next(model.index(row, DATA_COLUMN) for row in range(model.rowCount())
+                if model.index(row, NAME_COLUMN).data() == "Gear")
+    assert gear.data() == "Drive (1)"
+    model.set_display(TraceDisplay(symbolic=False))
+    assert gear.data() == "1"
+
+
+def test_timestamps_follow_the_configured_decimals(app, database):
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    assert model.index(1, 0).data() == "0.001000"  # six decimals by default
+    for digits, text in ((3, "0.001"), (9, "0.001000000")):
+        model.set_time_digits(digits)
+        assert model.index(1, 0).data() == text
+    model.set_time_digits(3)
+    model.set_absolute_time(True)
+    fraction = model.index(1, 0).data().split(".")[1]
+    assert len(fraction) == 3
+    model.set_time_digits(9)
+    assert len(model.index(1, 0).data().split(".")[1]) == 9

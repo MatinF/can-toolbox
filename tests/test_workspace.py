@@ -33,7 +33,7 @@ def test_round_trip_with_paths_relative_to_the_workspace(tmp_path):
     path = save_workspace(project / "drive.cantoolbox.json", workspace)
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["log"] == "logs/drive.blf" and raw["dbcs"][0] == {"path": "pt.dbc", "channel": 0}
-    assert raw["version"] == 4 and raw["trace"]["mode"] == "chronological"
+    assert raw["version"] == 5 and raw["trace"]["mode"] == "chronological"
 
     moved = tmp_path / "moved"
     project.rename(moved)
@@ -121,3 +121,22 @@ def test_the_order_of_the_groups_survives_a_round_trip(tmp_path):
     )
     path = save_workspace(tmp_path / "order.cantoolbox.json", workspace)
     assert tuple(group.name for group in load_workspace(path).groups) == names
+
+
+def test_the_trace_display_survives_a_round_trip(tmp_path):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    display = TraceDisplay(id_hex=False, data_hex=False, symbolic=False)
+    path = save_workspace(tmp_path / "display.cantoolbox.json", Workspace(log="a.blf", display=display))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["version"] == 5 and raw["trace"]["display"] == {"id": "dec", "data": "dec", "values": "numeric"}
+    assert load_workspace(path).display == display
+
+
+def test_a_workspace_from_before_the_display_options_opens_the_way_the_trace_always_looked(tmp_path):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    path = _write(tmp_path / "old.cantoolbox.json", 4, {"mode": "fixed"})
+    assert load_workspace(path).display == TraceDisplay()
+    odd = _write(tmp_path / "odd.cantoolbox.json", 5, {"display": {"id": "octal", "values": 3}})
+    assert load_workspace(odd).display == TraceDisplay()  # anything unknown means the default

@@ -924,7 +924,7 @@ def test_workspace_restores_every_log(window, log_files, tmp_path, legacy, app):
     saved = tmp_path / "multi.cantoolbox.json"
 
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 4 and len(data["logs"]) == 2 and data["active"] == 0
+    assert data["version"] == 5 and len(data["logs"]) == 2 and data["active"] == 0
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1595,7 +1595,7 @@ def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path
     window.save_workspace(tmp_path / "chrono.json")
     saved = tmp_path / "chrono.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 4 and data["trace"]["mode"] == "chronological"
+    assert data["version"] == 5 and data["trace"]["mode"] == "chronological"
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1977,3 +1977,64 @@ def test_new_workspace_waits_for_a_running_load(window, log_files):
     assert window.is_busy() and not window.new_workspace_action.isEnabled()
     assert not window.new_workspace()
     wait_until(lambda: not window.is_busy() and window.new_workspace_action.isEnabled())
+
+
+# -- trace display options ----------------------------------------------------------
+
+
+def test_the_display_menu_changes_the_trace_and_the_workspace_keeps_it(app, window, legacy, log_files, tmp_path):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    _load(window, log_files[0])
+    assert window.model.index(0, 2).data() == "100" and window._display_actions[("id_hex", True)].isChecked()
+    window._display_actions[("id_hex", False)].trigger()
+    window._display_actions[("symbolic", False)].trigger()
+    assert window.model.index(0, 2).data() == "256"
+    assert window.model.display == TraceDisplay(id_hex=False, data_hex=True, symbolic=False)
+    assert not window._display_actions[("id_hex", True)].isChecked()
+    window.save_workspace(tmp_path / "display.json")
+
+    other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
+    try:
+        other.open_workspace(tmp_path / "display.cantoolbox.json")
+        wait_until(lambda: other.view is not None and not other.is_busy())
+        assert other.model.display == window.model.display
+        assert other._display_actions[("id_hex", False)].isChecked()
+        assert other.model.index(0, 2).data() == "256"
+        assert not other.is_dirty()
+    finally:
+        other.wait_for_workers()
+        other.close()
+        other.deleteLater()
+        app.processEvents()
+
+
+def test_new_workspace_restores_the_default_display(window, log_files):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    _load(window, log_files[0])
+    window._display_actions[("data_hex", False)].trigger()
+    assert window.new_workspace()
+    assert window.model.display == TraceDisplay() and window._display_actions[("data_hex", True)].isChecked()
+
+
+def test_the_timestamp_decimals_come_from_settings(app, settings, legacy, log_files):
+    from can_toolbox.ui.settings_dialog import TIME_DIGITS_KEY
+
+    settings.setValue(TIME_DIGITS_KEY, 3)
+    viewer = MainWindow(settings, legacy=legacy)
+    try:
+        _load(viewer, log_files[0])
+        assert viewer.model.time_digits == 3
+        assert len(viewer.model.index(0, 0).data().split(".")[1]) == 3
+        settings.setValue(TIME_DIGITS_KEY, 9)
+        viewer.apply_graph_settings()
+        assert len(viewer.model.index(0, 0).data().split(".")[1]) == 9
+        settings.setValue(TIME_DIGITS_KEY, 5)  # not a choice: the default applies
+        viewer.apply_graph_settings()
+        assert viewer.model.time_digits == 6
+    finally:
+        viewer.wait_for_workers()
+        viewer.close()
+        viewer.deleteLater()
+        app.processEvents()

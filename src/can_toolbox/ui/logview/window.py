@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from can_toolbox.canlog.workspace import PlottedSignal, SignalGroup
+from can_toolbox.canlog.workspace import PlottedSignal, SignalGroup, TraceDisplay
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
     LOG_SUFFIXES,
@@ -162,9 +162,16 @@ class LogViewerWindow(QMainWindow):
         self.trace = build_trace_view(self.model)
         self.statistics = build_statistics_table()
         self.info = build_info_view()
-        from can_toolbox.ui.settings_dialog import SHOW_SAMPLES_KEY, cursor_width, line_width, show_samples
+        from can_toolbox.ui.settings_dialog import (
+            SHOW_SAMPLES_KEY,
+            cursor_width,
+            line_width,
+            show_samples,
+            time_digits,
+        )
 
         self.graph = GraphPanel(self._binder, actions=self.graph_actions)
+        self.model.set_time_digits(time_digits(self._settings))
         self.graph.set_line_width(line_width(self._settings))
         self.graph.set_cursor_width(cursor_width(self._settings))
         self.graph.set_show_samples(show_samples(self._settings))
@@ -342,7 +349,41 @@ class LogViewerWindow(QMainWindow):
         self.view_menu.addAction(self.cursor_mode_one_action)
         self.view_menu.addAction(self.cursor_mode_two_action)
         self.view_menu.addAction(self.go_to_time_action)
+        self.view_menu.addSeparator()
+        self._build_display_menu()
+        self.view_menu.addMenu(self.display_menu)
 
+
+    def _build_display_menu(self) -> None:
+        """Hex or decimal IDs and data bytes, symbolic or numeric signal values: one choice each."""
+        from PySide6.QtGui import QActionGroup
+
+        self.display_menu = QMenu(self)
+        self._binder.bind(self.display_menu.setTitle, "Display")
+        self._display_actions: dict[tuple[str, bool], QAction] = {}
+        for field, title, choices in (
+            ("id_hex", "ID", (("Hex", True), ("Dec", False))),
+            ("data_hex", "Data", (("Hex", True), ("Dec", False))),
+            ("symbolic", "Signal values", (("Symbolic", True), ("Numeric", False))),
+        ):
+            self._binder.bind(self.display_menu.addSection("").setText, title)
+            group = QActionGroup(self)
+            for key, value in choices:
+                action = self._action(key, checkable=True)
+                action.setChecked(getattr(self.model.display, field) == value)
+                group.addAction(action)
+                self.display_menu.addAction(action)
+                self._display_actions[(field, value)] = action
+                action.triggered.connect(partial(self._display_chosen, field, value))
+
+    def _display_chosen(self, field: str, value: bool, _checked: bool = False) -> None:
+        self._set_display(dataclasses.replace(self.model.display, **{field: value}))
+
+    def _set_display(self, display: TraceDisplay) -> None:
+        """Show IDs, data and values this way, and tick the menu to match."""
+        self.model.set_display(display)
+        for (field, value), action in self._display_actions.items():
+            action.setChecked(getattr(display, field) == value)
 
     def _build_extra_menus(self) -> None:
         """Hook: menus the application shell appends after File and View."""
@@ -618,6 +659,8 @@ class LogViewerWindow(QMainWindow):
         expand_action = menu.addAction(tr("Expand All"))
         collapse_action = menu.addAction(tr("Collapse All"))
         menu.addSeparator()
+        menu.addMenu(self.display_menu)
+        menu.addSeparator()
         for action in (self.statistics_action, self.info_action, self.signal_search_action):
             menu.addAction(action)
         chosen = menu.exec(self.trace.viewport().mapToGlobal(point))
@@ -847,9 +890,10 @@ class LogViewerWindow(QMainWindow):
 
     def apply_graph_settings(self) -> None:
         """The fit limit changed in Settings: bound the time axis again."""
-        from can_toolbox.ui.settings_dialog import fit_limit_s
+        from can_toolbox.ui.settings_dialog import fit_limit_s, time_digits
 
         self.graph.set_time_bounds(self.duration(), fit_limit_s(self._settings))
+        self.model.set_time_digits(time_digits(self._settings))
 
     def set_cursor_mode(self, mode: str) -> None:
         """Ctrl+. shows cursor 1 alone, Ctrl+, both; asking for the mode already on hides both."""
@@ -1062,6 +1106,7 @@ class LogViewerWindow(QMainWindow):
                 (entry.path, tuple(sorted(self.channel_choices[str(Path(entry.path))])))
                 for entry in self.logs if str(Path(entry.path)) in self.channel_choices
             ),
+            display=self.model.display,
         )
 
     @staticmethod
@@ -1131,6 +1176,7 @@ class LogViewerWindow(QMainWindow):
         self._save_assignments()
         self.channel_choices = {}
         self.filters.restore_display_modes("fixed", "relative")
+        self._set_display(TraceDisplay())
         self.filters.restore_filters("", 0, "all", True)
         self.graph.restore_cursors(0.0, 0.0, False)
         self.log_path = ""
@@ -1195,6 +1241,7 @@ class LogViewerWindow(QMainWindow):
         self._save_assignments()
         self.channel_choices = {str(Path(log)): frozenset(numbers) for log, numbers in workspace.channels}
         self.filters.restore_display_modes(workspace.mode, workspace.time)
+        self._set_display(workspace.display)
         if not workspace.log or not Path(workspace.log).is_file():
             self._update_file_label()
             self._set_status("The workspace log was not found: {path}", path=workspace.log)

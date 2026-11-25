@@ -16,7 +16,7 @@ FORMAT = "can-toolbox-workspace"
 #    (those with a DBC); older releases ignore the key.
 # 4: the trace "mode" (chronological or fixed position) is stored again. Files from 2.4 have no mode
 #    and open in fixed position.
-VERSION = 4
+VERSION = 5
 TRACE_MODES = ("chronological", "fixed")
 
 
@@ -41,6 +41,16 @@ class SignalGroup:
 
 
 @dataclass(frozen=True)
+class TraceDisplay:
+    """How the trace writes IDs, data bytes and signal values; also what Copy puts on the clipboard."""
+
+    id_hex: bool = True
+    data_hex: bool = True
+    # True: a value-table name next to the number (as before); False: the number alone.
+    symbolic: bool = True
+
+
+@dataclass(frozen=True)
 class Workspace:
     log: str = ""
     logs: tuple[str, ...] = ()
@@ -59,6 +69,7 @@ class Workspace:
     plot_mode: bool = False
     # Channels the user chose to load, per log path; logs not listed load the default.
     channels: tuple[tuple[str, tuple[int, ...]], ...] = ()
+    display: TraceDisplay = TraceDisplay()
 
 
 def _signal_data(plotted: PlottedSignal) -> dict:
@@ -119,6 +130,11 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
             "errors": workspace.errors,
             "mode": workspace.mode,
             "time": workspace.time,
+            "display": {
+                "id": "hex" if workspace.display.id_hex else "dec",
+                "data": "hex" if workspace.display.data_hex else "dec",
+                "values": "symbolic" if workspace.display.symbolic else "numeric",
+            },
         },
         "graph": {
             "groups": [
@@ -166,6 +182,13 @@ def load_workspace(path: Path) -> Workspace:
         mode = str(trace.get("mode", "fixed"))
         mode = mode if mode in TRACE_MODES else "fixed"
         cursors = [float(value) for value in graph.get("cursors", [0.0, 0.0])][:2]
+        # A file from before 2.5 has no display block: it opens the way the trace always looked.
+        shown = trace.get("display", {})
+        display = TraceDisplay(
+            id_hex=shown.get("id", "hex") != "dec",
+            data_hex=shown.get("data", "hex") != "dec",
+            symbolic=shown.get("values", "symbolic") != "numeric",
+        )
         return Workspace(
             log=log,
             logs=logs,
@@ -193,6 +216,7 @@ def load_workspace(path: Path) -> Workspace:
                 (_resolve(str(item["log"]), base), tuple(sorted(int(number) for number in item["channels"])))
                 for item in data.get("channels", [])
             ),
+            display=display,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise WorkspaceError(f"Workspace {path.name} has an invalid entry: {exc}") from exc
