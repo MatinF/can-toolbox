@@ -10,6 +10,8 @@ for the procedure.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-11-25
+
 ### Added
 
 - **Long logs open faster.** A log opened once is kept in a cache on disk, so opening it again skips reading the file; the cache follows the file and is rebuilt when the log changes. **Settings → Log Loading** turns it off, sets its size (5 GB by default, oldest logs dropped first) and clears it. Compressed BLF data is now unpacked on several cores.
