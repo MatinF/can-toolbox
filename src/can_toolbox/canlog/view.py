@@ -9,6 +9,7 @@ import numpy as np
 
 from can_toolbox.canlog.database import LogDatabase
 from can_toolbox.canlog.decode import frame_keys
+from can_toolbox.canlog.jit import njit
 from can_toolbox.canlog.reader import LogFile
 from can_toolbox.canlog.table import (
     FLAG_BRS,
@@ -115,16 +116,134 @@ class FrameFilter:
         return keep
 
 
+@njit
+def _pair_keys(channel, ids, flags):
+    keys = np.empty(len(ids), np.int64)
+    for i in range(len(ids)):
+        keys[i] = (np.int64(channel[i]) << 33) | np.int64(ids[i]) | (np.int64(flags[i] & FLAG_EXTENDED) << 31)
+    return keys
+
+
 def pair_keys(table: FrameTable, rows: np.ndarray | None = None) -> np.ndarray:
     """``channel << 33 | message key`` per frame: one value per (channel, ID, IDE)."""
-    channel = table.channel if rows is None else table.channel[rows]
-    ids = table.arbitration_id if rows is None else table.arbitration_id[rows]
-    extended = table.has_flag(FLAG_EXTENDED) if rows is None else table.has_flag(FLAG_EXTENDED)[rows]
-    return (channel.astype(np.int64) << 33) | ids.astype(np.int64) | (extended.astype(np.int64) << 31)
+    if rows is None:
+        return _pair_keys(table.channel, table.arbitration_id, table.flags)
+    return _pair_keys(table.channel[rows], table.arbitration_id[rows], table.flags[rows])
 
 
 def _split_pair(pair: int) -> tuple[int, int]:
     return pair >> 33, pair & 0xFFFFFFFF
+
+
+@njit
+def _assign_codes(pairs):
+    """Number the distinct values of ``pairs`` in first-seen order with one open-addressing hash pass.
+
+    Returns ``(codes, values)``: ``values[codes[i]] == pairs[i]``. Pair keys are
+    never negative, so ``-1`` marks a free slot.
+    """
+    n = len(pairs)
+    bits = 10
+    size = 1 << bits
+    table_keys = np.full(size, -1, np.int64)
+    table_codes = np.zeros(size, np.int64)
+    values = np.empty(1024, np.int64)
+    codes = np.empty(n, np.int32)
+    count = 0
+    multiplier = np.uint64(0x9E3779B97F4A7C15)
+    for i in range(n):
+        pair = pairs[i]
+        slot = np.int64((np.uint64(pair) * multiplier) >> np.uint64(64 - bits))
+        mask = size - 1
+        while True:
+            key = table_keys[slot]
+            if key == pair:
+                codes[i] = table_codes[slot]
+                break
+            if key == -1:
+                if count == len(values):
+                    grown = np.empty(count * 2, np.int64)
+                    grown[:count] = values[:count]
+                    values = grown
+                table_keys[slot] = pair
+                table_codes[slot] = count
+                values[count] = pair
+                codes[i] = count
+                count += 1
+                if count * 2 > size:
+                    bits += 1
+                    size = 1 << bits
+                    mask = size - 1
+                    table_keys = np.full(size, -1, np.int64)
+                    table_codes = np.zeros(size, np.int64)
+                    for code in range(count):
+                        moved = values[code]
+                        place = np.int64((np.uint64(moved) * multiplier) >> np.uint64(64 - bits))
+                        while table_keys[place] != -1:
+                            place = (place + 1) & mask
+                        table_keys[place] = moved
+                        table_codes[place] = code
+                break
+            slot = (slot + 1) & mask
+    return codes, values[:count].copy()
+
+
+@njit
+def _combined_key(times, starts, origin, stride):
+    """``row * stride + (time - origin)`` per sorted frame, ``starts`` being each row's first slot."""
+    key = np.empty(len(times), np.int64)
+    for row in range(len(starts)):
+        end = starts[row + 1] if row + 1 < len(starts) else len(times)
+        base = row * stride - origin
+        for i in range(starts[row], end):
+            key[i] = base + times[i]
+    return key
+
+
+@njit
+def group_by_code(codes, rows, time_ns, count):
+    """Stable counting sort of ``rows`` by ``codes[rows]`` (all below ``count``) in one pass.
+
+    ``codes`` and ``time_ns`` are per frame of the log, ``rows`` the frames to
+    group. Returns ``(sorted_rows, sorted_times, starts)``: ``sorted_times`` are
+    the frame times in that order and ``starts[c]`` is the first slot of code
+    ``c``; rows with equal codes keep their input order.
+    """
+    n = len(rows)
+    starts = np.zeros(count + 1, np.int64)
+    for i in range(n):
+        starts[codes[rows[i]] + 1] += 1
+    for code in range(count):
+        starts[code + 1] += starts[code]
+    cursor = starts[:count].copy()
+    sorted_rows = np.empty(n, np.int64)
+    sorted_times = np.empty(n, np.int64)
+    for i in range(n):
+        row = rows[i]
+        code = codes[row]
+        slot = cursor[code]
+        sorted_rows[slot] = row
+        sorted_times[slot] = time_ns[row]
+        cursor[code] = slot + 1
+    return sorted_rows, sorted_times, starts
+
+
+def dense_pair_codes(pairs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """``(codes, values)`` for ``pairs``: ``values`` are the distinct pairs, sorted ascending.
+
+    ``values[codes[i]] == pairs[i]``. ``codes`` is ``uint16`` up to 65 535
+    distinct pairs and ``uint32`` beyond. One hash pass over the frames; only
+    the distinct values are sorted, never the whole array.
+    """
+    pairs = np.ascontiguousarray(pairs, dtype=np.int64)
+    if not len(pairs):
+        return np.zeros(0, np.uint16), np.zeros(0, np.int64)
+    first_seen_codes, first_seen = _assign_codes(pairs)
+    order = np.argsort(first_seen)
+    rank = np.empty(len(order), np.int64)
+    rank[order] = np.arange(len(order), dtype=np.int64)
+    dtype = np.uint16 if len(order) <= 0xFFFF else np.uint32
+    return rank.astype(dtype)[first_seen_codes], first_seen[order]
 
 
 @dataclass(frozen=True)
@@ -154,9 +273,13 @@ class LogView:
         times = self.frames.time_ns
         if len(times) < 2 or bool(np.all(times[1:] >= times[:-1])):
             self.order = np.arange(len(times), dtype=np.int64)
+            self.row_times = times
         else:
             self.order = np.argsort(times, kind="stable").astype(np.int64)
+            self.row_times = times[self.order]
         self._pairs = pair_keys(self.frames)
+        # Dense codes: pair_values[pair_codes[i]] == _pairs[i]; pair_values is sorted.
+        self.pair_codes, self.pair_values = dense_pair_codes(self._pairs)
         self._names: dict[tuple[int, int], str] = {}
         self.set_database(self.database)
         self.filter = FrameFilter()
@@ -169,8 +292,8 @@ class LogView:
     def set_database(self, database: LogDatabase) -> None:
         self.database = database
         self._names = {}
-        for pair in np.unique(self._pairs):
-            channel, key = _split_pair(int(pair))
+        for pair in self.pair_values.tolist():
+            channel, key = _split_pair(pair)
             name = database.message_name(key, channel) if database else ""
             if name:
                 self._names[(channel, key)] = name
@@ -181,7 +304,9 @@ class LogView:
 
     def apply(self, frame_filter: FrameFilter) -> np.ndarray:
         self.filter = frame_filter
-        self.rows = self.order[frame_filter.mask(self.frames, self.order, self._names)]
+        keep = frame_filter.mask(self.frames, self.order, self._names)
+        self.rows = self.order[keep]
+        self.row_times = self.frames.time_ns[self.rows]
         return self.rows
 
     def find(self, query: FrameQuery, start: int, forward: bool = True, rows: np.ndarray | None = None,
@@ -207,12 +332,11 @@ class LogView:
 
     def position_at_time(self, time_ns: int) -> int:
         """Position in :attr:`rows` of the last frame at or before ``time_ns`` (0 when none)."""
-        times = self.frames.time_ns[self.rows]
-        return max(int(np.searchsorted(times, time_ns, side="right")) - 1, 0)
+        return max(int(np.searchsorted(self.row_times, time_ns, side="right")) - 1, 0)
 
     def fixed_index(self) -> FixedIndex:
         """A fixed-position trace over the filtered rows: one row per channel and ID."""
-        return FixedIndex(self.frames.time_ns, self.rows, self._pairs[self.rows])
+        return FixedIndex.from_codes(self.frames.time_ns, self.rows, self.pair_codes, self.pair_values)
 
     def statistics(self) -> list[MessageStats]:
         rows = self.rows
@@ -261,21 +385,45 @@ class FixedIndex:
         rows = np.asarray(rows, np.int64)
         # Rows arrive in time order; a stable sort by pair keeps that order inside each pair.
         order = np.argsort(pairs, kind="stable")
-        self._rows = rows[order]
         sorted_pairs = np.asarray(pairs)[order]
-        self.pairs, self._starts = np.unique(sorted_pairs, return_index=True)
-        self._starts = self._starts.astype(np.int64)
-        times = np.asarray(time_ns)[self._rows].astype(np.int64)
+        unique, starts = np.unique(sorted_pairs, return_index=True)
+        self._build(time_ns, rows[order], unique, starts)
+
+    @classmethod
+    def from_codes(cls, time_ns: np.ndarray, rows: np.ndarray, codes: np.ndarray, values: np.ndarray) -> FixedIndex:
+        """Same index from dense pair codes: ``values[codes[row]]`` is the pair of frame ``row``, ``values`` ascending.
+
+        ``codes`` and ``time_ns`` cover every frame of the log, ``rows`` the ones shown (in time order).
+
+        One counting-sort pass groups the rows by code, keeping time order inside a code.
+        """
+        rows = np.asarray(rows, np.int64)
+        sorted_rows, sorted_times, bounds = group_by_code(
+            np.ascontiguousarray(codes), rows, np.ascontiguousarray(time_ns, dtype=np.int64), len(values)
+        )
+        present = bounds[1:] > bounds[:-1]
+        index = cls.__new__(cls)
+        index._build(None, sorted_rows, np.asarray(values)[present], bounds[:-1][present], sorted_times)
+        return index
+
+    def _build(self, time_ns, sorted_rows: np.ndarray, pairs: np.ndarray, starts: np.ndarray,
+               times: np.ndarray | None = None) -> None:
+        self._rows = sorted_rows
+        self.pairs = pairs
+        self._starts = starts.astype(np.int64)
+        if times is None:
+            times = np.asarray(time_ns)[self._rows].astype(np.int64)
         self._times = times
         count = len(self.pairs)
         self._key = None
         if count and len(times):
-            self._origin = int(times.min())
-            self._span = int(times.max()) - self._origin + 1
+            # Every row's times ascend, so its first and last frame bound the log.
+            ends = np.append(self._starts[1:], len(times))
+            self._origin = int(times[self._starts].min())
+            self._span = int(times[ends - 1].max()) - self._origin + 1
             if count * (self._span + 1) < 2**62:
                 # One sorted key over (row, time) answers every row in one search.
-                group = np.repeat(np.arange(count, dtype=np.int64), np.diff(np.append(self._starts, len(times))))
-                self._key = group * (self._span + 1) + (times - self._origin)
+                self._key = _combined_key(times, self._starts, self._origin, self._span + 1)
 
     def __len__(self) -> int:
         return len(self.pairs)
