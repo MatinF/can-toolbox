@@ -61,13 +61,19 @@ moves along the log, and zooming out stops at 1000 s (**Settings → Graph** cha
 Adding, removing or unticking a signal leaves the other plots, the zoom and the cursors as
 they are; every signal in the list is decoded in the background, ticked or not.
 
-Each plot is named on its left axis, in the colour of its curve; the full name and unit are
-in its tooltip. Moving cursor 1 updates the trace. A dragged cursor snaps to the nearest sample of the plot it is
+Each plot is named in its top-left corner, in the colour of its curve; the left axis shows
+numbers only, and its tooltip has the full name and unit. Hover a plot to read the signal, the
+time under the mouse and the value held there (a signal with a value table also shows the
+number behind the name). **Go to Time…** (**Ctrl+G**, View menu) puts cursor 1 on a time you
+type and centres the graph on it: seconds from the first frame (`12.5`), a time of day
+(`12:34:56.789`, the way the trace shows Absolute times) or a date and time
+(`2024-05-01 12:34:56.789`); the last two need a log with a start time. Moving cursor 1 updates the trace. A dragged cursor snaps to the nearest sample of the plot it is
 dragged in; hold **Shift** to place it freely. **←** / **→** step cursor 1 one sample of the
 selected signal at a time. A dashed stretch of curve means samples went missing: the hold
 lasted more than 1.5 send periods (the DBC cycle time, or the measured one); signals sent on
 event are never dashed. Zoom in to see a missed stretch shorter than a few pixels. With **Cursor 2** on, the readout lists the value at each cursor,
-their difference and Δt, shown at the end of the toolbar.
+their difference and Δt. The end of the toolbar reads t1 for cursor 1, plus t2 and Δt when
+cursor 2 is on.
 
 ### Workspaces
 

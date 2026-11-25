@@ -315,6 +315,23 @@ SHELL_VI = {
     "{count} frames, {duration} s  ·  {shown} shown  ·  channels {channels} loaded":
         "{count} frame, {duration} s  ·  hiển thị {shown}  ·  đã nạp channel {channels}",
     "Only the loaded channels are exported: {channels}": "Chỉ export các channel đã nạp: {channels}",
+    "t1 = {t1} s": "t1 = {t1} s",
+    "t2 = {t2} s": "t2 = {t2} s",
+    "Δt = {delta} s": "Δt = {delta} s",
+    "t = {t} s": "t = {t} s",
+    "y = {y}": "y = {y}",
+    "no sample": "chưa có sample",
+    "Go to Time…": "Đi tới thời điểm…",
+    "Go to Time": "Đi tới thời điểm",
+    "OK": "OK",
+    "Seconds from the first frame (0 to {duration} s), a time of day, or a date and time.":
+        "Giây tính từ frame đầu (0 đến {duration} s), giờ trong ngày, hoặc ngày và giờ.",
+    "Not a time. Use seconds (12.5), HH:MM:SS.ffffff or YYYY-MM-DD HH:MM:SS.ffffff.":
+        "Không đọc được thời điểm. Dùng giây (12.5), HH:MM:SS.ffffff hoặc YYYY-MM-DD HH:MM:SS.ffffff.",
+    "This log has no start time: use seconds from the first frame.":
+        "Log này không có thời điểm bắt đầu: hãy nhập giây tính từ frame đầu.",
+    "The time is outside the log: it runs from 0 to {duration} s.":
+        "Thời điểm nằm ngoài log: log chạy từ 0 đến {duration} s.",
 }
 
 VI = {**COMPARE_VI, **SHELL_VI}

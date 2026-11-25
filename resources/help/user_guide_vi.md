@@ -59,14 +59,20 @@ log, và thu nhỏ dừng ở 1000 s (**Cài đặt → Đồ thị** đổi c�
 signal không làm các plot khác, mức zoom hay cursor thay đổi; mọi signal trong danh sách được
 decode ở nền, dù có tích hay không.
 
-Tên signal nằm trên trục trái của từng plot, theo màu đường vẽ; tooltip hiện tên đầy đủ và
-đơn vị. Di chuyển cursor 1 sẽ cập nhật trace. Kéo cursor thì
+Tên signal nằm ở góc trên-trái của từng plot, theo màu đường vẽ; trục trái chỉ có số, tooltip
+của trục hiện tên đầy đủ và đơn vị. Rê chuột lên plot để xem signal, thời điểm dưới chuột và giá
+trị đang giữ tại đó (signal có value table hiện thêm số đứng sau tên). **Đi tới thời điểm…**
+(**Ctrl+G**, menu View) đặt cursor 1 tại thời điểm bạn nhập và canh giữa đồ thị quanh đó: giây
+tính từ frame đầu (`12.5`), giờ trong ngày (`12:34:56.789`, giống cách trace hiện thời gian
+Absolute) hoặc ngày giờ (`2024-05-01 12:34:56.789`); hai dạng sau cần log có thời điểm bắt đầu.
+Di chuyển cursor 1 sẽ cập nhật trace. Kéo cursor thì
 cursor bám vào sample gần nhất của plot đang kéo; giữ **Shift** để đặt tự do. Phím **←** /
 **→** đưa cursor 1 qua từng sample của signal đang chọn. Đoạn đường nét đứt nghĩa là mất
 sample: giá trị bị giữ lâu hơn 1,5 chu kỳ gửi (cycle time trong DBC, hoặc chu kỳ đo được);
 signal gửi theo sự kiện không bao giờ vẽ nét đứt. Đoạn mất sample ngắn hơn vài pixel chỉ hiện khi
 phóng to. Khi bật
-**Cursor 2**, bảng readout hiện giá trị tại hai cursor, chênh lệch và Δt ở cuối toolbar.
+**Cursor 2**, bảng readout hiện giá trị tại hai cursor và chênh lệch. Cuối toolbar hiện t1 của
+cursor 1, thêm t2 và Δt khi cursor 2 bật.
 
 ### Workspace
 

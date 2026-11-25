@@ -14,12 +14,14 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
     QVBoxLayout,
 )
 
+from can_toolbox.canlog.timespec import NoStartTimeError, TimeFormatError, parse_time
 from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, dialog_buttons
 
 LOG_FILTER = (
@@ -180,4 +182,69 @@ class ChannelDialog(QDialog):
         if self.boxes and not self.checked():
             self.error_label.setText(self._tr("Check at least one channel."))
             return
+        self.accept()
+
+
+class GoToTimeDialog(QDialog):
+    """Ask for a time inside the log: seconds from the first frame, a time of day or a date and time."""
+
+    def __init__(self, parent, binder: TextBinder, duration: float, start_epoch: float,
+                 origin_ns: int, text: str = "") -> None:
+        super().__init__(parent)
+        self._tr = binder.tr
+        self._duration = float(duration)
+        self._start_epoch = float(start_epoch)
+        self._origin_ns = int(origin_ns)
+        self._seconds = 0.0
+        self.setWindowTitle(self._tr("Go to Time"))
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(self._tr("Time")))
+        self.time_input = QLineEdit(text)
+        self.time_input.setPlaceholderText("12.5   |   12:34:56.789   |   2024-05-01 12:34:56.789")
+        layout.addWidget(self.time_input)
+        hint = QLabel(self._tr("Seconds from the first frame (0 to {duration} s), a time of day, "
+                               "or a date and time.", duration=f"{self._duration:.6f}"))
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        # The message sits right under the box so a wrong entry is read where it was typed.
+        self.error_label = QLabel()
+        self.error_label.setObjectName("errorLabel")
+        self.error_label.setWordWrap(True)
+        layout.addWidget(self.error_label)
+        buttons = QDialogButtonBox()
+        buttons.addButton(QDialogButtonBox.StandardButton.Ok).setText(self._tr("OK"))
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel).setText(self._tr("Cancel"))
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.time_input.setFocus()
+        self.time_input.selectAll()
+
+    def text(self) -> str:
+        return self.time_input.text().strip()
+
+    def seconds(self) -> float:
+        """The time chosen, in seconds from the first frame; valid after the dialog was accepted."""
+        return self._seconds
+
+    def _error(self, text: str) -> None:
+        self.error_label.setText(text)
+
+    def _accept(self) -> None:
+        try:
+            seconds = parse_time(self.text(), self._start_epoch, self._origin_ns)
+        except NoStartTimeError:
+            self._error(self._tr("This log has no start time: use seconds from the first frame."))
+            return
+        except TimeFormatError:
+            self._error(self._tr("Not a time. Use seconds (12.5), HH:MM:SS.ffffff or "
+                                 "YYYY-MM-DD HH:MM:SS.ffffff."))
+            return
+        if not 0.0 <= seconds <= self._duration:
+            self._error(self._tr("The time is outside the log: it runs from 0 to {duration} s.",
+                                 duration=f"{self._duration:.6f}"))
+            return
+        self._seconds = seconds
+        self.error_label.clear()
         self.accept()

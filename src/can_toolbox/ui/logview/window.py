@@ -32,6 +32,7 @@ from can_toolbox.ui.logview.dialogs import (
     WORKSPACE_FILTER,
     ChannelDialog,
     DbcDialog,
+    GoToTimeDialog,
     default_channels,
 )
 from can_toolbox.ui.logview.export_dialog import ExportDialog
@@ -117,6 +118,8 @@ class LogViewerWindow(QMainWindow):
         self._fixed = None  # FixedIndex of the trace; only built in fixed position
         # Set while the window moves the trace selection itself, so that it is not taken for the user's.
         self._syncing_trace = False
+        # What Go to Time last accepted, offered again the next time in this session.
+        self._go_to_text = ""
         self._closing = False
         self._pending_workspace = None
         self._engine_log: list[str] = []
@@ -202,6 +205,7 @@ class LogViewerWindow(QMainWindow):
         # Ctrl+. one cursor, Ctrl+, two; pressing the mode already on hides the cursors.
         self.cursor_mode_one_action = self._action("One cursor", "Ctrl+.")
         self.cursor_mode_two_action = self._action("Two cursors", "Ctrl+,")
+        self.go_to_time_action = self._action("Go to Time…", "Ctrl+G")
         self.statistics_action = self._action("Statistics", icon="statistics")
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
@@ -328,6 +332,7 @@ class LogViewerWindow(QMainWindow):
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.cursor_mode_one_action)
         self.view_menu.addAction(self.cursor_mode_two_action)
+        self.view_menu.addAction(self.go_to_time_action)
 
 
     def _build_extra_menus(self) -> None:
@@ -384,6 +389,7 @@ class LogViewerWindow(QMainWindow):
         self.cursor2_action.toggled.connect(self.graph.set_measuring)
         self.cursor_mode_one_action.triggered.connect(lambda: self.set_cursor_mode("one"))
         self.cursor_mode_two_action.triggered.connect(lambda: self.set_cursor_mode("two"))
+        self.go_to_time_action.triggered.connect(self._choose_go_to_time)
         self.statistics_action.triggered.connect(lambda: self.open_panel(self.statistics_dock))
         self.info_action.triggered.connect(lambda: self.open_panel(self.info_dock))
         self.signal_search_action.triggered.connect(self._open_signal_search)
@@ -473,7 +479,8 @@ class LogViewerWindow(QMainWindow):
         for action in self.graph_actions:
             action.setEnabled(loaded and not busy)
         self.signal_panel.setEnabled(loaded and not busy)
-        for action in (self.statistics_action, self.info_action, self.signal_search_action):
+        for action in (self.statistics_action, self.info_action, self.signal_search_action,
+                       self.go_to_time_action):
             action.setEnabled(loaded and not busy)
 
     # -- recent logs ---------------------------------------------------------------
@@ -838,6 +845,25 @@ class LogViewerWindow(QMainWindow):
         # Cursor 2 first: hiding it before cursor 1 moves keeps the trace on cursor 1.
         self.cursor2_action.setChecked(second)
         self.cursor1_action.setChecked(first)
+
+    def _choose_go_to_time(self) -> None:
+        """Ctrl+G: ask for a time and put cursor 1 there, with the view centred on it."""
+        view = self.view
+        if view is None:
+            return
+        dialog = GoToTimeDialog(self, self._binder, self.duration(), view.frames.start_time,
+                                view.origin_ns, self._go_to_text)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            self._go_to_text = dialog.text()
+            seconds = dialog.seconds()
+        finally:
+            dialog.deleteLater()
+        if not self.cursor1_action.isChecked():
+            self.cursor1_action.setChecked(True)  # shows cursor 1 through the graph
+        self.graph.go_to(seconds)
+        self._update_signal_values()
 
     def _on_failed(self, message: str) -> None:
         self._pending_workspace = None

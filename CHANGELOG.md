@@ -13,9 +13,13 @@ for the procedure.
 ### Added
 
 - **The chronological trace is back**, beside Fixed position (**Mode** on the filter bar): every frame in time order, and it opens at once even on very long logs. Moving cursor 1 selects the frame at it, and selecting a frame moves cursor 1. A workspace remembers the mode.
+- **Go to Time… (Ctrl+G)** in the View menu jumps cursor 1 to a time you type (seconds from the first frame, `HH:MM:SS.ffffff`, or `YYYY-MM-DD HH:MM:SS.ffffff`) and centres the graph on it; the trace follows.
+- **Hover a plot to read its value:** the tooltip shows the signal, the time under the mouse and the value held there (the named value and the number behind it for signals with a value table).
+- The graph toolbar now reads **t1** and **t2** beside Δt, for whichever cursors are shown.
 
 ### Changed
 
+- **Signal names sit inside each plot**, horizontally in its top-left corner and in the colour of its curve, instead of rotated along the left axis, so long names read in full.
 - **Workspaces saved by this version use format 4** (the trace mode is stored). CAN Toolbox 2.4 and older refuse to open them; this version still opens every older workspace.
 - Long logs open and filter faster, because the fixed-position trace is built in a fraction of the time.
 - A new filter or another trace mode collapses the rows you had expanded. **←** collapses a row (or goes from a signal back to its frame) and **→** expands it.

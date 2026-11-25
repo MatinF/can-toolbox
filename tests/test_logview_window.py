@@ -279,7 +279,7 @@ def test_graph_plots_signals_and_syncs_cursor_with_trace(window, log_files):
     window.cursor2_action.setChecked(True)
     assert window.graph.measuring
     window.graph._cursors[1][0].setValue(0.1)
-    assert "Δt = 0.074900 s" in window.graph.delta_label.text()
+    assert window.graph.delta_label.text() == "t1 = 0.025100 s   t2 = 0.100000 s   Δt = 0.074900 s"
     assert _value(panel, 0, 6) == "0"
     assert not panel.view.isColumnHidden(3) and not panel.view.isColumnHidden(6)
 
@@ -784,15 +784,16 @@ def test_line_width_setting_is_applied_to_the_curves(window, log_files, settings
     assert line_width(settings) == DEFAULT_LINE_WIDTH  # an unknown value falls back
 
 
-def test_lane_is_labelled_on_its_axis_with_the_full_name_as_tooltip(window, log_files):
+def test_lane_is_labelled_inside_the_lane_with_the_full_name_as_tooltip(window, log_files):
     _load(window, log_files[0])
     tree = window.signal_browser.tree
     window.plot_signal(tree.topLevelItem(0).child(0).data(0, Qt.ItemDataRole.UserRole))
     plot = window.graph._plots[0]
     assert plot.titleLabel.text == ""  # no title row: the lane is short
     axis = plot.getAxis("left")
-    assert "Rpm" in axis.labelText
-    assert axis.label.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
+    assert axis.labelText == ""  # the axis shows numbers only
+    assert window.graph._order[0].label.shown == "Rpm"
+    assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
 
 
 def test_expand_all_asks_before_decoding_a_huge_trace(window, log_files, monkeypatch):
@@ -1637,3 +1638,165 @@ def test_collapsing_under_a_selected_signal_does_not_move_cursor_1(window, log_f
     window.model.collapse(0)
     assert _selected(window) == (0, -1)
     assert window.graph.cursor_time[0] == pytest.approx(before)
+
+
+def _go_to_dialog(window, text="", *, duration=None, start_epoch=None):
+    from can_toolbox.ui.logview.dialogs import GoToTimeDialog
+
+    view = window.view
+    return GoToTimeDialog(
+        window, window._binder, window.duration() if duration is None else duration,
+        view.frames.start_time if start_epoch is None else start_epoch, view.origin_ns, text,
+    )
+
+
+def _press_ok(dialog):
+    from PySide6.QtWidgets import QDialogButtonBox
+
+    dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok).click()
+
+
+def test_go_to_time_dialog_accepts_seconds_and_wall_clock_times(window, log_files):
+    import datetime
+
+    _load(window, log_files[0])
+    view = window.view
+    assert view.frames.start_time > 0 and window.duration() == pytest.approx(1.0)
+    dialog = _go_to_dialog(window, "0,25")
+    _press_ok(dialog)
+    assert dialog.result() == dialog.DialogCode.Accepted and dialog.seconds() == pytest.approx(0.25)
+
+    moment = datetime.datetime.fromtimestamp(view.frames.start_time + view.origin_ns / 1e9 + 0.25)
+    for text in (moment.strftime("%H:%M:%S.%f"), moment.strftime("%Y-%m-%d %H:%M:%S.%f")):
+        dialog = _go_to_dialog(window, text)
+        _press_ok(dialog)
+        assert dialog.result() == dialog.DialogCode.Accepted
+        assert dialog.seconds() == pytest.approx(0.25, abs=1e-5)
+
+
+def test_go_to_time_dialog_stays_open_with_a_message_for_a_bad_time(window, log_files):
+    _load(window, log_files[0])
+    cases = {
+        "abc": "Not a time",
+        "": "Not a time",
+        "5": "outside the log",  # the log is 1 s long
+        "-0.5": "outside the log",
+        "1.000001": "outside the log",
+    }
+    for text, message in cases.items():
+        dialog = _go_to_dialog(window, text)
+        _press_ok(dialog)
+        assert dialog.result() != dialog.DialogCode.Accepted, text
+        assert message in dialog.error_label.text(), text
+    # The edge itself is a valid time.
+    dialog = _go_to_dialog(window, "1")
+    _press_ok(dialog)
+    assert dialog.result() == dialog.DialogCode.Accepted and dialog.seconds() == 1.0
+    # A wrong entry is corrected in place and the message goes.
+    dialog = _go_to_dialog(window, "7")
+    _press_ok(dialog)
+    assert dialog.error_label.text()
+    dialog.time_input.setText("0.5")
+    _press_ok(dialog)
+    assert dialog.result() == dialog.DialogCode.Accepted and not dialog.error_label.text()
+
+
+def test_go_to_time_dialog_says_when_the_log_has_no_start_time(window, log_files):
+    _load(window, log_files[0])
+    dialog = _go_to_dialog(window, "10:00:00", start_epoch=0.0)
+    _press_ok(dialog)
+    assert dialog.result() != dialog.DialogCode.Accepted and "no start time" in dialog.error_label.text()
+    dialog = _go_to_dialog(window, "0.5", start_epoch=0.0)  # seconds never need one
+    _press_ok(dialog)
+    assert dialog.result() == dialog.DialogCode.Accepted
+
+
+def test_go_to_time_dialog_error_is_translated(window, log_files):
+    _load(window, log_files[0])
+    window._binder.set_language("vi")
+    try:
+        dialog = _go_to_dialog(window, "nonsense")
+        _press_ok(dialog)
+        assert "Không đọc được thời điểm" in dialog.error_label.text()
+    finally:
+        window._binder.set_language("en")
+
+
+def test_go_to_time_is_a_ctrl_g_action_in_the_view_menu(window, log_files):
+    action = window.go_to_time_action
+    assert action.shortcut().toString() == "Ctrl+G" and action in window.view_menu.actions()
+    assert action.text() == "Go to Time…"
+    assert not action.isEnabled()  # no log yet
+    _load(window, log_files[0])
+    assert action.isEnabled()
+    window._binder.set_language("vi")
+    try:
+        assert action.text() == "Đi tới thời điểm…"
+    finally:
+        window._binder.set_language("en")
+
+
+def _answer_go_to(monkeypatch, text, *, asked=None):
+    """Make the Go to Time dialog answer ``text`` at once; ``asked`` collects what it offered."""
+    from can_toolbox.ui.logview.dialogs import GoToTimeDialog
+
+    def exec_(self):
+        if asked is not None:
+            asked.append(self.time_input.text())
+        self.time_input.setText(text)
+        self._accept()
+        return self.result()
+
+    monkeypatch.setattr(GoToTimeDialog, "exec", exec_)
+
+
+def test_go_to_time_moves_cursor_1_and_the_fixed_position_trace(window, log_files, monkeypatch):
+    _load(window, log_files[0])
+    assert window.filters.mode() == "fixed"
+    _answer_go_to(monkeypatch, "0.0251")
+    window.go_to_time_action.trigger()
+    assert window.graph.cursor_time[0] == pytest.approx(0.0251)
+    assert _cell(window, 0, 0) == "0.020000"  # every row shows its newest frame at or before the cursor
+    assert window.graph.delta_label.text() == "t1 = 0.025100 s"
+
+
+def test_go_to_time_selects_the_frame_at_or_before_the_time_in_chronological_mode(window, log_files, monkeypatch):
+    _chronological(window, log_files)
+    _answer_go_to(monkeypatch, "0.0251")
+    window.go_to_time_action.trigger()
+    assert window.graph.cursor_time[0] == pytest.approx(0.0251)
+    assert _selected(window) == (5, -1)  # 18FF0001x at 25 ms
+    _answer_go_to(monkeypatch, "0.0249")
+    window.go_to_time_action.trigger()
+    assert _selected(window) == (4, -1)
+
+
+def test_go_to_time_shows_cursor_1_again_and_updates_the_signal_values(window, log_files, monkeypatch):
+    from can_toolbox.canlog.refs import SignalRef
+
+    _load(window, log_files[0])
+    window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
+    window.cursor_mode_one_action.trigger()  # hides cursor 1
+    assert not window.cursor1_action.isChecked()
+    _answer_go_to(monkeypatch, "0.0251")
+    window.go_to_time_action.trigger()
+    assert window.cursor1_action.isChecked() and window.graph.cursor_mode() == "one"
+    assert _value(window.signal_panel, 0, 1) == "Park"  # frame 2 at 20 ms: Gear = 0
+    _answer_go_to(monkeypatch, "0.035")
+    window.go_to_time_action.trigger()
+    assert _value(window.signal_panel, 0, 1) == "Drive"  # frame 3 at 30 ms: Gear = 1
+
+
+def test_go_to_time_offers_the_last_answer_again_and_ignores_a_cancelled_dialog(window, log_files, monkeypatch):
+    from can_toolbox.ui.logview.dialogs import GoToTimeDialog
+
+    _load(window, log_files[0])
+    asked = []
+    _answer_go_to(monkeypatch, "0.3", asked=asked)
+    window.go_to_time_action.trigger()
+    window.go_to_time_action.trigger()
+    assert asked == ["", "0.3"]
+    before = window.graph.cursor_time[0]
+    monkeypatch.setattr(GoToTimeDialog, "exec", lambda self: self.DialogCode.Rejected)
+    window.go_to_time_action.trigger()
+    assert window.graph.cursor_time[0] == before
