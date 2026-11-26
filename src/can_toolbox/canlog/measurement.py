@@ -101,8 +101,7 @@ class Source:
         return () if self.channel_map is None else self.channel_map.merge_warnings(self._present_channels())
 
     def _present_channels(self) -> list[int]:
-        loaded = self.log.loaded_channels()
-        return loaded or [int(number) for number in np.unique(self.log.frames.channel)]
+        return sorted(self.log.channel_counts) or [int(number) for number in np.unique(self.log.frames.channel)]
 
     def frames(self) -> FrameTable:
         """The frames with destination channels, not shifted in time; ``log.frames`` itself without a mapping."""

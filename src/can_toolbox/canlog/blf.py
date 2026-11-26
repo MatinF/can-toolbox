@@ -74,8 +74,6 @@ OBJECT_TYPE_NAMES = {
 
 ProgressCallback = Callable[[int, int], None]
 CancelCallback = Callable[[], bool]
-# Receives every scanned chunk with all channels, before any channel selection.
-ChunkSink = Callable[[FrameTable], None]
 
 
 class BlfError(RuntimeError):
@@ -200,16 +198,11 @@ def read_blf(
     path: Path,
     progress: ProgressCallback | None = None,
     cancel: CancelCallback | None = None,
-    *,
-    channels: frozenset[int] | None = None,
-    sink: ChunkSink | None = None,
 ) -> tuple[FrameTable, BlfInfo]:
     """Read every CAN, CAN FD and CAN error frame of ``path`` in file order.
 
     ``progress(done_bytes, total_bytes)`` reports file position; ``cancel()``
-    returning true raises :class:`ReadCancelled`. ``channels`` keeps only those
-    channels in the returned table (``None`` keeps all); ``sink`` still receives
-    every scanned chunk with all channels, so a caller can count the whole file.
+    returning true raises :class:`ReadCancelled`.
     """
     path = Path(path)
     total = path.stat().st_size
@@ -219,7 +212,6 @@ def read_blf(
     pending: list[bytes] = []
     pending_size = 0
     tail = b""
-    wanted = None if channels is None else np.asarray(sorted(channels), np.int64)
 
     with open(path, "rb") as stream, ThreadPoolExecutor(_INFLATE_WORKERS, "blf-inflate") as pool:
         info, header_size = _read_header(stream, path)
@@ -235,12 +227,6 @@ def read_blf(
             pending_size = 0
             table, consumed = _scan_buffer(buffer, info.start_time, skipped, path, markers)
             tail = buffer[consumed:].tobytes()
-            if not len(table):
-                return
-            if sink is not None:
-                sink(table)
-            if wanted is not None:
-                table = table.take(np.isin(table.channel, wanted))
             if len(table):
                 chunks.append(table)
 

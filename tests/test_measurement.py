@@ -225,7 +225,7 @@ def test_cancel_stops_a_build():
         Measurement((Source(a), Source(b))).build(cancel=lambda: True)
 
 
-def test_channel_map_lookup_and_sources_for():
+def test_channel_map_lookup():
     mapping = ChannelMapSet("swap", (ChannelPair(1, 3), ChannelPair(3, 1), ChannelPair(2, 2)))
     assert [mapping.destination(number) for number in (0, 1, 2, 3, 4, 300)] == [0, 3, 2, 1, 4, 300]
     assert not mapping.is_identity() and ChannelMapSet("same", (ChannelPair(2, 2),)).is_identity()
@@ -234,10 +234,6 @@ def test_channel_map_lookup_and_sources_for():
     assert lut is mapping.lut()  # cached per set
     column = np.array([1, 2, 3, 4, 0], np.uint16)
     assert mapping.apply(column).tolist() == [3, 2, 1, 4, 0] and column.tolist() == [1, 2, 3, 4, 0]
-    # Reading CAN 1 and 4 means reading logged channels 3 and 4; logged 1 lands on 3.
-    assert mapping.sources_for(frozenset({1, 4})) == frozenset({3, 4})
-    assert mapping.sources_for(frozenset({3})) == frozenset({1})
-    assert ChannelMapSet("none").sources_for(frozenset({2, 5})) == frozenset({2, 5})
 
 
 def test_merge_order_rejects_bad_bounds():

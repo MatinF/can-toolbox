@@ -131,11 +131,3 @@ class ChannelMapSet:
                 f"{', '.join(names[:-1])} and {names[-1]} are all")
             warnings.append(f"{listed} shown as CAN {destination}")
         return tuple(warnings)
-
-    def sources_for(self, destinations: frozenset[int]) -> frozenset[int]:
-        """Logged channels whose frames land on ``destinations``: what ``open_log(channels=...)`` must read."""
-        moved = {pair.source for pair in self.pairs}
-        return frozenset(
-            {pair.source for pair in self.pairs if pair.destination in destinations}
-            | {channel for channel in destinations if channel not in moved}
-        )

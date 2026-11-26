@@ -70,7 +70,7 @@ def _two_bus_log():
     return _log("two.blf", messages, EPOCH)
 
 
-def test_a_source_reports_the_merges_of_its_loaded_channels_and_a_build_carries_them():
+def test_a_source_reports_the_merges_of_its_channels_and_a_build_carries_them():
     log = _two_bus_log()
     source = Source(log, channel_map=ChannelMapSet("m", _pairs((1, 2))))
     assert source.channel_merges() == {2: (1, 2)}
@@ -143,13 +143,6 @@ def test_signal_export_decodes_with_a_dbc_scoped_to_the_destination(tmp_path, bl
     assert run_export(view, job, log_callback=lambda _line: None).frames == 5
     scenario = loadmat(tmp_path / "sig" / "cut.mat", simplify_cells=True)["Scenario"]
     assert np.atleast_1d(scenario["Engine"]["Rpm"]["Data"]).tolist() == [2000.0] * 5
-
-
-def test_the_channels_to_read_come_from_the_destinations_the_user_chose():
-    mapping = ChannelMapSet("m", _pairs((1, 3), (3, 1)))
-    assert mapping.sources_for(frozenset({3})) == frozenset({1})
-    assert mapping.sources_for(frozenset({1, 4})) == frozenset({3, 4})
-    assert ChannelMapSet("none").sources_for(frozenset({2})) == frozenset({2})
 
 
 def test_a_workspace_keeps_mapping_sets_and_rejects_bad_ones(tmp_path):

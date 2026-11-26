@@ -331,7 +331,7 @@ def test_channel_counts_are_sorted_and_skip_empty_channels():
     assert list(counts) == [0, 1, 3]
 
 
-def test_open_log_with_channels_matches_filtering_the_full_table(tmp_path):
+def test_open_log_reads_every_channel_of_a_blf(tmp_path):
     from can_toolbox.canlog.blf_writer import write_blf
 
     path = tmp_path / "two_buses.blf"
@@ -342,13 +342,9 @@ def test_open_log_with_channels_matches_filtering_the_full_table(tmp_path):
     ])
     write_blf(path, table)
     full = open_log(path)
-    for wanted in (frozenset({1}), frozenset({2, 3}), frozenset({9})):
-        some = open_log(path, channels=wanted)
-        expected = full.frames.take(np.isin(full.frames.channel, sorted(wanted)))
-        assert some.frames.time_ns.tolist() == expected.time_ns.tolist()
-        assert some.frames.arbitration_id.tolist() == expected.arbitration_id.tolist()
-        assert some.frames.channel.tolist() == expected.channel.tolist()
-        assert some.channel_counts == full.channel_counts == {1: 10, 2: 10, 3: 10}
+    assert len(full.frames) == 30
+    assert full.channel_counts == {1: 10, 2: 10, 3: 10}
+    assert sorted(set(full.frames.channel.tolist())) == [1, 2, 3]
     assert not hasattr(full, "cached")
 
 
