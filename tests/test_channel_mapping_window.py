@@ -161,35 +161,6 @@ def test_renaming_follows_and_deleting_releases_the_logs_using_a_set(window, log
     assert entry.mapping is None and _trace_channels(window) == {"1", "2"}
 
 
-def test_the_channels_dialog_speaks_of_destinations_and_reads_the_logged_ones(window, log_files, monkeypatch):  # noqa: F811
-    from can_toolbox.ui.logview import window as window_module
-
-    labels = []
-
-    class Pick(window_module.ChannelDialog):
-        def exec(self):
-            labels.append({number: box.text() for number, box in self.boxes.items()})
-            for number, box in self.boxes.items():
-                box.setChecked(number == 3)
-            return QDialog.DialogCode.Accepted
-
-    monkeypatch.setattr(window_module, "ChannelDialog", Pick)
-    _load(window, log_files[0])
-    entry = window.logs.active
-    window.apply_mapping_sets([SWAP])
-    window.set_source_mapping(entry, "swap")
-    _settled(window)
-
-    window.choose_channels(entry)
-    assert sorted(labels[0]) == [2, 3] and "CAN 3 (logged as 1)" in labels[0][3]
-    assert labels[0][2].startswith("CAN 2") and "logged as" not in labels[0][2]
-    _settled(window)
-    # Showing only CAN 3 reads only the channel logged as 1, and shows it as CAN 3.
-    assert entry.log.channels == frozenset({1})
-    assert window.channel_choices[entry.path] == frozenset({3})
-    assert _trace_channels(window) == {"3"} and _catalog_channels(window) == {3}
-
-
 def test_channel_mapping_is_saved_in_the_workspace_and_cleared_by_a_new_one(window, log_files, tmp_path):  # noqa: F811
     _load(window, log_files[0])
     window.apply_mapping_sets([TO3])

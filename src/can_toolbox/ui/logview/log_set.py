@@ -79,20 +79,9 @@ class LogEntry(ViewState):
     def name(self) -> str:
         return Path(self.path).name
 
-    def file_channels(self) -> list[int]:
-        """Bus channels the file holds, loaded or not."""
-        counts = getattr(self.log, "channel_counts", None) or {}
-        return sorted(number for number in counts if number) or self.channels()
-
-    def is_channel_subset(self) -> bool:
-        return getattr(self.log, "channels", None) is not None and self.channels() != self.file_channels()
-
     def channel_summary(self) -> str:
-        """``1, 3`` when every channel is loaded, ``1, 3 of 6`` when some were left out."""
-        loaded = ", ".join(str(channel) for channel in self.channels()) or "-"
-        if not self.is_channel_subset():
-            return loaded
-        return f"{loaded} / {len(self.file_channels())}"
+        """The channels with frames, e.g. ``1, 3``; ``-`` when there is none."""
+        return ", ".join(str(channel) for channel in self.channels()) or "-"
 
 
 class LogSet(QObject):

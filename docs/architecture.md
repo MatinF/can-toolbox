@@ -8,7 +8,7 @@ CAN Toolbox is a GUI-only PySide6 app. The application window is the log viewer;
 |---|---|
 | `app_paths.py` | Resource lookup (source or PyInstaller bundle) and the folder searched for user configuration |
 | `canlog/table.py` | `FrameTable`: columnar frames (time, ID, channel, DLC, flags) with one flat payload buffer |
-| `canlog/blf.py`, `reader.py`, `csv_log.py` | Compiled BLF reader, the CSV reader and `open_log` for BLF, ASC, MF4, TRC, candump and CSV, with channel selection |
+| `canlog/blf.py`, `reader.py`, `csv_log.py` | Compiled BLF reader, the CSV reader and `open_log` for BLF, ASC, MF4, TRC, candump and CSV, every channel |
 | `canlog/warmup.py` | The Numba warm-up run after the window shows |
 | `canlog/decode.py` | `MessageCodec`: vectorized DBC signal decoding, multiplexers included |
 | `canlog/signals.py` | `SignalSource`: catalog of decodable messages per channel and cached per-message decode into `SignalSeries` (time, values, unit, value table) |
@@ -53,7 +53,7 @@ The `classic-v067` pipeline matches same-relative-path files first, then conside
 
 `read_blf` follows python-can's `BLFReader` object layout (CAN_MESSAGE, CAN_MESSAGE2, CAN_FD_MESSAGE, CAN_FD_MESSAGE_64, CAN_ERROR_EXT) but scans decompressed containers with a Numba kernel (about 13 times faster on a synthetic 1M-frame log). Remote frames carry no payload, like python-can. Other object types (markers, app text, LIN, Ethernet) are counted in `BlfInfo.skipped_objects` and reported, never silently lost. Kernels release the GIL; Numba caches compiled code on disk from a source checkout, while the frozen exe compiles them in `warm_up()` on a background `Task` once the window shows (`CAN_TOOLBOX_WARM_UP=0` turns it off; tests do). zlib containers inflate on a small thread pool (zlib releases the GIL) and are scanned strictly in file order, so objects straddling containers and the output stay as before. ASC goes through python-can.
 
-`open_log(path, channels=...)` always reads the file and keeps only the chosen channels in the returned table, while `LogFile.channel_counts` always covers the whole file. There is no on-disk frame cache: it was removed after 2.4.0 because reading the file is fast enough. `app_paths.remove_legacy_cache()` deletes the folder 2.4 wrote (`legacy_cache_directory()`), once per session on a background `Task`; drop it in a later release. The window loads the channels with a DBC unless the user chose others (`channel_choices`, saved in the workspace's `channels`); a new DBC set reloads logs that follow that default.
+`open_log(path)` reads the file with every channel and `LogFile.channel_counts` counts the frames per channel. There is no on-disk frame cache: it was removed after 2.4.0 because reading the file is fast enough. `app_paths.remove_legacy_cache()` deletes the folder 2.4 wrote (`legacy_cache_directory()`), once per session on a background `Task`; drop it in a later release. A new DBC set is attached to the logs in memory; no log is read again for it. A workspace's old `channels` list is reported in `Workspace.legacy_channels` and ignored.
 
 `MessageCodec.decode` extracts all requested signals of one message for many frames at once. It reproduces `cantools.Message.decode(..., decode_choices=False, allow_truncated=False)`: a short frame or an undefined multiplexer value drops the whole frame for that message. `tests/test_canlog.py` and `tests/test_blf_engine_equivalence.py` hold python-can, cantools and the former per-frame converter as oracles.
 

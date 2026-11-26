@@ -24,7 +24,7 @@ for the procedure.
 
 - **Signal condition filter** in the trace: type `EngSpeed > 3000` or `GearLock == "LOCKED"` in the new field of the filter bar (combine with `and`, `or`, `not` and brackets; prefix `CAN2::` or `Message.` to pick one signal) and press Enter. Only frames that carry the signal and meet the condition stay; errors are shown at the field, and the condition is saved in the workspace.
 
-- **Bitrates** per channel (**Measurement → Bitrates…**, also a button in **Channels…**). A DBC that carries the database attributes `Baudrate` / `BaudrateCANFD` supplies them; what you type wins, and an empty cell falls back to the DBC. A DBC value outside 10–1000 kbit/s (10–15000 for the data phase) is ignored and explained in **Log Info**. Workspaces store the bitrates you typed.
+- **Bitrates** per channel (**Measurement → Bitrates…**). A DBC that carries the database attributes `Baudrate` / `BaudrateCANFD` supplies them; what you type wins, and an empty cell falls back to the DBC. A DBC value outside 10–1000 kbit/s (10–15000 for the data phase) is ignored and explained in **Log Info**. Workspaces store the bitrates you typed.
 
 - **Channel statistics.** **Statistics** has a **Channels** tab: frames, average and peak frames/s, error, remote, CAN FD and BRS frames, first and last time, and an estimated bus load (average and busiest second) per channel whose bitrate is known. The load follows ISO 11898-1 bit counts with stuffing; retransmissions and error frames are not in a log, so it is an estimate. It counts every frame of the log, whatever the trace filter says.
 
@@ -36,6 +36,8 @@ for the procedure.
 - **Stored Y ranges:** right-click a signal (or a one-lane group) in the list, or right-click its lane in the graph, → **Y Range** to choose **Auto** or **Fixed…**, **Store Current Scaling**, **Restore** the stored range, or **Fit Y Including Fixed**. **View → Default All Y** sets every lane back to Auto and keeps the stored ranges. **Fit Y** leaves fixed lanes alone, and the workspace saves each mode and range.
 
 ### Changed
+
+- **Logs load every channel again; Channels… is gone.** A workspace's old channel choice is ignored and noted in **Log Info**; use the trace channel filter or Export's channel options to narrow down. Assigning a DBC no longer reads a log again.
 
 - **Statistics opens in two tabs,** **Messages** (the table it always had) and **Channels**.
 

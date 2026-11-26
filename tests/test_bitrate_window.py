@@ -125,21 +125,6 @@ def test_the_dialog_keeps_a_wrong_entry_open_with_a_message(app, settings, legac
         _close(app, viewer)
 
 
-def test_the_channel_dialog_offers_the_bitrates_button(app, settings, legacy, tmp_path, log_files):
-    from can_toolbox.ui.logview.dialogs import ChannelDialog
-
-    viewer = _window(app, settings, legacy, tmp_path, log_files)
-    try:
-        opened = []
-        dialog = ChannelDialog(viewer, viewer._binder, "x.blf", {1: 3}, None, None, None,
-                               on_bitrates=lambda: opened.append(True))
-        dialog.bitrates_button.click()
-        assert opened == [True]
-        assert ChannelDialog(viewer, viewer._binder, "x.blf", {1: 3}, None, None).bitrates_button is None
-    finally:
-        _close(app, viewer)
-
-
 def test_bitrates_are_saved_in_the_workspace_and_new_workspace_clears_them(app, settings, legacy, tmp_path,
                                                                            log_files):
     from can_toolbox.canlog.workspace import load_workspace

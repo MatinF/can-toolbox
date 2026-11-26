@@ -27,6 +27,7 @@ FORMAT = "can-toolbox-workspace"
 #    active log is the only enabled source.
 # 7: markers, pinned events and the trace reference (phase A); signal condition, lane layout and Y
 #    ranges (phase B); bus bitrates (phase C). Files without these blocks open with none.
+#    7 (2.6): sources no longer store channels; older choices are reported and ignored.
 VERSION = 7
 TRACE_MODES = ("chronological", "fixed")
 # The values of ``measurement.MergeMode`` (that module needs the engine stack, this one must not).
@@ -120,8 +121,6 @@ class SourceEntry:
     offset_ns: int = 0
     # A name in ``Workspace.mapping_sets``; None: channels as logged.
     mapping: str | None = None
-    # The destination channels the user chose to load; None: the default.
-    channels: tuple[int, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -156,6 +155,9 @@ class Workspace:
     reference: EventKey | None = None
     # Remarks made while reading the file (not part of the workspace itself); the window shows them.
     notes: tuple[str, ...] = field(default=(), compare=False)
+    # (source path, channels) an older file chose; never applied (every channel loads). ``save_workspace`` writes
+    # them back only for a workspace object that carries them; the window never sets this, so its saves drop them.
+    legacy_channels: tuple[tuple[str, tuple[int, ...]], ...] = field(default=(), compare=False)
 
 
 def _signal_data(plotted: PlottedSignal) -> dict:
@@ -304,6 +306,7 @@ def _read_pins(items, base: Path) -> tuple[EventKey, ...]:
 def save_workspace(path: Path, workspace: Workspace) -> Path:
     path = Path(path)
     base = path.resolve().parent
+    legacy = dict(workspace.legacy_channels)
     data = {
         "format": FORMAT,
         "version": VERSION,
@@ -315,7 +318,7 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
                     "enabled": source.enabled,
                     "offset_ns": source.offset_ns,
                     "mapping": source.mapping,
-                    "channels": None if source.channels is None else sorted(int(n) for n in source.channels),
+                    **({"channels": list(legacy[source.path])} if source.path in legacy else {}),
                 }
                 for source in workspace.sources
             ],
@@ -378,9 +381,17 @@ def _read_offset(value, file: str) -> int:
     return offset
 
 
+def _legacy_channels(file: str, channels) -> tuple[tuple[str, tuple[int, ...]], str]:
+    """The (path, sorted channels) an older file chose for ``file`` and the note saying they are ignored."""
+    chosen = tuple(sorted(int(number) for number in channels))
+    listed = "CAN " + ", ".join(str(number) for number in chosen)
+    return (file, chosen), (f"{Path(file).name}: the channel choice of an older version ({listed}) is ignored; "
+                            "every channel is loaded")
+
+
 def _read_measurement(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], str, tuple[ChannelMapSet, ...],
-                                                       tuple[str, ...]]:
-    """Version 6: the ``measurement`` block."""
+                                                       tuple[str, ...], tuple[tuple[str, tuple[int, ...]], ...]]:
+    """Version 6: the ``measurement`` block; a source's ``channels`` (before 2.6) is only reported."""
     block = data.get("measurement", {})
     if not isinstance(block, dict):
         raise TypeError("the measurement must be an object")
@@ -392,6 +403,7 @@ def _read_measurement(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], 
     known = {mapping.name for mapping in sets}
     sources: list[SourceEntry] = []
     notes: list[str] = []
+    legacy: list[tuple[str, tuple[int, ...]]] = []
     for item in block.get("sources", []):
         file = _resolve(str(item["path"]), base)
         if not file:
@@ -401,14 +413,17 @@ def _read_measurement(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], 
             notes.append(f"{Path(file).name}: channel mapping '{mapping}' not found; the log opens without mapping")
             mapping = None
         channels = item.get("channels")
+        if channels is not None:
+            chosen, note = _legacy_channels(file, channels)
+            legacy.append(chosen)
+            notes.append(note)
         sources.append(SourceEntry(
             path=file, enabled=bool(item.get("enabled", True)), offset_ns=_read_offset(item.get("offset_ns", 0), file),
             mapping=None if mapping is None else str(mapping),
-            channels=None if channels is None else tuple(sorted(int(number) for number in channels)),
         ))
     if len({str(Path(source.path)).casefold() for source in sources}) != len(sources):
         raise ValueError("a log is listed twice")
-    return tuple(sources), merge_mode, sets, tuple(notes)
+    return tuple(sources), merge_mode, sets, tuple(notes), tuple(legacy)
 
 
 def _read_bitrates(data: dict) -> tuple[tuple[int, Bitrate], ...]:
@@ -429,8 +444,9 @@ def _read_bitrates(data: dict) -> tuple[tuple[int, Bitrate], ...]:
     return tuple(sorted(result, key=lambda entry: entry[0]))
 
 
-def _read_old_logs(data: dict, base: Path) -> tuple[SourceEntry, ...]:
-    """Versions 1-5: ``logs`` (or the single ``log``), the ``active`` one and per-log ``channels``."""
+def _read_old_logs(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], tuple[str, ...],
+                                                    tuple[tuple[str, tuple[int, ...]], ...]]:
+    """Versions 1-5: ``logs`` (or the single ``log``) and the ``active`` one; per-log ``channels`` are only reported."""
     # Version 1 and 2 hold a single log; version 3 holds a list.
     logs = tuple(_resolve(str(item), base) for item in data.get("logs", []) if str(item))
     log = _resolve(str(data.get("log", "")), base)
@@ -438,13 +454,18 @@ def _read_old_logs(data: dict, base: Path) -> tuple[SourceEntry, ...]:
         logs = (log,)
     active = max(0, min(int(data.get("active", 0)), max(len(logs) - 1, 0)))
     chosen = {
-        str(Path(_resolve(str(item["log"]), base))): tuple(sorted(int(number) for number in item["channels"]))
-        for item in data.get("channels", [])
+        str(Path(_resolve(str(item["log"]), base))): item["channels"] for item in data.get("channels", [])
     }
-    return tuple(
-        SourceEntry(path=file, enabled=index == active, channels=chosen.get(str(Path(file))))
-        for index, file in enumerate(logs)
-    )
+    sources = tuple(SourceEntry(path=file, enabled=index == active) for index, file in enumerate(logs))
+    legacy: list[tuple[str, tuple[int, ...]]] = []
+    notes: list[str] = []
+    for source in sources:
+        channels = chosen.get(str(Path(source.path)))
+        if channels is not None:
+            choice, note = _legacy_channels(source.path, channels)
+            legacy.append(choice)
+            notes.append(note)
+    return sources, tuple(notes), tuple(legacy)
 
 
 def load_workspace(path: Path) -> Workspace:
@@ -460,9 +481,10 @@ def load_workspace(path: Path) -> Workspace:
         raise WorkspaceError(f"{path.name} was saved by a newer CAN Toolbox (version {data.get('version')})")
     try:
         if int(data.get("version", 0)) >= 6:
-            sources, merge_mode, mapping_sets, notes = _read_measurement(data, base)
+            sources, merge_mode, mapping_sets, notes, legacy = _read_measurement(data, base)
         else:
-            sources, merge_mode, mapping_sets, notes = _read_old_logs(data, base), "date_time", (), ()
+            sources, notes, legacy = _read_old_logs(data, base)
+            merge_mode, mapping_sets = "date_time", ()
         trace = data.get("trace", {})
         graph = data.get("graph", {})
         # An unknown or missing mode (a file from 2.4) opens in fixed position.
@@ -512,6 +534,7 @@ def load_workspace(path: Path) -> Workspace:
             pins=_read_pins(trace["pins"], base) if "pins" in trace else (),
             reference=_read_pins([trace["reference"]], base)[0] if trace.get("reference") is not None else None,
             notes=notes,
+            legacy_channels=legacy,
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise WorkspaceError(f"Workspace {path.name} has an invalid entry: {exc}") from exc

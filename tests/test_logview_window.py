@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import time
-from pathlib import Path
 
 import numpy as np
 import pytest
@@ -1193,102 +1192,83 @@ def test_snapping_never_pulls_a_cursor_off_screen_or_onto_the_other(window, log_
     assert not graph.step_sample(forward=True) and graph.cursor_time[0] == pytest.approx(0.09)
 
 
-# -- channel choice, old cache cleanup and warm-up --------------------------------------------
+# -- every channel loads, old cache cleanup and warm-up ---------------------------------------
 
 
 def _scope_dbc(window, log_files, channel):
     window.dbc_assignments = [(str(log_files[1]), channel)]
 
 
-def test_a_log_loads_only_the_channels_that_have_a_dbc(window, log_files, tmp_path, legacy, app):
-    _scope_dbc(window, log_files, 1)
+def _trace_channels(window) -> set[str]:
+    return {_cell(window, row, 1) for row in range(window.model.rowCount())}
+
+
+def test_a_log_loads_every_channel_whatever_the_dbc_covers(window, log_files):
+    _scope_dbc(window, log_files, 2)
     _load(window, log_files[0])
     entry = window.logs.active
-    assert set(window.view.frames.channel.tolist()) == {1}
-    assert len(window.view.frames) == 41  # the error frame is on channel 1 too
-    assert entry.is_channel_subset() and entry.channel_summary() == "1 / 2"
-    assert "channels 1 / 2 loaded" in window.status_label.text()
-    assert "Channels: 1 / 2" in window.info.toPlainText()
-    assert window.logs.active.log.channel_counts == {1: 41, 2: 40}
-
-    window.set_channel_choice(entry, frozenset({1, 2}))
-    wait_until(lambda: not window.is_busy() and len(window.view.frames) == 81)
     assert set(window.view.frames.channel.tolist()) == {1, 2}
-    assert "frame cache" not in window.info.toPlainText()
-    assert not window.logs.active.is_channel_subset()
-
-    window.save_workspace(tmp_path / "chosen.json")
-    saved = tmp_path / "chosen.cantoolbox.json"
-    stored = json.loads(saved.read_text(encoding="utf-8"))["measurement"]["sources"]
-    assert [(Path(source["path"]).name, source["channels"]) for source in stored] == [("drive.blf", [1, 2])]
-    other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
-    try:
-        other.open_workspace(saved)
-        wait_until(lambda: not other.is_busy() and other.view is not None)
-        assert len(other.view.frames) == 81
-    finally:
-        other.wait_for_workers()
-        other.close()
-        other.deleteLater()
-        app.processEvents()
+    assert len(window.view.frames) == 81
+    assert _trace_channels(window) == {"1", "2"}
+    assert entry.channel_summary() == "1, 2"
+    assert "Channels:" not in window.info.toPlainText()
+    assert "loaded" not in window.status_label.text()
+    assert entry.log.channel_counts == {1: 41, 2: 40}
 
 
-def test_a_workspace_without_channels_loads_the_default(window, log_files, tmp_path):
-    _scope_dbc(window, log_files, 2)
+def test_a_dbc_assigned_after_opening_does_not_read_the_log_again(window, log_files):
+    window.dbc_assignments = []
     _load(window, log_files[0])
-    window.save_workspace(tmp_path / "plain.json")
-    saved = tmp_path / "plain.cantoolbox.json"
+    log = window.logs.active.log
+    assert not window.view.database.assignments
+    assert {entry.channel for entry in window.source.catalog()} == set()
+    _scope_dbc(window, log_files, 1)
+    window.apply_databases()
+    wait_until(lambda: not window.is_busy() and not window.is_decoding())
+    assert window.logs.active.log is log
+    assert len(window.view.frames) == 81
+    assert [assignment.channel for assignment in window.view.database.assignments] == [1]
+    assert {entry.channel for entry in window.source.catalog()} == {1}
+
+
+def test_a_workspace_channel_choice_of_an_older_version_is_ignored_and_not_saved_again(window, log_files, tmp_path):
+    _load(window, log_files[0])
+    window.save_workspace(tmp_path / "old.json")
+    saved = tmp_path / "old.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert [source["channels"] for source in data["measurement"]["sources"]] == [None]
-    del data["measurement"]["sources"][0]["channels"]
+    assert "channels" not in data["measurement"]["sources"][0]
+    data["version"] = 6
+    data["measurement"]["sources"][0]["channels"] = [1]
     saved.write_text(json.dumps(data), encoding="utf-8")
+
     window.open_workspace(saved)
     wait_until(lambda: not window.is_busy() and window.view is not None)
-    assert set(window.view.frames.channel.tolist()) == {2}
+    assert set(window.view.frames.channel.tolist()) == {1, 2}
+    assert "is ignored; every channel is loaded" in window.info.toPlainText()
+    assert "CAN 1" in window.info.toPlainText()
+    window.save_workspace(tmp_path / "again.json")
+    stored = json.loads((tmp_path / "again.cantoolbox.json").read_text(encoding="utf-8"))
+    assert "channels" not in stored["measurement"]["sources"][0]
 
 
-def test_a_new_dbc_scope_reloads_logs_that_follow_the_default(window, log_files):
+def test_the_logs_menu_has_no_channels_action(window, log_files, monkeypatch):
+    from PySide6.QtWidgets import QMenu
+
+    from can_toolbox.ui.logview import logs_panel as logs_panel_module
+
+    texts = []
+
+    class ListingMenu(QMenu):
+        def exec(self, *_args):
+            texts.extend(action.text() for action in self.actions())
+            return None
+
+    monkeypatch.setattr(logs_panel_module, "QMenu", ListingMenu)
     _load(window, log_files[0])
-    assert len(window.view.frames) == 81
-    _scope_dbc(window, log_files, 2)
-    window.apply_databases()
-    wait_until(lambda: not window.is_busy() and len(window.view.frames) == 40)
-    assert set(window.view.frames.channel.tolist()) == {2}
-
-
-def test_channel_dialog_reports_the_default_as_no_choice(window, app):
-    from can_toolbox.ui.logview.dialogs import ChannelDialog, default_channels
-
-    assert default_channels([]) is None
-    assert default_channels([("a.dbc", 0), ("b.dbc", 2)]) is None
-    assert default_channels([("a.dbc", 2)]) == frozenset({0, 2})
-    dialog = ChannelDialog(window, window._binder, "drive.blf", {1: 41, 2: 40}, frozenset({1}),
-                           frozenset({0, 1}))
-    try:
-        assert dialog.boxes[1].isChecked() and not dialog.boxes[2].isChecked()
-        assert dialog.choice() is None
-        dialog.all_button.click()
-        assert dialog.choice() == frozenset({1, 2})
-        dialog.boxes[1].setChecked(False)
-        dialog.boxes[2].setChecked(False)
-        dialog._accept()
-        assert dialog.result() != dialog.DialogCode.Accepted and dialog.error_label.text()
-        dialog.default_button.click()
-        assert dialog.checked() == frozenset({1})
-    finally:
-        dialog.deleteLater()
-
-
-def test_export_dialog_says_which_channels_it_exports(window, log_files, tmp_path):
-    from can_toolbox.ui.logview.export_dialog import ExportDialog
-
-    dialog = ExportDialog(window, window._binder, settings=window._settings, duration=1.0, cursors=None,
-                          filtered_count=1, total_count=1, folder=str(tmp_path), base_name="cut",
-                          loaded_channels="1 / 2")
-    try:
-        assert "1 / 2" in dialog.channels_note.text()
-    finally:
-        dialog.deleteLater()
+    window.logs_panel.table.selectRow(0)
+    window.logs_panel._show_menu(window.logs_panel.table.rect().center())
+    assert texts and not any("Channels" in text for text in texts)
+    assert any("Reload" in text for text in texts)
 
 
 def test_settings_dialog_has_no_cache_widgets(window, app):
@@ -1309,18 +1289,6 @@ def test_settings_dialog_has_no_cache_widgets(window, app):
     finally:
         dialog.deleteLater()
     assert not [name for name in vars(settings_dialog) if "cache" in name.lower() and not name.startswith("__")]
-
-
-def test_a_log_reopens_with_another_channel_choice_from_the_file(window, log_files):
-    _load(window, log_files[0])
-    entry = window.logs.active
-    assert len(window.view.frames) == 81
-    window.set_channel_choice(entry, frozenset({2}))
-    wait_until(lambda: not window.is_busy() and len(window.view.frames) == 40)
-    assert set(window.view.frames.channel.tolist()) == {2}
-    window.set_channel_choice(window.logs.active, frozenset({1, 2}))
-    wait_until(lambda: not window.is_busy() and len(window.view.frames) == 81)
-    assert window.logs.active.log.channel_counts == {1: 41, 2: 40}
 
 
 def _fake_cache(root):
@@ -1376,16 +1344,20 @@ def test_kernels_warm_up_after_the_window_shows(window, monkeypatch, app, tmp_pa
     assert "warm-up failed" not in window.info.toPlainText()
 
 
-def test_a_dbc_change_reloads_logs_but_keeps_the_active_one(window, log_files, tmp_path):
+def test_a_dbc_change_keeps_every_log_as_read_and_the_active_one(window, log_files, tmp_path):
     second = tmp_path / "second.blf"
     second.write_bytes(log_files[0].read_bytes())
     _load(window, log_files[0])
     window.open_log(str(second))
     wait_until(lambda: not window.is_busy() and len(window.logs) == 2)
     window.logs.set_active(window.logs.entries[0])
+    read = [entry.log for entry in window.logs]
     _scope_dbc(window, log_files, 2)
     window.apply_databases()
-    wait_until(lambda: not window.is_busy() and all(len(entry.view.frames) == 40 for entry in window.logs))
+    wait_until(lambda: not window.is_busy() and not window.is_decoding())
+    assert [entry.log for entry in window.logs] == read
+    assert all(len(entry.view.frames) == 81 for entry in window.logs)
+    assert all([a.channel for a in entry.view.database.assignments] == [2] for entry in window.logs)
     assert window.logs.active is window.logs.entries[0]
     assert window.logs.active.name == "drive.blf"
 
@@ -1398,7 +1370,7 @@ def test_a_dbc_change_during_a_load_reaches_that_log(window, log_files):
     window._queue.clear()
     _scope_dbc(window, log_files, 0)
     wait_until(lambda: not window.is_busy() and window.view is not None and len(window.view.frames) == 81)
-    assert window.logs.active.log.channels is None
+    assert [assignment.channel for assignment in window.view.database.assignments] == [0]
 
 
 def test_closing_waits_for_a_running_warm_up(window, monkeypatch, app):
@@ -1841,7 +1813,6 @@ def _fill_workspace(window, log_files):
     window.filters.filter_input.setText("engine")
     window.filters.filter_input.returnPressed.emit()
     window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
-    window.channel_choices = {str(log_files[0]): frozenset({1})}
 
 
 def test_a_fresh_window_is_clean_and_every_kind_of_edit_makes_it_dirty(window, log_files, tmp_path):
@@ -1895,7 +1866,7 @@ def test_new_workspace_empties_the_session(window, log_files, ask, tmp_path):
     assert ask.asked == 0
     assert window.view is None and len(window.logs) == 0 and window.log_path == ""
     assert window.signals.entries() == [] and window.model.rowCount() == 0
-    assert window.dbc_assignments == [] and window.channel_choices == {}
+    assert window.dbc_assignments == []
     assert json.loads(window._settings.value("logview/dbc_assignments", type=str)) == []
     assert window.filters.filter_input.text() == "" and window.filters.direction_input.currentData() == "all"
     assert window.filters.mode() == "fixed" and window.filters.time_mode() == "relative"

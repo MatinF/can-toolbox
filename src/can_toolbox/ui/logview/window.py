@@ -38,10 +38,8 @@ from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
     LOG_SUFFIXES,
     WORKSPACE_FILTER,
-    ChannelDialog,
     DbcDialog,
     GoToTimeDialog,
-    default_channels,
 )
 from can_toolbox.ui.logview.export_dialog import ExportDialog
 from can_toolbox.ui.logview.log_set import LogEntry, LogSet
@@ -128,8 +126,6 @@ class LogViewerWindow(QMainWindow):
         self._building = False
         # Sources of the workspace that were not found: kept so saving does not drop them from the file.
         self._missing_sources: list = []
-        # Channels the user chose per log path; a log not listed loads the default.
-        self.channel_choices: dict[str, frozenset[int]] = {}
         # The DBC set the running load was started with.
         self._loading_dbcs: list[tuple[str, int]] = []
         # Superseded statistics threads stay referenced until they finish; a
@@ -554,7 +550,6 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.offset_requested.connect(self.set_source_offset_text)
         self.logs_panel.export_requested.connect(self.export_log)
         self.logs_panel.reload_requested.connect(self.reload_log)
-        self.logs_panel.channels_requested.connect(self.choose_channels)
         self.logs_panel.mapping_requested.connect(self.set_source_mapping)
         self.logs_panel.close_requested.connect(self.close_logs)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
@@ -1300,18 +1295,17 @@ class LogViewerWindow(QMainWindow):
         assignments = self._assignments()
         self._loading_dbcs = list(self.dbc_assignments)
         log_path = Path(self.log_path)
-        channels = self.read_channels(self.log_path)
         offset_ns, mapping_name = self._source_setup(self.log_path)
         mapping = self.logs.mapping_named(mapping_name)
         self._loading_setup = (offset_ns, mapping.name if mapping else None)
         known = self.logs.find(self.log_path)
-        if self.log_path in self._rebuild_paths and known is not None and known.log.channels == channels:
-            # Same channels read from the file: map the frames in memory again, do not read the file.
+        if self.log_path in self._rebuild_paths and known is not None:
+            # Map the frames in memory again, do not read the file.
             log = known.log
             work = lambda task: rebuild_view(log, assignments, task, channel_map=mapping, offset_ns=offset_ns)  # noqa: E731
             status = "Applying the channel mapping to {name}…"
         else:
-            work = lambda task: load_view(log_path, assignments, task, channels=channels, channel_map=mapping,  # noqa: E731
+            work = lambda task: load_view(log_path, assignments, task, channel_map=mapping,  # noqa: E731
                                           offset_ns=offset_ns)
             status = "Reading {name}…"
         self._rebuild_paths.discard(self.log_path)
@@ -1343,63 +1337,11 @@ class LogViewerWindow(QMainWindow):
                 return source.offset_ns, source.mapping
         return 0, None
 
-    def channels_for(self, path: str) -> frozenset[int] | None:
-        """Channels to load for ``path``: the user's choice, else those with a DBC (``None`` = all)."""
-        chosen = self.channel_choices.get(str(Path(path)))
-        return chosen if chosen is not None else default_channels(self.dbc_assignments)
-
-    def read_channels(self, path: str) -> frozenset[int] | None:
-        """Channels to read from the file (as logged) so that ``channels_for`` (as shown) is loaded."""
-        chosen = self.channels_for(path)
-        mapping = self.logs.mapping_named(self._source_setup(path)[1])
-        return chosen if chosen is None or mapping is None else mapping.sources_for(chosen)
-
-    def choose_channels(self, entry) -> None:
-        """Ask which channels of one log to load, then load them."""
-        if entry is None or self.is_busy():
-            return
-        log = entry.log
-        counts = dict(log.channel_counts) or {channel: len(entry.view.frames) for channel in entry.channels()}
-        loaded = log.channels
-        logged_as: dict[int, tuple[int, ...]] = {}
-        mapping = self.logs.mapping_named(entry.mapping)
-        if mapping is not None:
-            # The dialog speaks of the channels as shown: the destinations of the logged ones.
-            landed: dict[int, list[int]] = {}
-            shown: dict[int, int] = {}
-            for channel, count in counts.items():
-                destination = mapping.destination(channel) if channel else 0
-                shown[destination] = shown.get(destination, 0) + count
-                landed.setdefault(destination, []).append(channel)
-            logged_as = {destination: tuple(sorted(sources)) for destination, sources in landed.items()
-                         if sources != [destination]}
-            counts = shown
-            loaded = None if loaded is None else frozenset(mapping.destination(c) if c else 0 for c in loaded)
-        dialog = ChannelDialog(self, self._binder, entry.name, counts, loaded,
-                               default_channels(self.dbc_assignments), logged_as, on_bitrates=self.edit_bitrates)
-        try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            choice = dialog.choice()
-        finally:
-            dialog.deleteLater()
-        self.set_channel_choice(entry, choice)
-
-    def set_channel_choice(self, entry, choice: frozenset[int] | None) -> None:
-        """Remember the channels of one log (``None``: the default) and reload it if that changes them."""
-        key = str(Path(entry.path))
-        if choice is None:
-            self.channel_choices.pop(key, None)
-        else:
-            self.channel_choices[key] = frozenset(choice)
-        if self.read_channels(entry.path) != entry.log.channels:
-            self.open_log(entry.path)
-
     def set_source_mapping(self, entry, name: str | None) -> None:
         """Apply the channel mapping set ``name`` (``None``: channels as logged) to one log.
 
-        The file is read again only when the channels to read change; otherwise the frames in
-        memory are mapped again in the background and the graph keeps its zoom and cursors.
+        The file is not read again: the frames in memory are mapped again in the background and the
+        graph keeps its zoom and cursors.
         """
         name = name or None
         if entry is None or self.is_busy() or name == entry.mapping:
@@ -1798,13 +1740,10 @@ class LogViewerWindow(QMainWindow):
             # cursors whether it or another log was (re)loaded.
             self._remember_graph_state()
         if self._loading_dbcs != self.dbc_assignments:
-            # The DBCs changed while this log was read: give it the current set,
-            # and read it again if that changes which channels it should hold.
+            # The DBCs changed while this log was read: give it the current set.
             from can_toolbox.canlog.database import LogDatabase
 
             view.set_database(LogDatabase.load(self._assignments()))
-            if self.read_channels(self.log_path) != loaded.log.channels and self.log_path not in self._queue:
-                self._queue.insert(0, self.log_path)
         offset_ns, mapping_name = self._loading_setup
         self._requested_mapping.pop(self.log_path, None)
         self._requested_offset.pop(self.log_path, None)
@@ -1852,8 +1791,6 @@ class LogViewerWindow(QMainWindow):
         self._show_graph_state(state)
         self.marker_control.refresh_view()
         self._loaded_summary = {"count": f"{len(view.frames):,}", "duration": f"{self.duration():.3f}"}
-        if active is not None and active.is_channel_subset():
-            self._loaded_summary["channels"] = active.channel_summary()
         self._populate_channels()
         self._stats_dirty = True
         self._channels_dirty = True
@@ -2097,8 +2034,6 @@ class LogViewerWindow(QMainWindow):
         for assignment in view.database.assignments:
             scope = self._tr("All channels") if not assignment.channel else f"CAN {assignment.channel}"
             lines.append(f"DBC [{scope}]: {Path(assignment.path).name}  ({assignment.path})")
-        if entry is not None and entry.log.channels is not None:
-            lines.append(f"{self._tr('Channels')}: {entry.channel_summary()}")
         if entry is not None and entry.mapping:
             lines.append(f"{self._tr('Channel Mapping')}: {entry.mapping}")
         if self.marker_control.log_marker_count():
@@ -2167,9 +2102,6 @@ class LogViewerWindow(QMainWindow):
         self._apply_filter()
         self._show_info()
         self._reset_signals()
-        # A log loaded with the channels that have a DBC follows a new DBC set.
-        stale = [entry.path for entry in self.logs if self.read_channels(entry.path) != entry.log.channels]
-        self.open_logs(stale)
 
     # -- export --------------------------------------------------------------------
 
@@ -2199,7 +2131,6 @@ class LogViewerWindow(QMainWindow):
             filtered_count=len(view.rows), total_count=len(view.order),
             folder=folder or str(log_path.parent), base_name="merged_cut" if merged else f"{log_path.stem}_cut",
             dbc_paths=tuple((Path(path), int(channel)) for path, channel in self.dbc_assignments),
-            loaded_channels=entry.channel_summary() if not merged and entry.is_channel_subset() else "",
             selection=selection, mapping_sets=tuple(self.logs.mapping_sets),
         )
         try:
@@ -2279,8 +2210,6 @@ class LogViewerWindow(QMainWindow):
             sources=tuple(
                 SourceEntry(
                     path=entry.path, enabled=entry.enabled, offset_ns=entry.offset_ns, mapping=entry.mapping,
-                    channels=(tuple(sorted(self.channel_choices[str(Path(entry.path))]))
-                              if str(Path(entry.path)) in self.channel_choices else None),
                 )
                 for entry in self.logs
             ) + tuple(source for source in self._missing_sources if self.logs.find(source.path) is None),
@@ -2389,7 +2318,6 @@ class LogViewerWindow(QMainWindow):
         self.merge_date_time_action.setChecked(True)
         self.dbc_assignments = []
         self._save_assignments()
-        self.channel_choices = {}
         self.bitrates = {}
         self.filters.restore_display_modes("fixed", "relative")
         self._set_display(TraceDisplay())
@@ -2462,8 +2390,6 @@ class LogViewerWindow(QMainWindow):
         self._workspace_path = None
         self.dbc_assignments = list(workspace.dbcs)
         self._save_assignments()
-        self.channel_choices = {str(Path(source.path)): frozenset(source.channels)
-                                for source in workspace.sources if source.channels is not None}
         self.filters.restore_display_modes(workspace.mode, workspace.time)
         self._set_display(workspace.display)
         present = [source for source in workspace.sources if Path(source.path).is_file()]
@@ -2579,10 +2505,7 @@ class LogViewerWindow(QMainWindow):
         self._stats_dirty = True
         self._refresh_statistics()
         shown = self.model.top_count()
-        if "channels" in self._loaded_summary:
-            self._set_status("{count} frames, {duration} s  ·  {shown} shown  ·  channels {channels} loaded",
-                             shown=f"{shown:,}", **self._loaded_summary)
-        elif self._loaded_summary:
+        if self._loaded_summary:
             self._set_status("{count} frames, {duration} s  ·  {shown} shown", shown=f"{shown:,}",
                              **self._loaded_summary)
         note = self.condition.status_note()
