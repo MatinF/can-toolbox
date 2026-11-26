@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QSplitter,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -50,11 +51,13 @@ from can_toolbox.ui.logview.markers_panel import MarkersPanel
 from can_toolbox.ui.logview.panels import (
     STATISTICS_COLUMNS,
     TRACE_COLUMNS_KEY,
+    ChannelStatisticsPanel,
     FilterBar,
     SignalBrowser,
     build_info_view,
     build_statistics_table,
     build_trace_view,
+    fill_channel_statistics,
     fill_statistics,
     wrap_filter_bar,
 )
@@ -111,6 +114,7 @@ class LogViewerWindow(QMainWindow):
         self.worker: Task | None = None
         self._queue: list[str] = []
         self.stats_worker: Task | None = None
+        self.channel_worker: Task | None = None
         self.warm_worker: Task | None = None
         self.cleanup_worker: Task | None = None
         # Start-up notes (warm-up, old cache), kept so the info view still shows them after a log loads.
@@ -132,6 +136,8 @@ class LogViewerWindow(QMainWindow):
         # QThread destroyed while running aborts the process.
         self._retired: list[Task] = []
         self._stats_dirty = True
+        # The channel statistics do not follow the trace filter: only another view, DBC or bitrate redoes them.
+        self._channels_dirty = True
         self._loaded_summary: dict[str, str] = {}
         self.last_export = None
         # Background decoding of the signal list: one worker at a time.
@@ -202,6 +208,8 @@ class LogViewerWindow(QMainWindow):
         self.trace = build_trace_view(self.model)
         self._restore_trace_columns()
         self.statistics = build_statistics_table()
+        self.channel_panel = ChannelStatisticsPanel()
+        self.channel_statistics = self.channel_panel.table
         self.info = build_info_view()
         from can_toolbox.ui.settings_dialog import (
             SHOW_SAMPLES_KEY,
@@ -353,7 +361,13 @@ class LogViewerWindow(QMainWindow):
                                     Qt.DockWidgetArea.BottomDockWidgetArea, "logsDock")
         self.markers_dock = self._dock("Markers", self.markers_panel,
                                        Qt.DockWidgetArea.BottomDockWidgetArea, "markersDock")
-        self.statistics_dock = self._dock("Statistics", self.statistics,
+        # Statistics: the messages of the log, and the channels with their estimated bus load.
+        self.statistics_tabs = QTabWidget()
+        self.statistics_tabs.addTab(self.statistics, "")
+        self.statistics_tabs.addTab(self.channel_panel, "")
+        self._binder.bind(lambda text: self.statistics_tabs.setTabText(0, text), "Messages")
+        self._binder.bind(lambda text: self.statistics_tabs.setTabText(1, text), "Channels")
+        self.statistics_dock = self._dock("Statistics", self.statistics_tabs,
                                           Qt.DockWidgetArea.BottomDockWidgetArea, "statisticsDock")
         self.info_dock = self._dock("Log Info", self.info, Qt.DockWidgetArea.BottomDockWidgetArea, "logInfoDock")
         for dock in (self.statistics_dock, self.info_dock):
@@ -552,6 +566,8 @@ class LogViewerWindow(QMainWindow):
         self.model.modelReset.connect(self._refresh_detail)
         self.model.layoutChanged.connect(lambda *_: self._refresh_detail())
         self.statistics_dock.visibilityChanged.connect(lambda _visible: self._refresh_statistics())
+        self.statistics_tabs.currentChanged.connect(lambda _index: self._refresh_channel_statistics())
+        self.channel_panel.bitrates_button.clicked.connect(self.edit_bitrates)
         self.signal_browser.plot_requested.connect(self.plot_signal)
         self.signal_browser.add_selected.connect(self._plot_selected)
         self.signal_browser_action.triggered.connect(self._open_signal_browser)
@@ -807,6 +823,9 @@ class LogViewerWindow(QMainWindow):
         self.pinned_panel.update_language()
         self.detail_panel.update_language()
         self.statistics.setHorizontalHeaderLabels([tr(column) for column in STATISTICS_COLUMNS])
+        self.channel_panel.update_language(tr)
+        self._channels_dirty = True
+        self._refresh_channel_statistics()
         self._update_file_label()
         self.graph.set_languages()
         self.signal_panel.update_language()
@@ -823,14 +842,14 @@ class LogViewerWindow(QMainWindow):
         return bool(self.worker and self.worker.isRunning())
 
     def stop_workers(self) -> None:
-        for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
+        for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
                        self.decode_worker, self.expand_worker, self.condition.worker, *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
-        for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
+        for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
                        self.decode_worker, self.expand_worker, self.condition.worker, *self._retired):
             if worker:
                 worker.wait(timeout_ms)
@@ -1429,6 +1448,8 @@ class LogViewerWindow(QMainWindow):
 
     def _bitrates_changed(self) -> None:
         """What depends on the bitrates is shown again with the new ones."""
+        self._channels_dirty = True
+        self._refresh_channel_statistics()
 
     def edit_channel_mappings(self) -> None:
         """Open the Channel Mapping dialog and apply what it returns to the open logs."""
@@ -1808,6 +1829,7 @@ class LogViewerWindow(QMainWindow):
             self._loaded_summary["channels"] = active.channel_summary()
         self._populate_channels()
         self._stats_dirty = True
+        self._channels_dirty = True
         self.condition.view_changed()
         self._apply_filter()
         self._show_info()
@@ -2113,6 +2135,7 @@ class LogViewerWindow(QMainWindow):
         # decodes only that channel.
         self.logs.set_database(LogDatabase.load(self._assignments()))
         self._stats_dirty = True
+        self._channels_dirty = True
         self.condition.view_changed()
         self._apply_filter()
         self._show_info()
@@ -2567,7 +2590,31 @@ class LogViewerWindow(QMainWindow):
         self.trace.setCurrentIndex(index)
         self.trace.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
 
+    def _refresh_channel_statistics(self) -> None:
+        """Count the channels on a worker when their tab is on screen and what it shows is out of date."""
+        if (self.view is None or not self._channels_dirty or not self.statistics_dock.isVisible()
+                or self.statistics_tabs.currentWidget() is not self.channel_panel):
+            return
+        old = self.channel_worker
+        if old and old.isRunning():
+            old.cancelled.set()
+            self._retired.append(old)
+            old.finished.connect(lambda: self._retired.remove(old) if old in self._retired else None)
+        self._channels_dirty = False
+        view, bitrates = self.view, self.effective_bitrates()
+        from can_toolbox.canlog.busstats import channel_statistics
+
+        worker = Task(lambda _task: channel_statistics(view, bitrates))
+        worker.succeeded.connect(lambda rows: self._show_channel_statistics(worker, rows))
+        self.channel_worker = worker
+        worker.start()
+
+    def _show_channel_statistics(self, worker, rows) -> None:
+        if worker is self.channel_worker:
+            fill_channel_statistics(self.channel_statistics, rows, self._tr)
+
     def _refresh_statistics(self) -> None:
+        self._refresh_channel_statistics()
         if self.view is None or not self._stats_dirty or not self.statistics_dock.isVisible():
             return
         if self.stats_worker and self.stats_worker.isRunning():
@@ -2861,8 +2908,8 @@ class LogViewerWindow(QMainWindow):
             self.stop_workers()
         # The condition's evaluation and the ones it retired are not "busy" work, but a QThread
         # destroyed while it runs aborts the process too.
-        for worker in (self.decode_worker, self.stats_worker, self.expand_worker, self.condition.worker,
-                       *self._retired):
+        for worker in (self.decode_worker, self.stats_worker, self.channel_worker, self.expand_worker,
+                       self.condition.worker, *self._retired):
             if worker is not None and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait()
