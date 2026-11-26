@@ -111,7 +111,11 @@ choosing one puts cursor 1 on it.
 **Workspace → Save Workspace…** stores the log, DBC assignments, trace settings, plotted
 signals and cursors in a `.cantoolbox.json` file; **Open Workspace…** (or dropping the file
 on the window) brings it all back. Paths are stored relative to the workspace file, so a
-project folder can be moved or shared.
+project folder can be moved or shared. A workspace opens even when its logs are gone: the DBCs,
+signal list, filters and the rest are restored, the trace and graph stay empty, and the Logs tab
+lists each log as **Not found** (or **Cannot read** when the file is damaged). Double-click it, or use
+**Locate…**, to point it at the file: it is read with the offset, channel mapping and tick it had.
+**Close** forgets it; saving the workspace keeps the logs that are still listed.
 
 ### Several logs in one measurement
 

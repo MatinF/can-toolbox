@@ -8,7 +8,7 @@ Sáng hoặc Tối), độ dày đường đồ thị, độ dày cursor và đ�
 
 1. Chọn **File → Mở log…** (Ctrl+O) hoặc kéo thả file `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log` (candump) hoặc `.csv` vào cửa sổ. Có thể chọn hoặc kéo thả nhiều file một lần; mỗi file đọc lần lượt ở luồng nền, **Hủy** dừng cả hàng đợi. **File → Log gần đây** mở lại tám log gần nhất, **Nạp lại** (F5) đọc lại log hiện tại.
 2. Log mở thêm chứ không thay thế: tab **Danh sách log** cạnh Trace liệt kê mọi log đang mở như một nguồn của measurement, gồm **Bật**, thời điểm bắt đầu và kết thúc, **Offset**, **Channel Mapping**, số frame, channel và đường dẫn. Tích **Bật** để gộp log vào Trace và đồ thị (xem *Nhiều log trong một measurement*); nhấp đúp một dòng hoặc chọn **Chỉ bật log này** để xem riêng log đó. Menu chuột phải còn có **Bật tất cả**, **Tắt**, **Export…**, **Tải lại** và **Đóng** (chọn được nhiều dòng). Mỗi log giữ toàn bộ frame trong RAM và gộp log tạo thêm một bảng nữa nên hãy đóng bớt log không dùng.
-   Log nạp mọi channel nó có; cột **Channel** liệt kê chúng. Muốn thu hẹp, dùng bộ lọc channel của Trace hoặc tùy chọn channel của **Export**. Workspace của bản cũ có thể mang lựa chọn channel: nó bị bỏ qua và **Log Info** sẽ báo.
+   Log nạp mọi channel nó có; cột **Channel** liệt kê chúng. Muốn thu hẹp, dùng bộ lọc channel của Trace hoặc tùy chọn frame đã lọc của **Export**. Workspace của bản cũ có thể mang lựa chọn channel: nó bị bỏ qua và **Log Info** sẽ báo.
 3. Danh sách signal giữ nguyên khi đổi log. Signal không có trong log hiện tại hiện màu xám, tooltip ghi *không có trong log này*, và không được vẽ.
 4. Chọn **File → File DBC…** để thêm database và gán cho **Mọi channel** hoặc một channel CAN. DBC gán theo channel được ưu tiên; kéo thả file `.dbc` sẽ thêm cho mọi channel.
 5. Trace liệt kê từng frame: thời gian, channel, ID (ID extended kết thúc bằng `x` như CANoe), tên message, hướng, loại, DLC và dữ liệu. Error frame hiển thị màu đỏ. Nhấp tiêu đề cột để sắp xếp theo cột đó (mũi tên cho biết cột và chiều), nhấp lần nữa để đảo chiều, nhấp **Time** để về thứ tự thời gian; frame có giá trị bằng nhau giữ thứ tự thời gian, và **Data** sắp xếp theo giá trị byte. Ở Fixed position, các dòng được xếp theo nội dung đang hiện tại cursor 1 lúc bạn sắp xếp hoặc lọc, và di chuyển cursor không đổi thứ tự. Dòng marker chỉ hiện ở thứ tự thời gian, và dải frame đã ghim không được sắp xếp.
@@ -107,7 +107,7 @@ trace chronological, marker là một dòng tại thời điểm của nó; ch�
 **Workspace → Lưu workspace…** lưu log, DBC đã gán, thiết lập trace, signal đang vẽ và
 cursor vào file `.cantoolbox.json`; **Mở workspace…** (hoặc kéo thả file vào cửa sổ) khôi
 phục lại tất cả. Đường dẫn lưu tương đối so với file workspace nên có thể di chuyển hoặc
-chia sẻ cả thư mục dự án.
+chia sẻ cả thư mục dự án. Workspace vẫn mở được khi log đã mất: DBC, danh sách signal, bộ lọc... được khôi phục, trace và đồ thị để trống, và danh sách log liệt kê log đó là **Không tìm thấy** (hoặc **Không đọc được** khi file hỏng). Nhấp đúp hoặc dùng **Chỉ đến file…** để trỏ tới file: log được đọc với offset, channel mapping và trạng thái bật như trước. **Close** bỏ nó khỏi danh sách; lưu workspace giữ lại các log còn trong danh sách.
 
 ### Nhiều log trong một measurement
 

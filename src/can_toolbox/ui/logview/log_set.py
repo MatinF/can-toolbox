@@ -7,6 +7,25 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
 
+from can_toolbox.canlog.workspace import SourceEntry
+
+
+@dataclass(frozen=True)
+class MissingSource:
+    """A workspace source that is not open: its file was not found, or reading it failed."""
+
+    source: SourceEntry  # as the workspace stored it (path, enabled, offset_ns, mapping)
+    reason: str = "not_found"  # "not_found" | "unreadable"
+    error: str = ""  # the read error when unreadable
+
+    @property
+    def path(self) -> str:
+        return self.source.path
+
+    @property
+    def name(self) -> str:
+        return Path(self.source.path).name
+
 
 @dataclass(eq=False)
 class ViewState:
@@ -101,6 +120,12 @@ class LogSet(QObject):
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self.entries: list[LogEntry] = []
+        # Workspace sources that are not open (not found, or unreadable). They are not sources of the
+        # measurement; the Logs panel lists them and a save keeps them.
+        self.missing: list[MissingSource] = []
+        # The order the workspace listed its sources in (paths); a save and a Locate keep it, so equal time
+        # stamps keep breaking ties the same way around a missing log.
+        self.source_order: list[str] = []
         self._current: ViewState | None = None
         # The view of the enabled sources merged together; rebuilt by the window when they change.
         self.merged: ViewState | None = None
@@ -137,6 +162,24 @@ class LogSet(QObject):
         wanted = str(Path(path))
         return next((entry for entry in self.entries if str(Path(entry.path)) == wanted), None)
 
+    def rank(self, path: str) -> int:
+        """Place of ``path`` in the workspace's source order; sources it does not know come last."""
+        wanted = str(Path(path))
+        for number, stored in enumerate(self.source_order):
+            if str(Path(stored)) == wanted:
+                return number
+        return len(self.source_order)
+
+    def replace_in_order(self, old: str, new: str) -> None:
+        """A missing source was read from another file: it keeps its place."""
+        wanted = str(Path(old))
+        self.source_order = [new if str(Path(stored)) == wanted else stored for stored in self.source_order]
+        self.reorder(sorted(self.entries, key=lambda entry: self.rank(entry.path)))
+
+    def find_missing(self, path: str) -> MissingSource | None:
+        wanted = str(Path(path))
+        return next((item for item in self.missing if str(Path(item.path)) == wanted), None)
+
     def index_of(self, entry: LogEntry) -> int:
         return self.entries.index(entry)
 
@@ -152,14 +195,34 @@ class LogSet(QObject):
 
     # -- editing -------------------------------------------------------------------
 
+    def set_missing(self, items) -> None:
+        """Replace the sources that are not open."""
+        self.missing = list(items)
+        self.changed.emit()
+
+    def add_missing(self, item: MissingSource) -> None:
+        """Add a source that is not open, replacing one with the same path."""
+        wanted = str(Path(item.path))
+        self.missing = [other for other in self.missing if str(Path(other.path)) != wanted] + [item]
+        self.changed.emit()
+
+    def forget_missing(self, paths) -> None:
+        """Drop the missing sources at ``paths``."""
+        gone = {str(Path(path)) for path in paths}
+        remaining = [item for item in self.missing if str(Path(item.path)) not in gone]
+        if len(remaining) != len(self.missing):
+            self.missing = remaining
+            self.changed.emit()
+
     def add(self, path: str, loaded, *, offset_ns: int = 0, mapping: str | None = None,
-            exclusive: bool = True) -> LogEntry:
+            exclusive: bool = True, enabled: bool | None = None) -> LogEntry:
         """Add a log (a ``LoadedLog``) or replace the frames of one already open.
 
         ``offset_ns`` and ``mapping`` are what the view was built with. A new log becomes the only
         enabled source, or is enabled beside the others when ``exclusive`` is false. A replaced log
         (a reload) keeps its place and whatever is enabled, so reloading several logs in a row does
-        not leave the last one on screen.
+        not leave the last one on screen. ``enabled`` overrides ``exclusive`` for a new log: true enables it
+        beside the others, false adds it switched off and leaves what is shown alone.
         """
         entry = self.find(path)
         if entry is not None:
@@ -172,7 +235,9 @@ class LogSet(QObject):
                          mapping=mapping)
         self.entries.append(entry)
         self.changed.emit()
-        if exclusive:
+        if enabled is False:
+            return entry
+        if enabled is None and exclusive:
             self.set_active(entry)
         else:
             self.set_enabled(entry, True)
@@ -203,7 +268,11 @@ class LogSet(QObject):
         self.changed.emit()
 
     def clear(self) -> None:
+        had_missing, self.missing = bool(self.missing), []
+        self.source_order = []
         if not self.entries:
+            if had_missing:
+                self.changed.emit()
             return
         self.entries = []
         self.merged = None
