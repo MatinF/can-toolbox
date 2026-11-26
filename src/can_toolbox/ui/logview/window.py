@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
+from can_toolbox.ui.logview.condition_control import ConditionController
 from can_toolbox.ui.logview.detail_panel import DetailPanel
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
@@ -224,6 +225,7 @@ class LogViewerWindow(QMainWindow):
         self.marker_control = MarkerController(self)
         self.logs_panel.notes = self.merge_entry_notes
         self.filters = FilterBar(self._binder, settings=self._settings)
+        self.condition = ConditionController(self)
         # Graphics is the work surface every dock arranges itself around. Without a
         # real central widget Qt hands the leftover width to the dock areas, which
         # leaves dead space beside the panels. The signal list shares it, as in a
@@ -1748,6 +1750,7 @@ class LogViewerWindow(QMainWindow):
             self._loaded_summary["channels"] = active.channel_summary()
         self._populate_channels()
         self._stats_dirty = True
+        self.condition.view_changed()
         self._apply_filter()
         self._show_info()
         self._reset_signals()
@@ -2036,6 +2039,7 @@ class LogViewerWindow(QMainWindow):
         # decodes only that channel.
         self.logs.set_database(LogDatabase.load(self._assignments()))
         self._stats_dirty = True
+        self.condition.view_changed()
         self._apply_filter()
         self._show_info()
         self._reset_signals()
@@ -2175,6 +2179,7 @@ class LogViewerWindow(QMainWindow):
             plot_mode=self.signal_panel.plot_mode,
             display=self.model.display,
             filter_regex=self.filters.filter_regex(),
+            condition=self.condition.text,
             markers=MarkerSet(self.markers.user(), self.markers.start_time),
             pins=tuple(self.pins),
             reference=self.reference,
@@ -2262,6 +2267,7 @@ class LogViewerWindow(QMainWindow):
         self.filters.restore_display_modes("fixed", "relative")
         self._set_display(TraceDisplay())
         self.filters.restore_filters("", 0, "all", True, False)
+        self.condition.clear()
         self.graph.restore_cursors(0.0, 0.0, False)
         self.marker_control.clear()
         self.pins = []
@@ -2379,6 +2385,8 @@ class LogViewerWindow(QMainWindow):
         """The trace settings, signal list and cursors of a workspace, for the view that is on screen."""
         self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors,
                                      workspace.filter_regex)
+        self.condition.restore(workspace.condition)
+        self.condition.view_changed()
         self.pins = list(workspace.pins)
         self._refresh_pins()
         self.reference = workspace.reference
@@ -2416,7 +2424,7 @@ class LogViewerWindow(QMainWindow):
     # -- trace ---------------------------------------------------------------------
 
     def current_filter(self):
-        return self.filters.current_filter()
+        return self.condition.apply_to(self.filters.current_filter())
 
     def _apply_filter(self, *_args) -> None:
         """Filter the log and list it again: every frame, or one row per message at cursor 1.
@@ -2426,7 +2434,7 @@ class LogViewerWindow(QMainWindow):
         if self.view is None:
             return
         self._cancel_expand()
-        self.view.apply(self.filters.current_filter())
+        self.view.apply(self.current_filter())
         if self.filters.mode() == "fixed":
             # One row per channel and ID, showing its newest frame at cursor 1, as CANoe's
             # fixed-position trace: a long log costs one row per message, not per frame.

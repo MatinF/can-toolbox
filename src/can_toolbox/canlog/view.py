@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import numpy as np
@@ -124,6 +124,10 @@ class FrameFilter:
     include_remote: bool = True
     # Indexes of the measurement sources to keep; empty keeps all of them.
     sources: frozenset[int] = frozenset()
+    # The signal condition as typed, and the frames it passes (a mask over the frame table, from
+    # ``canlog.condition.evaluate``); only the text takes part in comparisons.
+    condition: str = ""
+    frames: np.ndarray | None = field(default=None, compare=False)
 
     def mask(self, table: FrameTable, rows: np.ndarray, names: dict[tuple[int, int], str],
              sources: np.ndarray | None = None) -> np.ndarray:
@@ -133,6 +137,8 @@ class FrameFilter:
             keep &= np.isin(table.channel[rows], np.fromiter(self.channels, np.int64))
         if self.sources and sources is not None:
             keep &= np.isin(sources[rows], np.fromiter(self.sources, np.int64))
+        if self.frames is not None:
+            keep &= self.frames[rows]
         if self.direction == "rx":
             keep &= (flags & FLAG_RX) != 0
         elif self.direction == "tx":

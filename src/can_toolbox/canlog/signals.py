@@ -222,14 +222,22 @@ class SignalSource:
         rows = self._rows().get(ref.key)
         return rows is not None and bool(np.any(self.view.frames.channel[rows] == ref.channel))
 
-    def series(self, ref: SignalRef) -> SignalSeries:
+    def frame_values(self, ref: SignalRef) -> tuple[np.ndarray, np.ndarray]:
+        """``(rows of view.frames, physical values)`` of ``ref``, one pair per frame that carries it; KeyError
+        as :meth:`series` when the log's DBC has no such signal."""
+        return self._signal(ref)[1]
+
+    def _signal(self, ref: SignalRef):
         codec = self.view.database.codec(ref.key, ref.channel)
         if codec is None or codec.name != ref.message:
             raise KeyError(f"No DBC message {ref.message} for ID key {ref.key:#x} on CAN {ref.channel}")
         decoded = self._decode(codec, ref.channel)
         if ref.signal not in {signal.name for signal in codec.message.signals}:
             raise KeyError(f"{ref.message} has no signal {ref.signal}")
-        rows, values = decoded.get(ref.signal, (np.zeros(0, np.int64), np.zeros(0)))
+        return codec, decoded.get(ref.signal, (np.zeros(0, np.int64), np.zeros(0)))
+
+    def series(self, ref: SignalRef) -> SignalSeries:
+        codec, (rows, values) = self._signal(ref)
         frames = self.view.frames
         times = (frames.time_ns[rows] - self.view.origin_ns) / 1e9
         if len(times) > 1 and not bool(np.all(times[1:] >= times[:-1])):

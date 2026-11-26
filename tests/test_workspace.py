@@ -160,6 +160,16 @@ def test_the_filter_regex_flag_round_trips_and_defaults_to_plain_text(tmp_path):
     assert load_workspace(path).filter_regex is False
 
 
+def test_the_signal_condition_round_trips_and_defaults_to_none(tmp_path):
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace(condition='Rpm > 1000 and Gear == "Drive"'))
+    assert load_workspace(path).condition == 'Rpm > 1000 and Gear == "Drive"'
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["trace"]["condition"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_workspace(path).condition == ""
+
+
 def test_a_display_block_that_is_not_an_object_is_a_workspace_error(tmp_path):
     path = tmp_path / "w.cantoolbox.json"
     save_workspace(path, Workspace())

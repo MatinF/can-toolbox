@@ -99,6 +99,8 @@ class Workspace:
     display: TraceDisplay = TraceDisplay()
     # Whether the trace filter text is a regular expression (files before this had none: plain text).
     filter_regex: bool = False
+    # The trace's signal condition as typed ("" for none), e.g. ``EngSpeed > 3000``.
+    condition: str = ""
     # The user's markers (markers read from a log are read from the file again, never saved).
     markers: MarkerSet = MarkerSet()
     # Frames pinned above the trace, in the order they were pinned (at most MAX_PINS).
@@ -259,6 +261,7 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
         "trace": {
             "filter": workspace.filter,
             "filter_regex": workspace.filter_regex,
+            "condition": workspace.condition,
             "channel": workspace.channel,
             "direction": workspace.direction,
             "errors": workspace.errors,
@@ -394,6 +397,7 @@ def load_workspace(path: Path) -> Workspace:
             dbcs=tuple((_resolve(str(item["path"]), base), int(item.get("channel", 0))) for item in data.get("dbcs", [])),
             filter=str(trace.get("filter", "")),
             filter_regex=bool(trace.get("filter_regex", False)),
+            condition=str(trace.get("condition", "")),
             channel=int(trace.get("channel", 0)),
             direction=str(trace.get("direction", "all")),
             errors=bool(trace.get("errors", True)),

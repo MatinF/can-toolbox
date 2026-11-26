@@ -336,6 +336,7 @@ class FilterBar(QWidget):
     """Trace filter, display mode and find controls; owns no log state."""
 
     filter_changed = Signal()
+    condition_changed = Signal()
     mode_changed = Signal()
     time_mode_changed = Signal()
     find_requested = Signal(bool)
@@ -353,6 +354,10 @@ class FilterBar(QWidget):
         self.regex_button = regex_toggle(binder)
         if settings is not None:
             self.regex_button.setChecked(settings.value(TRACE_REGEX_KEY, False, type=bool))
+        # A condition on signal values, e.g. EngSpeed > 3000; applied on Enter, checked by the window.
+        self.condition_input = QLineEdit()
+        self.condition_input.setClearButtonEnabled(True)
+        self.condition_input.setMinimumWidth(150)
         self.channel_input = NoWheelComboBox()
         self.source_input = NoWheelComboBox()
         self.direction_input = NoWheelComboBox()
@@ -376,6 +381,7 @@ class FilterBar(QWidget):
         self.find_input.setClearButtonEnabled(True)
         self.find_input.setMinimumWidth(110)
         binder.bind(self.filter_input.setPlaceholderText, "IDs, ranges or names: 100, 200-2FF, 18FF00x, Engine")
+        binder.bind(self.condition_input.setPlaceholderText, "Signal condition, e.g. EngSpeed > 3000")
         binder.bind(self.find_input.setPlaceholderText, "ID or name")
         self.find_prev_button = QPushButton("◀")
         self.find_next_button = QPushButton("▶")
@@ -397,6 +403,7 @@ class FilterBar(QWidget):
         # The fields with a placeholder name themselves; the combos get a label.
         self._add_labeled(layout, "Filter", self.filter_input, 3, labelled=False)
         layout.addWidget(self.regex_button)
+        self._add_labeled(layout, "Signal condition", self.condition_input, 3, labelled=False)
         self._add_labeled(layout, "Channel", self.channel_input)
         self.source_label = self._add_labeled(layout, "Source", self.source_input)
         # Key (the log's path) of each source index on offer, so a pick survives a new order.
@@ -419,6 +426,8 @@ class FilterBar(QWidget):
         self.filter_input.textChanged.connect(lambda text: self.filter_changed.emit() if not text else None)
         self.filter_input.textChanged.connect(lambda _text: self._show_regex_error())
         self.regex_button.toggled.connect(self._regex_toggled)
+        self.condition_input.returnPressed.connect(self.condition_changed)
+        self.condition_input.textChanged.connect(lambda text: self.condition_changed.emit() if not text else None)
         for combo in (self.channel_input, self.source_input, self.direction_input):
             combo.currentIndexChanged.connect(self.filter_changed)
         self.errors_input.toggled.connect(self.filter_changed)
@@ -486,6 +495,18 @@ class FilterBar(QWidget):
             include_errors=self.errors_input.isChecked(),
         )
 
+    def condition_text(self) -> str:
+        return self.condition_input.text()
+
+    def restore_condition(self, text: str) -> None:
+        """Set the condition field without applying it."""
+        self.condition_input.blockSignals(True)
+        try:
+            self.condition_input.setText(text)
+        finally:
+            self.condition_input.blockSignals(False)
+        mark_invalid(self.condition_input, None)
+
     def mode(self) -> str:
         """``"fixed"`` (one row per message at the cursor) or ``"chronological"`` (every frame)."""
         return str(self.mode_input.currentData())
@@ -525,8 +546,8 @@ class FilterBar(QWidget):
             self.source_label.setVisible(visible)
 
     def set_controls_enabled(self, enabled: bool) -> None:
-        for widget in (self.filter_input, self.regex_button, self.channel_input, self.source_input,
-                       self.direction_input,
+        for widget in (self.filter_input, self.regex_button, self.condition_input, self.channel_input,
+                       self.source_input, self.direction_input,
                        self.errors_input, self.mode_input, self.time_input, self.find_input, self.find_prev_button,
                        self.find_next_button, self.expand_button, self.collapse_button):
             widget.setEnabled(enabled)

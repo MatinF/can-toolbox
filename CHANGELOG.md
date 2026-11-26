@@ -22,6 +22,8 @@ for the procedure.
 
 - **Detail View.** **View → Detail View** opens a panel under the trace with every field of the selected frame (times, ID, message name and comment, flags, source log, data bytes) and a table of its signals with value, raw `dec (0xHEX)`, unit and DBC comment; a marker row shows the marker.
 
+- **Signal condition filter** in the trace: type `EngSpeed > 3000` or `GearLock == "LOCKED"` in the new field of the filter bar (combine with `and`, `or`, `not` and brackets; prefix `CAN2::` or `Message.` to pick one signal) and press Enter. Only frames that carry the signal and meet the condition stay; errors are shown at the field, and the condition is saved in the workspace.
+
 ### Changed
 
 - **Expand All counts signals in the background** (one decode per kind of frame, not per frame): a trace of millions of rows expands in about a second without freezing the window and no longer asks first; Collapse All or a new filter cancels it.
