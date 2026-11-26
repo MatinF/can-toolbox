@@ -8,7 +8,7 @@ from functools import partial
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPolygonF
+from PySide6.QtGui import QColor, QKeySequence, QPainter, QPalette, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -96,10 +96,13 @@ class TraceDelegate(QStyledItemDelegate):
         painter.save()
         painter.setFont(options.font)
         painter.setClipRect(options.rect)
-        painter.setPen(QColor(theme.text))
+        # The row's own text colour (Tx, error and selected rows differ); a highlighted byte is read on the highlight.
+        selected = bool(options.state & QStyle.StateFlag.State_Selected)
+        row_text = options.palette.color(QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text)
         changed = set(changed)
         for number, token in enumerate(text.split(" ")):
             width = metrics.horizontalAdvance(token)
+            painter.setPen(QColor(theme.text) if number in changed else row_text)
             if number in changed:
                 painter.fillRect(QRect(x - 1, rect.top() + 1, width + 2, rect.height() - 2), QColor(theme.diff_bg))
             painter.drawText(QRect(x, rect.top(), width + 2, rect.height()),

@@ -662,12 +662,19 @@ class LogViewerWindow(QMainWindow):
 
     def unpin_selection(self) -> None:
         """Unpin the selected trace frames that are pinned."""
-        from can_toolbox.canlog.events import event_key
-
         if self.view is None:
             return
-        keys = {event_key(self.view, row) for row in self.model.frame_rows_at(self.trace.selected_rows()).tolist()}
-        self.unpin([number for number, pin in enumerate(self.pins) if pin in keys])
+        self.unpin(self._pinned_in(self.model.frame_rows_at(self.trace.selected_rows())))
+
+    def _pinned_in(self, frames) -> list[int]:
+        """Numbers of the pins that name one of ``frames`` (rows of the frame table).
+
+        Looks each pin up instead of keying every frame, so a selection of millions costs the pins only.
+        """
+        from can_toolbox.canlog.events import find_event
+
+        selected = set(frames.tolist())
+        return [number for number, pin in enumerate(self.pins) if find_event(self.view, pin) in selected]
 
     def unpin(self, numbers) -> None:
         drop = set(numbers)
@@ -977,10 +984,11 @@ class LogViewerWindow(QMainWindow):
             from can_toolbox.canlog.events import event_key
 
             frames = self.model.frame_rows_at(self.trace.selected_rows())
-            keys = {event_key(self.view, row) for row in frames.tolist()}
-            if keys - set(self.pins):
+            # More frames than pins can exist always include an unpinned one: no need to key them all.
+            pinned = set(self.pins)
+            if any(event_key(self.view, row) not in pinned for row in frames[:MAX_PINS + 1].tolist()):
                 pin_action = menu.addAction(tr("Pin"))
-            if keys & set(self.pins):
+            if self.pins and self._pinned_in(frames):
                 unpin_action = menu.addAction(tr("Unpin"))
             if pin_action or unpin_action:
                 menu.addSeparator()
@@ -1108,16 +1116,23 @@ class LogViewerWindow(QMainWindow):
             return
         if self.model.rows is not rows and not (self._fixed is not None and len(self.model.rows) == len(rows)):
             return
-        self.expand_worker = None
-        self.model.expand_all(counts)
+        self._finish_expand(worker)
+        self.model.expand_all(counts, rows)
         self._set_status("Expanded {count} signal rows.", count=f"{int(counts.sum()):,}")
         self._show_current_row()
 
     def _on_expand_failed(self, worker, message: str) -> None:
         if worker is not self.expand_worker:
             return
-        self.expand_worker = None
+        self._finish_expand(worker)
         self._set_status("Cannot expand: {error}", error=message)
+
+    def _finish_expand(self, worker) -> None:
+        """The count is over; the thread may still be leaving run(), so it is kept until it has finished."""
+        self.expand_worker = None
+        if worker.isRunning():
+            self._retired.append(worker)
+            worker.finished.connect(lambda: self._retired.remove(worker) if worker in self._retired else None)
 
     # -- the Detail view ------------------------------------------------------------
 
@@ -1900,11 +1915,17 @@ class LogViewerWindow(QMainWindow):
         import numpy as np
 
         self.filters.populate_channels([channel for channel in np.unique(self.view.frames.channel) if channel])
-        names = [entry.name for entry in self.logs.entries]
+        # Source indexes are those of the view's measurement: every open log in a merged view, but only
+        # the one log in a view built from a single log.
+        measurement = getattr(self.view.log, "measurement", None)
+        if measurement is not None:
+            paths = [str(source.path) for source in measurement.sources]
+        else:
+            paths = [entry.path for entry in self.logs.entries]
+        names = [Path(path).name for path in paths]
         self.model.source_names = names
         members = getattr(self.view.log, "members", ())
-        self.filters.populate_sources([(index, names[index], self.logs.entries[index].path)
-                                       for index in members if index < len(names)])
+        self.filters.populate_sources([(index, names[index], paths[index]) for index in members if index < len(names)])
 
     # -- trace columns -------------------------------------------------------------
 

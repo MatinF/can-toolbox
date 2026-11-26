@@ -201,7 +201,8 @@ class MarkerSet:
     def rebased(self, start_time: float) -> MarkerSet:
         """The set on a time base that starts at ``start_time``: when both the old and the new start
         are > 0, user markers move by ``round((old - new) * 1e9)`` ns so they keep their wall-clock
-        time; otherwise they keep their time stamps. ``start_time`` is always the new one."""
+        time; otherwise they keep their time stamps. The set remembers the last start that is > 0: a visit
+        to a view without a wall clock moves nothing, so the markers stay anchored to that start."""
         if self.start_time > 0 and start_time > 0:
             delta = round((self.start_time - start_time) * 1e9)
             moved = tuple(
@@ -209,7 +210,7 @@ class MarkerSet:
             )
         else:
             moved = self.markers
-        return replace(self, markers=moved, start_time=start_time)
+        return replace(self, markers=moved, start_time=start_time if start_time > 0 else self.start_time)
 
     def neighbour(self, time_ns: int, *, forward: bool) -> Marker | None:
         """The next visible marker strictly after (``forward``) or before ``time_ns``; None at the end."""

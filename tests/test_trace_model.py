@@ -794,3 +794,12 @@ def test_the_decoded_signals_cache_is_capped_and_forgets_the_oldest(app, monkeyp
     model._decode_cached(2)  # touched: now the newest
     model._decode_cached(5)
     assert list(model._decoded) == [4, 2, 5]
+
+
+def test_expand_all_counts_again_the_positions_whose_frame_changed_during_the_count(app):
+    counts = [2, 1, 3]
+    model = fake_model(counts, rows=[0, 1, 2])
+    counted = model.rows
+    model.update_rows(np.array([2, 1, 0]))  # the cursor moved: other frames under positions 0 and 2
+    model.expand_all(np.array([2, 1, 3]), counted)  # counts of the old frames
+    assert [model._layout.child_count(p) for p in range(3)] == [3, 1, 2]

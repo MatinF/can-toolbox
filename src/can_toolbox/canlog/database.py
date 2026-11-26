@@ -137,7 +137,7 @@ def signal_counts(frames: FrameTable, rows: np.ndarray, database: LogDatabase,
 
     rows = np.asarray(rows, np.int64)
     counts = np.zeros(len(rows), np.int64)
-    if not len(rows) or not database:
+    if not len(rows) or not database or not len(frames.payload):
         return counts
     keys = keys_of(frames.arbitration_id[rows], frames.flags[rows])
     data_frames = np.flatnonzero(keys >= 0)

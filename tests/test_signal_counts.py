@@ -172,3 +172,8 @@ def test_a_message_with_many_multiplexer_bytes_counts_the_same(database, monkeyp
     # More bytes than fit one packed integer: the slower path must agree (extra bytes only split classes).
     monkeypatch.setattr(MessageCodec, "multiplexer_bytes", lambda self: tuple(range(7)) if self.message.is_multiplexed() else ())
     assert signal_counts(table, rows, database).tolist() == expected
+
+
+def test_a_log_whose_data_frames_all_have_no_payload_counts_zero(database):
+    table = _table([(0x200, 1, b"", FLAG_RX), (0x200, 1, b"", FLAG_RX)])
+    assert signal_counts(table, np.arange(2), database).tolist() == _oracle(table, np.arange(2), database)

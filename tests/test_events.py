@@ -103,3 +103,15 @@ def test_order_times_are_the_times_of_every_frame_whatever_the_filter_shows():
 
 def test_the_pin_limit_is_a_hundred():
     assert MAX_PINS == 100 and EventKey("", 1, 2, 3).key == 2
+
+
+def test_a_build_of_one_member_that_is_not_the_first_source_still_keys_and_finds_its_frames():
+    """A log without a wall-clock start drops out of a date/time merge: the build has no source column."""
+    undated = _run("a.blf", EPOCH, start_time=0.0)
+    dated = _run("b.blf", EPOCH, start_time=EPOCH)
+    built = Measurement((Source(undated), Source(dated))).build()
+    assert built.members == (1,) and built.source is None
+    view = _view(built)
+    assert view.source_of(0) == 1
+    assert event_key(view, 0).source == "b.blf"
+    _round_trip(view)

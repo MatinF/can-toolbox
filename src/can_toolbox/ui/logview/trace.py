@@ -352,7 +352,7 @@ class TraceModel(QAbstractTableModel):
         if not self.expand(position):
             self.collapse(position)
 
-    def expand_all(self, counts: np.ndarray) -> None:
+    def expand_all(self, counts: np.ndarray, counted_rows: np.ndarray | None = None) -> None:
         """Expand every frame; ``counts[i]`` is how many signal rows the frame at position ``i`` has.
 
         The counts come from ``database.signal_counts`` (no decoding here: the signals of the rows on
@@ -360,7 +360,11 @@ class TraceModel(QAbstractTableModel):
         """
         if self.rows is None:
             return
-        counts = np.asarray(counts, np.int64)
+        counts = np.array(counts, np.int64)
+        if counted_rows is not None and self.rows is not counted_rows:
+            # The cursor moved other frames under these positions while the counts were made: count those again.
+            for position in np.flatnonzero(np.asarray(self.rows) != np.asarray(counted_rows)).tolist():
+                counts[position] = len(self.signals_at(position))
         if self.present is not None:
             counts = np.where(self.present, counts, 0)
         self._dormant = set()

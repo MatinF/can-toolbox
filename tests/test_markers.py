@@ -282,3 +282,11 @@ def test_frames_are_unchanged_by_markers(tmp_path):
     marked = bf.write_blf(tmp_path / "q.blf", [_frame(10), bf.obj(96, bf.global_marker("x"), 15), _frame(20)])
     one, two = open_log(plain).frames, open_log(marked).frames
     assert np.array_equal(one.time_ns, two.time_ns) and np.array_equal(one.payload, two.payload)
+
+
+def test_a_visit_to_a_view_without_a_wall_clock_keeps_the_markers_anchored():
+    marker_set = MarkerSet((Marker(1, 5_000_000_000, "a"),), start_time=EPOCH + 2)
+    clockless = marker_set.rebased(0.0)
+    assert clockless.start_time == EPOCH + 2 and clockless.get(1).time_ns == 5_000_000_000
+    earlier = clockless.rebased(EPOCH)  # the dated view of a log that started 2 s before
+    assert earlier.start_time == EPOCH and earlier.get(1).time_ns == 7_000_000_000

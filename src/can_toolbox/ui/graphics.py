@@ -39,6 +39,8 @@ from can_toolbox.ui.widgets import TextBinder
 
 SIGNAL_MIME = "application/x-can-toolbox-signal"
 MAX_PLOTS = 16
+# A press on a marker flag becomes a drag after the mouse moved this many pixels.
+DRAG_START_PX = 3
 # One lane: tall enough to read the curve, short enough to stack a few on screen.
 PLOT_HEIGHT = 80
 AXIS_WIDTH = 72
@@ -379,6 +381,8 @@ class GraphPanel(QWidget):
         self._marks: tuple[MarkerMark, ...] = ()
         # A marker being dragged and where it would land: (id, seconds).
         self._drag: tuple[int, float] | None = None
+        self._grab_x = 0.0
+        self._grab_moved = False
         self._bar = self._make_bar()
         self._grab: int | None = None   # the marker the mouse holds on the strip
 
@@ -1142,13 +1146,21 @@ class GraphPanel(QWidget):
         seconds = self._bar.seconds_at(self._bar.mapFromScene(scene_pos).x())
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         left = event.button() == Qt.MouseButton.LeftButton
+        pixel = event.position().x()
         if self._grab is not None:
             if kind == QEvent.Type.MouseMove:
-                self._bar_dragged(self._grab, seconds, shift)
+                if abs(pixel - self._grab_x) > DRAG_START_PX:
+                    self._grab_moved = True
+                if self._grab_moved:
+                    self._bar_dragged(self._grab, seconds, shift)
                 return True
             if kind == QEvent.Type.MouseButtonRelease and left:
                 grabbed, self._grab = self._grab, None
-                self.handle_bar_release(grabbed, seconds, shift)
+                if self._grab_moved:
+                    self.handle_bar_release(grabbed, seconds, shift)
+                else:  # a click on a flag, not a drag: the marker stays where it is
+                    self._drag = None
+                    self._push_marks()
                 return True
             return False
         if kind == QEvent.Type.MouseMove or not self._bar.sceneBoundingRect().contains(scene_pos):
@@ -1157,6 +1169,7 @@ class GraphPanel(QWidget):
             self.handle_bar_double_click(seconds, shift)
         elif kind == QEvent.Type.MouseButtonPress and left:
             self._grab = self.handle_bar_press(seconds)
+            self._grab_x, self._grab_moved = pixel, False
         elif kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
             self.handle_bar_menu(seconds, event.globalPosition().toPoint())
         return True
@@ -1221,7 +1234,12 @@ class GraphPanel(QWidget):
         return min(near, key=lambda mark: abs(mark.seconds - seconds)) if near else None
 
     def handle_bar_double_click(self, seconds: float, shift: bool = False) -> None:
-        """A double-click on the strip: ask for a marker there, on the nearest sample unless Shift is held."""
+        """A double-click on the strip: ask for a marker there, on the nearest sample unless Shift is held.
+
+        A double-click on a flag adds nothing: it would stack a second marker on the first.
+        """
+        if self.mark_near(seconds) is not None:
+            return
         self.marker_add_requested.emit(seconds if shift else self._snap(seconds))
 
     def handle_bar_press(self, seconds: float) -> int | None:

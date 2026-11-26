@@ -118,3 +118,21 @@ def test_the_detail_clears_when_the_log_goes(window, log_files):
     window.close_logs(list(window.logs.states()))
     wait_until(lambda: window.view is None)
     assert window.detail_panel.placeholder.isVisibleTo(window.detail_panel)
+
+
+def test_the_source_field_names_the_log_even_when_only_the_second_one_is_shown(window, log_files, tmp_path):
+    from tests.test_measurement_window import _settled, _two_logs
+
+    first, second = _two_logs(window, log_files, tmp_path)
+    window.set_source_enabled(first, False)
+    _settled(window)
+    assert window.view is second.view
+    _chronological(window)
+    window.set_detail_visible(True)
+    window.trace.setCurrentIndex(window.model.top_index(0))
+    assert window.model.source_names[window.view.source_of(int(window.model.rows[0]))] == second.name
+    window.set_source_enabled(first, True)
+    _settled(window)
+    _chronological(window)
+    window.trace.setCurrentIndex(window.model.top_index(0))
+    assert _field(window, "Source") in (first.name, second.name)

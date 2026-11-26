@@ -10,7 +10,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6.QtCore")
-from PySide6.QtCore import QSettings, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QSettings, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 
 from can_toolbox.canlog.refs import SignalRef  # noqa: E402
@@ -257,8 +257,6 @@ def test_new_workspace_clears_the_markers(window, log_files):
 
 def _bar_point(window, seconds):
     """The canvas viewport pixel of ``seconds`` in the middle of the marker strip."""
-    from PySide6.QtCore import QPoint
-
     bar = window.graph._bar
     area = bar.sceneBoundingRect()
     point = window.graph.canvas.mapFromScene(area.left() + bar._x_of(seconds), area.center().y())
@@ -351,3 +349,30 @@ def test_arrow_keys_and_enter_leave_the_neighbours_of_a_marker_row_alone(window,
         QTest.keyClick(window.trace, key)
     assert window.model.rowCount() == before
     assert window.model.marker_at(window.trace.currentIndex()) is not None
+
+
+def _flag_point(window, seconds):
+    """Viewport position of the flag of a marker at ``seconds`` in the strip."""
+
+    bar = window.graph._bar
+    scene = bar.mapToScene(bar._x_of(seconds), bar.boundingRect().height() / 2)
+    return window.graph.canvas.mapFromScene(scene)
+
+
+def test_a_click_on_a_flag_does_not_move_the_marker_but_a_drag_does(window, log_files):
+    _plotted(window, log_files)
+    window.show()
+    marker_id = window.marker_control.add_at(0.10)
+    before = window.markers.get(marker_id).time_ns
+    viewport = window.graph.canvas.viewport()
+    point = _flag_point(window, 0.10)
+    QTest.mouseClick(viewport, Qt.MouseButton.LeftButton, pos=point)
+    assert window.markers.get(marker_id).time_ns == before  # a click only looks at it
+    QTest.mouseDClick(viewport, Qt.MouseButton.LeftButton, pos=point)
+    assert len(window.markers.user()) == 1  # and a double-click on a flag adds no second one
+
+    QTest.mousePress(viewport, Qt.MouseButton.LeftButton, pos=point)
+    target = point + QPoint(40, 0)
+    QTest.mouseMove(viewport, target)
+    QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, pos=target)
+    assert window.markers.get(marker_id).time_ns != before
