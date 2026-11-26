@@ -42,7 +42,7 @@ from can_toolbox.ui.logview.dialogs import (
     GoToTimeDialog,
 )
 from can_toolbox.ui.logview.export_dialog import ExportDialog
-from can_toolbox.ui.logview.log_set import LogEntry, LogSet
+from can_toolbox.ui.logview.log_set import LogEntry, LogSet, MissingSource
 from can_toolbox.ui.logview.logs_panel import LogsPanel
 from can_toolbox.ui.logview.marker_control import MarkerController
 from can_toolbox.ui.logview.markers_panel import MarkersPanel
@@ -126,7 +126,6 @@ class LogViewerWindow(QMainWindow):
         # True while the worker builds a merged view.
         self._building = False
         # Sources of the workspace that were not found: kept so saving does not drop them from the file.
-        self._missing_sources: list = []
         # The DBC set the running load was started with.
         self._loading_dbcs: list[tuple[str, int]] = []
         # Superseded statistics threads stay referenced until they finish; a
@@ -1759,14 +1758,23 @@ class LogViewerWindow(QMainWindow):
         self._show_current_view()
         if entry.enabled and self.logs.merging:
             self._queue_build()
-        if self._pending_workspace is not None and not self._queue:
-            workspace, self._pending_workspace = self._pending_workspace, None
-            path, self._pending_workspace_path = self._pending_workspace_path, None
-            self._apply_workspace(workspace)
-            self._workspace_path = path
-            self._mark_clean()
+        if not self._queue:
+            self._finish_pending_workspace()
         if view.log.warnings or view.database.errors:
             self.open_panel(self.info_dock)
+
+    def _finish_pending_workspace(self) -> None:
+        """The last log of a workspace being opened was read (or failed): restore everything else."""
+        if self._pending_workspace is None:
+            return
+        workspace, self._pending_workspace = self._pending_workspace, None
+        path, self._pending_workspace_path = self._pending_workspace_path, None
+        self._apply_workspace(workspace)
+        self._workspace_path = path
+        self._mark_clean()
+        if not self.logs.entries and self.logs.missing:
+            self._set_status("Workspace opened; logs not found: {paths}",
+                             paths=", ".join(item.path for item in self.logs.missing))
 
     def _show_current_view(self) -> None:
         """Bind the trace, the graph and the panels to what is on screen: one log, or the merged logs."""
@@ -1889,8 +1897,15 @@ class LogViewerWindow(QMainWindow):
         self._update_signal_values()
 
     def _on_failed(self, message: str) -> None:
-        self._pending_workspace = None
-        self._pending_workspace_path = None
+        pending = self._pending_workspace
+        if pending is not None:
+            # A log of a workspace that cannot be read is a missing log: the workspace still opens.
+            key = str(Path(self.log_path))
+            stored = next((source for source in pending.sources if str(Path(source.path)) == key), None)
+            if stored is not None:
+                self.logs.add_missing(MissingSource(stored, "unreadable", message))
+        else:
+            self._pending_workspace_path = None
         # A mapping that was asked for but not applied: the Logs panel shows what the log really has.
         self._requested_mapping.pop(self.log_path, None)
         self._requested_offset.pop(self.log_path, None)
@@ -1920,6 +1935,7 @@ class LogViewerWindow(QMainWindow):
         if self._queue:
             self.open_log(self._queue.pop(0))
         else:
+            self._finish_pending_workspace()
             self._finish_batch()
             if self._build_pending:
                 self._start_build()
@@ -2217,7 +2233,7 @@ class LogViewerWindow(QMainWindow):
                     path=entry.path, enabled=entry.enabled, offset_ns=entry.offset_ns, mapping=entry.mapping,
                 )
                 for entry in self.logs
-            ) + tuple(source for source in self._missing_sources if self.logs.find(source.path) is None),
+            ) + tuple(item.source for item in self.logs.missing if self.logs.find(item.path) is None),
             merge_mode=self.logs.merge_mode,
             mapping_sets=tuple(self.logs.mapping_sets),
             bitrates=tuple(sorted(self.bitrates.items())),
@@ -2311,7 +2327,6 @@ class LogViewerWindow(QMainWindow):
         self.signals.clear()
         self.signal_panel.set_plot_mode(False, [])
         self.logs.clear()
-        self._missing_sources = []
         self.logs.merge_mode = "date_time"
         self.logs.mapping_sets = []
         self._requested_mapping.clear()
@@ -2400,18 +2415,13 @@ class LogViewerWindow(QMainWindow):
         self.filters.restore_display_modes(workspace.mode, workspace.time)
         self._set_display(workspace.display)
         present = [source for source in workspace.sources if Path(source.path).is_file()]
-        if not present:
-            self._update_file_label()
-            first = workspace.sources[0].path if workspace.sources else ""
-            self._set_status("The workspace log was not found: {path}", path=first)
-            return
         missing = [source for source in workspace.sources if source not in present]
         self._pending_workspace = workspace
         self._pending_workspace_path = path
         # Known before the logs load, so a view shown on the way does not drop the Δt mode.
         self.reference = workspace.reference
         self.logs.clear()
-        self._missing_sources = missing
+        self.logs.set_missing(MissingSource(source) for source in missing)
         for source in missing:
             self._add_session_note(f"[!] {self._tr('Not found: {paths}', paths=source.path)}")
         if missing:
@@ -2419,7 +2429,13 @@ class LogViewerWindow(QMainWindow):
         self.logs.merge_mode = workspace.merge_mode
         self.logs.mapping_sets = list(workspace.mapping_sets)
         self.bitrates = dict(workspace.bitrates)
-        self.open_logs([source.path for source in present])
+        if present:
+            self.open_logs([source.path for source in present])
+        else:
+            # Nothing to read: the rest of the workspace opens with an empty trace and graph.
+            self._update_file_label()
+            self._show_current_view()
+            self._finish_pending_workspace()
 
     def _apply_workspace(self, workspace) -> None:
         """Restore trace settings, the signal list and the cursors once the logs are loaded."""

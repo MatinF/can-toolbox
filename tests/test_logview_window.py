@@ -466,7 +466,9 @@ def test_workspace_restores_log_dbcs_trace_settings_and_plots(app, window, legac
         missing = tmp_path / "missing.cantoolbox.json"
         missing.write_text(saved.read_text(encoding="utf-8").replace("drive.blf", "gone.blf"), encoding="utf-8")
         other.open_workspace(missing)
-        assert "log was not found" in other.status_label.text()
+        assert "not found" in other.status_label.text()
+        assert other._workspace_path == missing  # it opens, with the log listed as missing
+        assert [item.name for item in other.logs.missing] == ["gone.blf"]
     finally:
         other.wait_for_workers()
         other.close()
@@ -1584,8 +1586,7 @@ def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path
         assert other.filters.mode() == "chronological" and other.model.top_count() == 81
         assert other.model.locate(other.trace.currentIndex()) == (10, -1)  # Engine at 50 ms
 
-        # A file from 2.4 has no mode: fixed position.
-        data["version"] = 3
+        # A file from 2.4 has no mode: fixed position (its log is read again).
         del data["trace"]["mode"]
         saved.write_text(json.dumps(data), encoding="utf-8")
         other.open_workspace(saved)
@@ -2130,9 +2131,7 @@ def test_export_selection_needs_a_selection(window, log_files, monkeypatch):
 # -- workspace regressions from review -------------------------------------------
 
 
-def test_a_workspace_that_does_not_open_never_overwrites_the_previous_file(window, log_files, tmp_path, monkeypatch):
-    from PySide6.QtWidgets import QMessageBox
-
+def test_a_workspace_with_missing_logs_never_overwrites_the_previous_file(window, log_files, tmp_path, monkeypatch):
     from can_toolbox.canlog.workspace import SourceEntry, Workspace, save_workspace
 
     monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
@@ -2144,12 +2143,9 @@ def test_a_workspace_that_does_not_open_never_overwrites_the_previous_file(windo
     save_workspace(broken, Workspace(sources=(SourceEntry(str(tmp_path / "gone.blf")),), filter="abc"))
     window.open_workspace(broken)
     assert "not found" in window.status_label.text()
-    answers = []
-    monkeypatch.setattr(window, "_ask_save_changes",
-                        lambda: answers.append("asked") or QMessageBox.StandardButton.Save)
-    monkeypatch.setattr(window, "_save_workspace_as", lambda: answers.append("save as") or False)
-    assert window.confirm_discard_workspace() is False
-    assert answers == ["asked", "save as"]  # asks where to write; a.cantoolbox.json is left alone
+    assert window._workspace_path == broken and not window.is_dirty()  # it opened: Save goes to b, not a
+    assert window.filters.filter_input.text() == "abc"
+    assert window.confirm_discard_workspace() is True
     assert first.read_text(encoding="utf-8") == saved
 
 
