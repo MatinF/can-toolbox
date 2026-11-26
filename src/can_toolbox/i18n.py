@@ -472,6 +472,13 @@ SHELL_VI = {
     "from {file}": "từ {file}",
     "{count} markers past the limit of {limit} were not shown": "{count} marker vượt giới hạn {limit} nên không được hiển thị",
     "{count} from the log": "{count} từ log",
+    "Pinned ({count})": "Đã ghim ({count})",
+    "{count} not in this view": "{count} không có trong chế độ xem này",
+    "Pin": "Ghim",
+    "Unpin": "Bỏ ghim",
+    "Unpin All": "Bỏ ghim tất cả",
+    "At most {limit} events can be pinned.": "Chỉ ghim được tối đa {limit} sự kiện.",
+    "The pinned frame is hidden by the trace filter.": "Frame đã ghim đang bị bộ lọc trace ẩn.",
 }
 
 VI = {**COMPARE_VI, **SHELL_VI}

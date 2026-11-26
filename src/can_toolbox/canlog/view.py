@@ -318,6 +318,8 @@ class LogView:
         else:
             self.order = np.argsort(times, kind="stable").astype(np.int64)
             self.row_times = times[self.order]
+        # The time of every frame in ``order``: ``row_times`` as built, before any filter (find_event looks here).
+        self.order_times = self.row_times
         self._pairs = pair_keys(self.frames)
         # Dense codes: pair_values[pair_codes[i]] == _pairs[i]; pair_values is sorted.
         self.pair_codes, self.pair_values = dense_pair_codes(self._pairs)

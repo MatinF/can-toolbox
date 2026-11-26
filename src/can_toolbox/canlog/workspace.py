@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair, validate_sets
+from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MAX_MARKERS, Marker, MarkerSet
 from can_toolbox.canlog.refs import SignalRef
 
@@ -100,6 +101,8 @@ class Workspace:
     filter_regex: bool = False
     # The user's markers (markers read from a log are read from the file again, never saved).
     markers: MarkerSet = MarkerSet()
+    # Frames pinned above the trace, in the order they were pinned (at most MAX_PINS).
+    pins: tuple[EventKey, ...] = ()
     # Remarks made while reading the file (not part of the workspace itself); the window shows them.
     notes: tuple[str, ...] = field(default=(), compare=False)
 
@@ -200,6 +203,36 @@ def _read_markers(block) -> MarkerSet:
     return MarkerSet(tuple(found), float(start_time))
 
 
+def _pins_data(pins: tuple[EventKey, ...], base: Path) -> list[dict]:
+    return [{"source": _portable(pin.source, base), "channel": pin.channel, "key": pin.key, "time_ns": pin.time_ns}
+            for pin in pins]
+
+
+def _whole_number(value, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{what} must be a whole number")
+    return value
+
+
+def _read_pins(items, base: Path) -> tuple[EventKey, ...]:
+    """The ``trace.pins`` list of version 7; a file without it has no pins."""
+    if not isinstance(items, list):
+        raise TypeError("the pinned events must be an array")
+    if len(items) > MAX_PINS:
+        raise ValueError(f"more than {MAX_PINS} pinned events")
+    pins = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise TypeError("a pinned event must be an object")
+        pins.append(EventKey(
+            source=_resolve(str(item.get("source", "")), base),
+            channel=_whole_number(item["channel"], "a pinned channel"),
+            key=_whole_number(item["key"], "a pinned message key"),
+            time_ns=_whole_number(item["time_ns"], "a pinned time"),
+        ))
+    return tuple(pins)
+
+
 def save_workspace(path: Path, workspace: Workspace) -> Path:
     path = Path(path)
     base = path.resolve().parent
@@ -229,6 +262,7 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
             "errors": workspace.errors,
             "mode": workspace.mode,
             "time": workspace.time,
+            "pins": _pins_data(workspace.pins, base),
             "display": {
                 "id": "hex" if workspace.display.id_hex else "dec",
                 "data": "hex" if workspace.display.data_hex else "dec",
@@ -377,6 +411,7 @@ def load_workspace(path: Path) -> Workspace:
             display=display,
             markers=_read_markers(data["markers"]) if int(data.get("version", 0)) >= 7 and "markers" in data
             else MarkerSet(),
+            pins=_read_pins(trace["pins"], base) if "pins" in trace else (),
             notes=notes,
         )
     except (KeyError, TypeError, ValueError) as exc:

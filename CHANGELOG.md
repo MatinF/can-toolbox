@@ -16,6 +16,8 @@ for the procedure.
 
 - **Markers in the trace.** In the chronological trace a marker is a row at its time (shaded, with its name and comment); choosing it moves cursor 1 to the marker, and its right-click menu edits it.
 
+- **Pinned events.** Right-click a trace row → **Pin** keeps the frame in a strip above the trace; click it to jump there. Pins survive filters, offsets and reopening the workspace.
+
 ### Changed
 
 - **Workspaces saved by this version use format 7** (markers, pinned events, signal conditions and graph lanes); every older workspace still opens, and 2.5 and older refuse the new ones. See [docs/migration-2.6.md](docs/migration-2.6.md).

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
+from can_toolbox.canlog.events import EventKey
 from can_toolbox.canlog.markers import Marker, MarkerOrigin, MarkerSet
 from can_toolbox.canlog.refs import SignalRef
 from can_toolbox.canlog.workspace import (
@@ -313,3 +314,42 @@ def test_too_many_markers_are_rejected(tmp_path, monkeypatch):
     path.write_text(json.dumps({"format": "can-toolbox-workspace", "version": 7, "markers": block}), encoding="utf-8")
     with pytest.raises(WorkspaceError, match="invalid entry"):
         load_workspace(path)
+
+
+def test_pinned_events_round_trip_with_portable_source_paths(tmp_path):
+    log = tmp_path / "logs" / "a.blf"
+    pins = (EventKey(str(log), 1, 0x100, 123), EventKey("", 2, -1, 456), EventKey(str(log), 1, 0x80000200, 789))
+    path = save_workspace(tmp_path / "p.cantoolbox.json", Workspace(pins=pins))
+    raw = json.loads(path.read_text(encoding="utf-8"))["trace"]["pins"]
+    assert raw[0] == {"source": "logs/a.blf", "channel": 1, "key": 256, "time_ns": 123} and raw[1]["source"] == ""
+    assert load_workspace(path).pins == tuple(
+        EventKey(str(log.resolve()) if pin.source else "", pin.channel, pin.key, pin.time_ns) for pin in pins)
+
+
+def test_a_file_without_pins_has_none(tmp_path):
+    assert load_workspace(_v6(tmp_path / "old.cantoolbox.json", {})).pins == ()
+
+
+@pytest.mark.parametrize("pins", [
+    "nope", [5], [{"channel": 1, "key": 2}], [{"channel": 1.5, "key": 2, "time_ns": 3}],
+    [{"channel": True, "key": 2, "time_ns": 3}], [{"channel": 1, "key": "2", "time_ns": 3}],
+])
+def test_pins_that_cannot_be_read_are_rejected(tmp_path, pins):
+    path = tmp_path / "bad.cantoolbox.json"
+    path.write_text(json.dumps({"format": "can-toolbox-workspace", "version": 7, "trace": {"pins": pins}}),
+                    encoding="utf-8")
+    with pytest.raises(WorkspaceError, match="invalid entry"):
+        load_workspace(path)
+
+
+def test_too_many_pins_are_rejected(tmp_path, monkeypatch):
+    from can_toolbox.canlog import workspace as workspace_module
+
+    monkeypatch.setattr(workspace_module, "MAX_PINS", 2)
+    pins = [{"channel": 1, "key": 1, "time_ns": n} for n in range(3)]
+    path = tmp_path / "many.cantoolbox.json"
+    path.write_text(json.dumps({"format": "can-toolbox-workspace", "version": 7, "trace": {"pins": pins}}),
+                    encoding="utf-8")
+    with pytest.raises(WorkspaceError, match="invalid entry"):
+        load_workspace(path)
+
