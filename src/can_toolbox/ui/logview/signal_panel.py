@@ -18,6 +18,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import QBrush, QColor, QFont
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QDialog,
     QHeaderView,
     QInputDialog,
     QMenu,
@@ -26,8 +27,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from can_toolbox.canlog.refs import SignalRef
+from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE, LAYOUT_SEPARATE, YRange
 from can_toolbox.ui import theme as app_theme
-from can_toolbox.ui.graphics import refs_from_mime, refs_to_mime
+from can_toolbox.ui.graphics import MESSAGE_MIME, messages_from_mime, refs_from_mime, refs_to_mime
+from can_toolbox.ui.logview.dialogs import YRangeDialog
 from can_toolbox.ui.logview.signal_set import Entry, Group, SignalSet
 from can_toolbox.ui.widgets import TextBinder
 
@@ -45,6 +49,68 @@ GROUP_MIME = "application/x-can-toolbox-group"
 EMPTY_VALUES = ("",) * 8
 
 
+def _ask_y_range(parent, binder: TextBinder, low: float | None, high: float | None):
+    """Ask for a fixed Y range; ``(low, high)`` or ``None`` when cancelled. The tests replace this."""
+    dialog = YRangeDialog(parent, binder, low, high)
+    try:
+        return dialog.values() if dialog.exec() == QDialog.DialogCode.Accepted else None
+    finally:
+        dialog.deleteLater()
+
+
+def build_y_range_menu(menu: QMenu, owner: Entry | Group, signals: SignalSet, graph, binder: TextBinder,
+                       parent: QWidget | None = None) -> None:
+    """Fill ``menu`` with the Y range commands of the lane of ``owner`` (a signal or a one-lane group).
+
+    Shared by the signal list and by a right click in the lane, so both offer the same things.
+    """
+    tr = binder.tr
+    y = owner.y_range
+    shown = graph.lane_view_y(owner) if graph is not None else None
+
+    def keep(mode: str, low: float | None, high: float | None) -> None:
+        signals.set_y_range(owner, YRange(mode, low, high))
+        if mode == "fixed" and graph is not None:
+            graph.reapply_y_range(owner)  # also when the range is the stored one already: undo a Y zoom
+
+    def choose_auto() -> None:
+        keep("auto", y.low, y.high)
+        if graph is not None:
+            graph.fit_lane_y(owner)  # also when it was auto already: a manual Y zoom is undone
+
+    def choose_fixed() -> None:
+        low, high = (y.low, y.high) if y.stored else (shown if shown is not None else (None, None))
+        answer = _ask_y_range(parent, binder, low, high)
+        if answer is not None:
+            keep("fixed", *answer)
+
+    def store_current() -> None:
+        if shown is not None and shown[0] < shown[1]:
+            keep("fixed", *shown)
+
+    auto_action = menu.addAction(tr("Auto"))
+    auto_action.setCheckable(True)
+    auto_action.setChecked(y.mode == "auto")
+    auto_action.triggered.connect(lambda *_: choose_auto())
+    fixed_action = menu.addAction(tr("Fixed…"))
+    fixed_action.setCheckable(True)
+    fixed_action.setChecked(y.mode == "fixed")
+    fixed_action.triggered.connect(lambda *_: choose_fixed())
+    menu.addSeparator()
+    store_action = menu.addAction(tr("Store Current Scaling"))
+    store_action.setEnabled(shown is not None)
+    store_action.triggered.connect(lambda *_: store_current())
+    restore_action = menu.addAction(tr("Restore"))
+    restore_action.setEnabled(y.stored)
+    restore_action.triggered.connect(lambda *_: keep("fixed", y.low, y.high))
+    menu.addSeparator()
+    default_action = menu.addAction(tr("Default All Y"))
+    default_action.triggered.connect(lambda *_: signals.default_all_y())
+    fit_action = menu.addAction(tr("Fit Y Including Fixed"))
+    fit_action.setEnabled(shown is not None)
+    fit_action.triggered.connect(lambda *_: graph.fit_lane_y(owner))
+
+
 class SignalTreeModel(QAbstractItemModel):
     """Two levels: groups, then the signals in them; loose signals sit at the root."""
 
@@ -56,6 +122,8 @@ class SignalTreeModel(QAbstractItemModel):
         self.values: dict[int, tuple[str, ...]] = {}
         self.missing: set[int] = set()
         self._theme = app_theme.current_theme()
+        # Translates a tooltip; the panel hands in its binder's.
+        self.translate = lambda key, **_parameters: key
 
     # -- structure -----------------------------------------------------------------
 
@@ -115,7 +183,11 @@ class SignalTreeModel(QAbstractItemModel):
         column = index.column()
         if isinstance(item, Group):
             if role == Qt.ItemDataRole.DisplayRole and column == 0:
-                return f"{item.name}  ({len(item.entries)})"
+                # A group that draws its signals over each other in one lane says so.
+                return f"{item.name}  ({len(item.entries)})" + (
+                    "  ≡" if item.layout == LAYOUT_ONE_LANE else "")
+            if role == Qt.ItemDataRole.ToolTipRole and column == 0 and item.layout == LAYOUT_ONE_LANE:
+                return self.translate("Drawn in one lane")
             if role == Qt.ItemDataRole.CheckStateRole and column == 0:
                 return self._group_check_state(item)
             if role == Qt.ItemDataRole.BackgroundRole:
@@ -201,7 +273,7 @@ class SignalTreeModel(QAbstractItemModel):
         return Qt.DropAction.MoveAction | Qt.DropAction.CopyAction
 
     def mimeTypes(self) -> list[str]:
-        return [MIME, GROUP_MIME]
+        return [MIME, GROUP_MIME, MESSAGE_MIME]
 
     def mimeData(self, indexes):
         """The selected signals; with only group headers selected, the group names in list order."""
@@ -237,8 +309,17 @@ class SignalTreeModel(QAbstractItemModel):
         if data.hasFormat(GROUP_MIME):
             return self._drop_groups(data, row, parent)
         refs = refs_from_mime(data)
+        drops = messages_from_mime(data)
+        if drops:
+            self.beginResetModel()
+            try:
+                for drop in drops:
+                    self.signals.add_message(
+                        drop.message, [SignalRef(drop.channel, drop.key, drop.message, name) for name in drop.signals])
+            finally:
+                self.endResetModel()
         if not refs:
-            return False
+            return bool(drops)
         owner = parent.internalPointer() if parent.isValid() else None
         group = owner if isinstance(owner, Group) else self.signals.group_of(owner) if owner else None
         known = [entry for ref in refs if (entry := self.signals.entry_for(ref))]
@@ -272,11 +353,13 @@ class SignalPanel(QWidget):
         self.signals = signals
         self.series_for: Callable[[object], object] | None = None
         self.pending: Callable[[object], bool] | None = None
+        self.graph = None  # the GraphPanel, set by the window: the Y Range menu reads the lane's view
         self._cursors = (0.0, 0.0)
         self._measuring = False
         self._range = (0.0, 0.0)
 
         self.model = SignalTreeModel(signals, self)
+        self.model.translate = binder.tr
         self.view = QTreeView(self)
         self.view.setModel(self.model)
         self.view.setUniformRowHeights(True)
@@ -492,6 +575,23 @@ class SignalPanel(QWidget):
         delete_action = menu.addAction(tr("Delete"))
         delete_action.setEnabled(bool(entries or groups))
 
+        layouts = {}
+        if groups:
+            menu.addSeparator()
+            layout_menu = menu.addMenu(tr("Layout"))
+            current = {group.layout for group in groups}
+            for layout, key in ((LAYOUT_SEPARATE, "Separate Lanes"), (LAYOUT_ONE_LANE, "One Lane")):
+                action = layout_menu.addAction(tr(key))
+                action.setCheckable(True)
+                action.setChecked(current == {layout})
+                layouts[action] = layout
+
+        y_owner = self._y_range_owner(entries, groups)
+        y_menu = menu.addMenu(tr("Y Range"))
+        y_menu.setEnabled(y_owner is not None)
+        if y_owner is not None:
+            build_y_range_menu(y_menu, y_owner, self.signals, self.graph, self._binder, self)
+
         shifts = {}
         if groups:
             menu.addSeparator()
@@ -530,6 +630,10 @@ class SignalPanel(QWidget):
             self._rename_group(groups[0])
         elif chosen is delete_action:
             self._delete(entries, groups)
+        elif chosen in layouts:
+            for group in groups:
+                self.signals.set_layout(group, layouts[chosen])
+            self.select_groups(groups)
         elif chosen in shifts:
             self.signals.shift_groups(groups, shifts[chosen])
             self.select_groups(groups)
@@ -543,6 +647,15 @@ class SignalPanel(QWidget):
             self._set_all_expanded(True)
         elif chosen is collapse_action:
             self._set_all_expanded(False)
+
+    def _y_range_owner(self, entries, groups) -> Entry | Group | None:
+        """What a Y range belongs to: one signal of its own lane, or one group drawn as a single lane."""
+        if len(groups) == 1 and not entries:
+            return groups[0] if groups[0].layout == LAYOUT_ONE_LANE else None
+        if len(entries) == 1 and not groups:
+            group = self.signals.group_of(entries[0])
+            return None if group is not None and group.layout == LAYOUT_ONE_LANE else entries[0]
+        return None
 
     def _exec_menu(self, menu: QMenu, position):
         """Run the context menu and return the chosen action; the tests replace this."""

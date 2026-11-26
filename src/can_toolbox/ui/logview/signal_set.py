@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from PySide6.QtCore import QObject, Signal
 
 from can_toolbox.canlog.refs import SignalRef
+from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE, LAYOUT_SEPARATE, LAYOUTS, YRange
 
 MAX_COLORS = 16
 
@@ -26,6 +27,8 @@ class Entry:
     ref: SignalRef
     color_index: int
     visible: bool = True
+    # The Y range of the signal's own lane; not used while its group draws one lane.
+    y_range: YRange = YRange()
 
 
 @dataclass(eq=False)
@@ -35,6 +38,21 @@ class Group:
     name: str
     entries: list[Entry] = field(default_factory=list)
     expanded: bool = True
+    layout: str = LAYOUT_SEPARATE
+    # The Y range of the group's lane while its layout is one lane.
+    y_range: YRange = YRange()
+
+
+@dataclass(frozen=True, eq=False)
+class Lane:
+    """One plot of the graph: a signal of its own, or the visible signals of a one-lane group."""
+
+    owner: Entry | Group          # what the lane's Y range and menu belong to
+    entries: tuple[Entry, ...]    # in list order; never empty
+
+    @property
+    def y_range(self) -> YRange:
+        return self.owner.y_range
 
 
 class SignalSet(QObject):
@@ -78,6 +96,24 @@ class SignalSet(QObject):
             return [entry for entry in self.entries() if entry in chosen]
         return [entry for entry in self.entries() if entry.visible]
 
+    def lanes(self) -> list[Lane]:
+        """The graph's lanes in display order, from :meth:`visible_entries` (plot mode included).
+
+        A signal of a separate-lanes group or of the root list has a lane of its own; the visible signals
+        of a one-lane group share one (none when none of them is visible).
+        """
+        shown = set(self.visible_entries())
+        lanes: list[Lane] = []
+        for group in self.groups:
+            members = tuple(entry for entry in group.entries if entry in shown)
+            if group.layout == LAYOUT_ONE_LANE:
+                if members:
+                    lanes.append(Lane(group, members))
+            else:
+                lanes.extend(Lane(entry, (entry,)) for entry in members)
+        lanes.extend(Lane(entry, (entry,)) for entry in self.root if entry in shown)
+        return lanes
+
     def selection(self) -> list[Entry]:
         return [entry for entry in self.entries() if entry in set(self._selected)]
 
@@ -106,15 +142,37 @@ class SignalSet(QObject):
         return len(self.entries()) % MAX_COLORS
 
     def add(self, ref: SignalRef, group: Group | None = None, *, visible: bool = True,
-            color_index: int | None = None) -> Entry | None:
+            color_index: int | None = None, y_range: YRange = YRange()) -> Entry | None:
         """Add ``ref`` to ``group`` (or the root). ``None`` when it is already there."""
         if self.entry_for(ref) is not None:
             return None
-        entry = Entry(ref, self._free_color() if color_index is None else color_index, visible)
+        entry = Entry(ref, self._free_color() if color_index is None else color_index, visible, y_range)
         target = group.entries if group is not None else self.root
         target.append(entry)
         self.changed.emit()
         return entry
+
+    def add_message(self, name: str, refs) -> tuple[Group | None, list[Entry]]:
+        """Add ``refs`` (the signals of one message) to the group named ``name``, created at the end when
+        there is none; signals already listed anywhere stay where they are. One ``changed`` signal.
+
+        Returns the group and the entries added; nothing new means no group is created (the existing
+        group of that name, or ``None``, comes back with an empty list) and no ``changed``.
+        """
+        fresh = [ref for ref in dict.fromkeys(refs) if self.entry_for(ref) is None]
+        group = self.group_named(name)
+        if not fresh:
+            return group, []
+        if group is None:
+            group = Group(name)
+            self.groups.append(group)
+        added = []
+        for ref in fresh:
+            entry = Entry(ref, self._free_color())
+            group.entries.append(entry)
+            added.append(entry)
+        self.changed.emit()
+        return group, added
 
     def remove(self, entries) -> None:
         wanted = set(entries)
@@ -147,6 +205,30 @@ class SignalSet(QObject):
         if any(entry.visible != visible for entry in group.entries):
             for entry in group.entries:
                 entry.visible = visible
+            self.changed.emit()
+
+    def set_layout(self, group: Group, layout: str) -> None:
+        """Draw the group's visible signals in lanes of their own or all in one lane."""
+        if layout not in LAYOUTS:
+            raise ValueError(f"Unknown group layout {layout!r}")
+        if group.layout != layout:
+            group.layout = layout
+            self.changed.emit()
+
+    def set_y_range(self, owner: Entry | Group, y_range: YRange) -> None:
+        """Store how the lane of ``owner`` scales its Y axis."""
+        if owner.y_range != y_range:
+            owner.y_range = y_range
+            self.changed.emit()
+
+    def default_all_y(self) -> None:
+        """Default All Y: every entry and group back to auto; stored ranges are kept."""
+        changed = False
+        for owner in (*self.entries(), *self.groups):
+            if owner.y_range.mode != "auto":
+                owner.y_range = YRange("auto", owner.y_range.low, owner.y_range.high)
+                changed = True
+        if changed:
             self.changed.emit()
 
     def set_expanded(self, group: Group, expanded: bool) -> None:

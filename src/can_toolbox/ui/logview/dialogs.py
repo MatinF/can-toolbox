@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -314,6 +315,51 @@ class ChannelDialog(QDialog):
         if self.boxes and not self.checked():
             self.error_label.setText(self._tr("Check at least one channel."))
             return
+        self.accept()
+
+
+class YRangeDialog(QDialog):
+    """Ask for the fixed Y range of a lane: two numbers, the minimum below the maximum."""
+
+    def __init__(self, parent, binder: TextBinder, low: float | None = None, high: float | None = None) -> None:
+        super().__init__(parent)
+        self._tr = binder.tr
+        self._range: tuple[float, float] | None = None
+        self.setWindowTitle(self._tr("Fixed Y Range"))
+        layout = QVBoxLayout(self)
+        layout.addWidget(QLabel(self._tr("Minimum")))
+        self.low_input = QLineEdit("" if low is None else f"{low:.6g}")
+        layout.addWidget(self.low_input)
+        layout.addWidget(QLabel(self._tr("Maximum")))
+        self.high_input = QLineEdit("" if high is None else f"{high:.6g}")
+        layout.addWidget(self.high_input)
+        self.error_label = QLabel()
+        self.error_label.setObjectName("errorLabel")
+        self.error_label.setWordWrap(True)
+        layout.addWidget(self.error_label)
+        buttons = QDialogButtonBox()
+        buttons.addButton(QDialogButtonBox.StandardButton.Ok).setText(self._tr("OK"))
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel).setText(self._tr("Cancel"))
+        buttons.accepted.connect(self._accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        self.low_input.setFocus()
+        self.low_input.selectAll()
+
+    def values(self) -> tuple[float, float]:
+        """``(low, high)`` chosen; valid after the dialog was accepted."""
+        return self._range
+
+    def _accept(self) -> None:
+        try:
+            low, high = float(self.low_input.text().strip()), float(self.high_input.text().strip())
+        except ValueError:
+            self.error_label.setText(self._tr("Enter two numbers."))
+            return
+        if not (math.isfinite(low) and math.isfinite(high)) or low >= high:
+            self.error_label.setText(self._tr("The minimum must be a number below the maximum."))
+            return
+        self._range = (low, high)
         self.accept()
 
 

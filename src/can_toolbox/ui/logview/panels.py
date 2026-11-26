@@ -8,7 +8,7 @@ from functools import partial
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPalette, QPolygonF
+from PySide6.QtGui import QColor, QDrag, QKeySequence, QMouseEvent, QPainter, QPalette, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -152,6 +152,8 @@ class TraceView(QTableView):
     copy_requested = Signal()
     # Esc: drop the reference frame.
     reference_clear_requested = Signal()
+    # The press that may turn into a drag of the selection (see mousePressEvent).
+    _drag_press = None
 
     def selected_rows(self) -> np.ndarray:
         """Table rows of the selection, sorted, without building an index per row."""
@@ -179,13 +181,54 @@ class TraceView(QTableView):
                 and event.position().x() - self.columnViewportPosition(0) < ARROW_WIDTH)
 
     def mousePressEvent(self, event) -> None:
+        self._drag_press = None
         if event.button() == Qt.MouseButton.LeftButton and self._arrow_hit(event):
             index = self.indexAt(event.position().toPoint())
             self.model().toggle(self.model().locate(index)[0])
             self.setFocus()
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton and not event.modifiers() and self._on_selected_row(event):
+            # A press on a selected row may start a drag of the selection, so the selection is left
+            # alone until the mouse moves (a drag) or is released (a plain click). A press on any other
+            # row keeps selecting, so dragging across a long trace still drag-selects.
+            self._drag_press = QMouseEvent(event)
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def _on_selected_row(self, event) -> bool:
+        index = self.indexAt(event.position().toPoint())
+        selection = self.selectionModel()
+        return index.isValid() and selection is not None and selection.isRowSelected(index.row())
+
+    def mouseMoveEvent(self, event) -> None:
+        press = self._drag_press
+        if press is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            if (event.position().toPoint() - press.position().toPoint()).manhattanLength() \
+                    >= QApplication.startDragDistance():
+                self._drag_press = None
+                mime = self.model().drag_mime(self.selected_rows())
+                if mime is not None:
+                    self._start_drag(mime)
+                else:
+                    super().mousePressEvent(press)  # nothing to drag (markers only): select as a click would
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        press, self._drag_press = self._drag_press, None
+        if press is not None:
+            # No drag happened: it was a click on a selected row after all.
+            super().mousePressEvent(press)
+        super().mouseReleaseEvent(event)
+
+    def _start_drag(self, mime) -> None:
+        """Drag ``mime`` out of the trace (its own method so a test can watch it)."""
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.DropAction.CopyAction)
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -336,6 +379,7 @@ class FilterBar(QWidget):
     """Trace filter, display mode and find controls; owns no log state."""
 
     filter_changed = Signal()
+    condition_changed = Signal()
     mode_changed = Signal()
     time_mode_changed = Signal()
     find_requested = Signal(bool)
@@ -353,6 +397,10 @@ class FilterBar(QWidget):
         self.regex_button = regex_toggle(binder)
         if settings is not None:
             self.regex_button.setChecked(settings.value(TRACE_REGEX_KEY, False, type=bool))
+        # A condition on signal values, e.g. EngSpeed > 3000; applied on Enter, checked by the window.
+        self.condition_input = QLineEdit()
+        self.condition_input.setClearButtonEnabled(True)
+        self.condition_input.setMinimumWidth(150)
         self.channel_input = NoWheelComboBox()
         self.source_input = NoWheelComboBox()
         self.direction_input = NoWheelComboBox()
@@ -376,6 +424,7 @@ class FilterBar(QWidget):
         self.find_input.setClearButtonEnabled(True)
         self.find_input.setMinimumWidth(110)
         binder.bind(self.filter_input.setPlaceholderText, "IDs, ranges or names: 100, 200-2FF, 18FF00x, Engine")
+        binder.bind(self.condition_input.setPlaceholderText, "Signal condition, e.g. EngSpeed > 3000")
         binder.bind(self.find_input.setPlaceholderText, "ID or name")
         self.find_prev_button = QPushButton("◀")
         self.find_next_button = QPushButton("▶")
@@ -397,6 +446,7 @@ class FilterBar(QWidget):
         # The fields with a placeholder name themselves; the combos get a label.
         self._add_labeled(layout, "Filter", self.filter_input, 3, labelled=False)
         layout.addWidget(self.regex_button)
+        self._add_labeled(layout, "Signal condition", self.condition_input, 3, labelled=False)
         self._add_labeled(layout, "Channel", self.channel_input)
         self.source_label = self._add_labeled(layout, "Source", self.source_input)
         # Key (the log's path) of each source index on offer, so a pick survives a new order.
@@ -419,6 +469,8 @@ class FilterBar(QWidget):
         self.filter_input.textChanged.connect(lambda text: self.filter_changed.emit() if not text else None)
         self.filter_input.textChanged.connect(lambda _text: self._show_regex_error())
         self.regex_button.toggled.connect(self._regex_toggled)
+        self.condition_input.returnPressed.connect(self.condition_changed)
+        self.condition_input.textChanged.connect(lambda text: self.condition_changed.emit() if not text else None)
         for combo in (self.channel_input, self.source_input, self.direction_input):
             combo.currentIndexChanged.connect(self.filter_changed)
         self.errors_input.toggled.connect(self.filter_changed)
@@ -486,6 +538,18 @@ class FilterBar(QWidget):
             include_errors=self.errors_input.isChecked(),
         )
 
+    def condition_text(self) -> str:
+        return self.condition_input.text()
+
+    def restore_condition(self, text: str) -> None:
+        """Set the condition field without applying it."""
+        self.condition_input.blockSignals(True)
+        try:
+            self.condition_input.setText(text)
+        finally:
+            self.condition_input.blockSignals(False)
+        mark_invalid(self.condition_input, None)
+
     def mode(self) -> str:
         """``"fixed"`` (one row per message at the cursor) or ``"chronological"`` (every frame)."""
         return str(self.mode_input.currentData())
@@ -525,8 +589,8 @@ class FilterBar(QWidget):
             self.source_label.setVisible(visible)
 
     def set_controls_enabled(self, enabled: bool) -> None:
-        for widget in (self.filter_input, self.regex_button, self.channel_input, self.source_input,
-                       self.direction_input,
+        for widget in (self.filter_input, self.regex_button, self.condition_input, self.channel_input,
+                       self.source_input, self.direction_input,
                        self.errors_input, self.mode_input, self.time_input, self.find_input, self.find_prev_button,
                        self.find_next_button, self.expand_button, self.collapse_button):
             widget.setEnabled(enabled)

@@ -160,6 +160,16 @@ def test_the_filter_regex_flag_round_trips_and_defaults_to_plain_text(tmp_path):
     assert load_workspace(path).filter_regex is False
 
 
+def test_the_signal_condition_round_trips_and_defaults_to_none(tmp_path):
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace(condition='Rpm > 1000 and Gear == "Drive"'))
+    assert load_workspace(path).condition == 'Rpm > 1000 and Gear == "Drive"'
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["trace"]["condition"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert load_workspace(path).condition == ""
+
+
 def test_a_display_block_that_is_not_an_object_is_a_workspace_error(tmp_path):
     path = tmp_path / "w.cantoolbox.json"
     save_workspace(path, Workspace())
@@ -366,3 +376,79 @@ def test_the_reference_round_trips_and_may_be_absent(tmp_path):
     assert load_workspace(bare).reference is None
     assert load_workspace(_v6(tmp_path / "old.cantoolbox.json", {})).reference is None
 
+
+
+def test_group_layouts_and_y_ranges_round_trip_and_older_files_get_the_defaults(tmp_path):
+    from can_toolbox.canlog.refs import SignalRef
+    from can_toolbox.canlog.workspace import (
+        LAYOUT_ONE_LANE,
+        LAYOUT_SEPARATE,
+        PlottedSignal,
+        SignalGroup,
+        YRange,
+    )
+
+    ref = SignalRef(1, 0x100, "Engine", "Rpm")
+    path = tmp_path / "w.cantoolbox.json"
+    stored = Workspace(
+        groups=(SignalGroup("Engine", (PlottedSignal(ref, True, 2, YRange("fixed", 0.0, 8000.0)),), True,
+                            LAYOUT_ONE_LANE, YRange("auto", -5.0, 5.0)),),
+        signals=(PlottedSignal(ref),),
+    )
+    save_workspace(path, stored)
+    loaded = load_workspace(path)
+    assert loaded.groups == stored.groups and loaded.signals == stored.signals
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["graph"]["groups"][0]["layout"] == "one_lane"
+    assert data["graph"]["groups"][0]["y_range"] == {"mode": "auto", "low": -5.0, "high": 5.0}
+    # A file without the new keys (format 6 and older) opens with separate lanes and automatic ranges.
+    del data["graph"]["groups"][0]["layout"], data["graph"]["groups"][0]["y_range"]
+    del data["graph"]["groups"][0]["signals"][0]["y_range"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    older = load_workspace(path).groups[0]
+    assert older.layout == LAYOUT_SEPARATE and older.y_range == YRange() and older.signals[0].y_range == YRange()
+
+
+def test_a_bad_layout_or_y_range_is_a_workspace_error(tmp_path):
+    from can_toolbox.canlog.refs import SignalRef
+    from can_toolbox.canlog.workspace import PlottedSignal, SignalGroup
+
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace(groups=(SignalGroup("G", (PlottedSignal(SignalRef(1, 1, "M", "S")),)),)))
+    good = json.loads(path.read_text(encoding="utf-8"))
+    for change in (
+        lambda g: g.update(layout="stacked"),
+        lambda g: g.update(y_range={"mode": "fixed", "low": None, "high": None}),
+        lambda g: g.update(y_range={"mode": "fixed", "low": 5, "high": 1}),
+        lambda g: g.update(y_range={"mode": "auto", "low": 1}),
+        lambda g: g.update(y_range={"mode": "sideways"}),
+        lambda g: g["signals"][0].update(y_range={"mode": "fixed", "low": 0, "high": float("inf")}),
+    ):
+        data = json.loads(json.dumps(good))
+        change(data["graph"]["groups"][0])
+        path.write_text(json.dumps(data), encoding="utf-8")
+        with pytest.raises(WorkspaceError):
+            load_workspace(path)
+
+
+def test_y_range_validates_itself():
+    from can_toolbox.canlog.workspace import YRange
+
+    assert YRange().mode == "auto" and not YRange().stored and YRange("fixed", 1, 2).stored
+    for args in (("fixed",), ("fixed", 1.0), ("auto", 2.0, 1.0), ("auto", None, 1.0), ("off",),
+                 ("fixed", float("nan"), 1.0)):
+        with pytest.raises(ValueError):
+            YRange(*args)
+
+
+def test_a_y_range_that_is_not_an_object_is_a_workspace_error(tmp_path):
+    from can_toolbox.canlog.refs import SignalRef
+    from can_toolbox.canlog.workspace import PlottedSignal
+
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace(signals=(PlottedSignal(SignalRef(1, 1, "M", "S")),)))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["graph"]["signals"][0]["y_range"] = "auto"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(WorkspaceError):
+        load_workspace(path)

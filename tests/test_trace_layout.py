@@ -400,3 +400,16 @@ def test_marker_validation():
     empty = TraceLayout(0)
     empty.set_markers(np.array([0, 0]))
     assert empty.row_count() == 2 and empty.locate(1) == (0, MARKER_ROW)
+
+
+def test_children_of_matches_locate_for_every_row_with_and_without_markers():
+    layout = TraceLayout(7)
+    rows = np.arange(layout.row_count())
+    assert layout.children_of(rows).tolist() == [-1] * 7
+    layout.expand(1, 3)
+    layout.expand(4, 2)
+    for anchors in ([], [0, 2, 2, 7]):
+        layout.set_markers(np.array(anchors, np.int64))
+        rows = np.arange(layout.row_count())
+        assert layout.children_of(rows).tolist() == [layout.locate(int(row))[1] for row in rows]
+    assert layout.children_of(np.zeros(0, np.int64)).tolist() == []

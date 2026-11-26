@@ -433,3 +433,115 @@ def test_the_group_menu_moves_the_selected_groups_and_greys_out_at_the_edge(pane
     monkeypatch.setattr(panel, "_exec_menu", run(""))
     panel._show_menu(QPoint(5, 5))
     assert "Move Up" not in seen["actions"]  # no group selected: no group moves offered
+
+
+def test_add_message_makes_a_group_of_the_new_signals_with_one_change(signals):
+    from can_toolbox.ui.logview.signal_set import SignalSet as Set
+
+    assert isinstance(signals, Set)
+    changes = []
+    signals.changed.connect(lambda: changes.append(1))
+    group, added = signals.add_message("Engine", [RPM, GEAR])
+    assert [g.name for g in signals.groups] == ["Engine"] and group is signals.groups[0]
+    assert [entry.ref for entry in added] == [RPM, GEAR] and [e.color_index for e in added] == [0, 1]
+    assert changes == [1]
+
+    # The same message again adds nothing and says nothing; a new signal joins the group that is there.
+    assert signals.add_message("Engine", [RPM, GEAR]) == (group, [])
+    assert changes == [1]
+    extra = SignalRef(1, 0x100, "Engine", "Torque")
+    assert [entry.ref for entry in signals.add_message("Engine", [RPM, extra])[1]] == [extra]
+    assert [entry.ref for entry in group.entries] == [RPM, GEAR, extra] and changes == [1, 1]
+
+
+def test_add_message_leaves_listed_signals_where_they_are_and_makes_no_empty_group(signals):
+    loose = signals.add(RPM)
+    group, added = signals.add_message("Engine", [RPM, GEAR])
+    assert [entry.ref for entry in added] == [GEAR] and signals.root == [loose]
+    assert [entry.ref for entry in group.entries] == [GEAR]
+    assert signals.add_message("Diag", [CODE, CODE])[1][0].ref == CODE and len(signals.groups) == 2
+    none_group, nothing = signals.add_message("Brake", [RPM])
+    assert none_group is None and nothing == [] and signals.group_named("Brake") is None
+
+
+def _lane_shape(lanes):
+    return [(type(lane.owner).__name__, [entry.ref.signal for entry in lane.entries]) for lane in lanes]
+
+
+def test_lanes_follow_layouts_visibility_and_list_order(signals):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE
+
+    assert signals.lanes() == []
+    group = signals.new_group("Engine")
+    rpm = signals.add(RPM, group)
+    gear = signals.add(GEAR, group)
+    loose = signals.add(CODE)
+    assert _lane_shape(signals.lanes()) == [("Entry", ["Rpm"]), ("Entry", ["Gear"]), ("Entry", ["Code"])]
+    assert [lane.owner for lane in signals.lanes()] == [rpm, gear, loose]
+
+    signals.set_layout(group, LAYOUT_ONE_LANE)
+    assert _lane_shape(signals.lanes()) == [("Group", ["Rpm", "Gear"]), ("Entry", ["Code"])]
+    signals.set_visible(rpm, False)
+    assert _lane_shape(signals.lanes()) == [("Group", ["Gear"]), ("Entry", ["Code"])]
+    signals.set_visible(gear, False)  # nothing visible: the group has no lane at all
+    assert _lane_shape(signals.lanes()) == [("Entry", ["Code"])]
+    signals.set_visible(gear, True)
+    other = signals.new_group("Other")
+    signals.move([loose], other)
+    signals.move_groups([other], 0)  # a group moved to the top draws its lanes first
+    assert _lane_shape(signals.lanes()) == [("Entry", ["Code"]), ("Group", ["Gear"])]
+
+
+def test_plot_mode_draws_the_selection_in_lanes(signals):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE
+
+    group = signals.new_group("Engine")
+    rpm = signals.add(RPM, group)
+    signals.add(GEAR, group)
+    loose = signals.add(CODE)
+    signals.set_layout(group, LAYOUT_ONE_LANE)
+    signals.set_plot_mode(True, [rpm, loose])
+    assert _lane_shape(signals.lanes()) == [("Group", ["Rpm"]), ("Entry", ["Code"])]
+
+
+def test_layout_and_y_range_changes_are_one_change_each_and_default_all_y_keeps_stored_ranges(signals):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE, YRange
+
+    group = signals.new_group("Engine")
+    rpm = signals.add(RPM, group)
+    changes = []
+    signals.changed.connect(lambda: changes.append(1))
+    signals.set_layout(group, LAYOUT_ONE_LANE)
+    signals.set_layout(group, LAYOUT_ONE_LANE)
+    assert changes == [1] and group.layout == LAYOUT_ONE_LANE
+    with pytest.raises(ValueError):
+        signals.set_layout(group, "stacked")
+    signals.set_y_range(rpm, YRange("fixed", 0.0, 8000.0))
+    signals.set_y_range(group, YRange("fixed", -1.0, 1.0))
+    assert changes == [1, 1, 1]
+    signals.default_all_y()
+    assert rpm.y_range == YRange("auto", 0.0, 8000.0) and group.y_range == YRange("auto", -1.0, 1.0)
+    assert len(changes) == 4
+    signals.default_all_y()  # already automatic: nothing to say
+    assert len(changes) == 4
+
+
+def test_the_layout_menu_switches_the_selected_groups_and_a_one_lane_group_is_marked(panel, signals):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE
+
+    group = signals.new_group("Engine")
+    signals.add(RPM, group)
+    panel.select_groups([group])
+    chosen = {}
+
+    def pick(menu, _position):
+        layout_menu = next(action.menu() for action in menu.actions() if action.text() == "Layout")
+        chosen["items"] = [(action.text(), action.isChecked()) for action in layout_menu.actions()]
+        return next(action for action in layout_menu.actions() if action.text() == "One Lane")
+
+    panel._exec_menu = pick
+    panel._show_menu(panel.view.visualRect(panel.model.index_of(group)).center())
+    assert chosen["items"] == [("Separate Lanes", True), ("One Lane", False)]
+    assert group.layout == LAYOUT_ONE_LANE
+    index = panel.model.index_of(group)
+    assert panel.model.data(index).endswith("≡") and panel.model.data(index, Qt.ItemDataRole.ToolTipRole)

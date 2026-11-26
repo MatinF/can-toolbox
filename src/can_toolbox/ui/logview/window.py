@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
+from can_toolbox.ui.logview.condition_control import ConditionController
 from can_toolbox.ui.logview.detail_panel import DetailPanel
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
@@ -57,7 +58,7 @@ from can_toolbox.ui.logview.panels import (
     wrap_filter_bar,
 )
 from can_toolbox.ui.logview.pins import PinnedPanel
-from can_toolbox.ui.logview.signal_panel import SignalPanel
+from can_toolbox.ui.logview.signal_panel import SignalPanel, build_y_range_menu
 from can_toolbox.ui.logview.signal_set import SignalSet
 from can_toolbox.ui.logview.tasks import Task, build_merged_view, decode_series, load_view, rebuild_view
 from can_toolbox.ui.logview.trace import COLUMNS, TraceModel
@@ -83,7 +84,7 @@ SAVE_PROMPT_ENV = "CAN_TOOLBOX_SAVE_PROMPT"
 
 def _plotted(entry, drawn) -> PlottedSignal:
     """What a workspace stores: whether this signal is drawn, and its colour."""
-    return PlottedSignal(entry.ref, entry in drawn, entry.color_index)
+    return PlottedSignal(entry.ref, entry in drawn, entry.color_index, entry.y_range)
 
 
 class LogViewerWindow(QMainWindow):
@@ -214,6 +215,7 @@ class LogViewerWindow(QMainWindow):
         self.graph.set_show_samples(show_samples(self._settings))
         self.graph.samples_toggled.connect(lambda shown: self._settings.setValue(SHOW_SAMPLES_KEY, shown))
         self.signal_panel = SignalPanel(self.signals, self._binder, self._settings)
+        self.signal_panel.graph = self.graph
         self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
         self.markers_panel = MarkersPanel(self._binder)
@@ -224,6 +226,7 @@ class LogViewerWindow(QMainWindow):
         self.marker_control = MarkerController(self)
         self.logs_panel.notes = self.merge_entry_notes
         self.filters = FilterBar(self._binder, settings=self._settings)
+        self.condition = ConditionController(self)
         # Graphics is the work surface every dock arranges itself around. Without a
         # real central widget Qt hands the leftover width to the dock areas, which
         # leaves dead space beside the panels. The signal list shares it, as in a
@@ -285,6 +288,7 @@ class LogViewerWindow(QMainWindow):
         self.cursor_mode_one_action = self._action("One cursor", "Ctrl+.")
         self.cursor_mode_two_action = self._action("Two cursors", "Ctrl+,")
         self.go_to_time_action = self._action("Go to Time…", "Ctrl+G")
+        self.default_all_y_action = self._action("Default All Y")
         self.statistics_action = self._action("Statistics", icon="statistics")
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
@@ -436,6 +440,7 @@ class LogViewerWindow(QMainWindow):
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.cursor_mode_one_action)
         self.view_menu.addAction(self.cursor_mode_two_action)
+        self.view_menu.addAction(self.default_all_y_action)
         self.view_menu.addAction(self.go_to_time_action)
         self.view_menu.addSeparator()
         for action in (self.new_marker_action, self.add_marker_action, self.next_marker_action,
@@ -553,12 +558,15 @@ class LogViewerWindow(QMainWindow):
         self.graph.clear_requested.connect(self.signals.clear)
         self.graph.range_changed.connect(self.signal_panel.set_range)
         self.graph.signal_dropped.connect(self._plot_refs)
+        self.graph.messages_dropped.connect(self._plot_messages)
         self.graph.cursor_moved.connect(self._cursor_moved)
         self.graph.cursors_changed.connect(self._update_signal_values)
         self.graph.measuring_changed.connect(self._measuring_changed)
         self.fit_action.triggered.connect(self.graph.fit)
         self.fit_x_action.triggered.connect(self.graph.fit_x)
         self.fit_y_action.triggered.connect(self.graph.fit_y)
+        self.default_all_y_action.triggered.connect(self.signals.default_all_y)
+        self.graph.lane_menu_requested.connect(self._show_lane_menu)
         self.zoom_in_action.triggered.connect(lambda: self.graph.zoom(ZOOM_STEP))
         self.zoom_out_action.triggered.connect(lambda: self.graph.zoom(1 / ZOOM_STEP))
         self.cursor1_action.toggled.connect(lambda shown: self.graph.set_cursor_visible(0, shown))
@@ -810,14 +818,14 @@ class LogViewerWindow(QMainWindow):
 
     def stop_workers(self) -> None:
         for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, self.expand_worker, *self._retired):
+                       self.decode_worker, self.expand_worker, self.condition.worker, *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
         for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, self.expand_worker, *self._retired):
+                       self.decode_worker, self.expand_worker, self.condition.worker, *self._retired):
             if worker:
                 worker.wait(timeout_ms)
 
@@ -859,7 +867,7 @@ class LogViewerWindow(QMainWindow):
             action.setEnabled(loaded and not busy)
         self.signal_panel.setEnabled(loaded and not busy)
         for action in (self.statistics_action, self.info_action, self.signal_search_action,
-                       self.go_to_time_action):
+                       self.go_to_time_action, self.default_all_y_action):
             action.setEnabled(loaded and not busy)
 
     # -- recent logs ---------------------------------------------------------------
@@ -1748,6 +1756,7 @@ class LogViewerWindow(QMainWindow):
             self._loaded_summary["channels"] = active.channel_summary()
         self._populate_channels()
         self._stats_dirty = True
+        self.condition.view_changed()
         self._apply_filter()
         self._show_info()
         self._reset_signals()
@@ -1802,6 +1811,20 @@ class LogViewerWindow(QMainWindow):
         # Cursor 2 first: hiding it before cursor 1 moves keeps the trace on cursor 1.
         self.cursor2_action.setChecked(second)
         self.cursor1_action.setChecked(first)
+
+    def _show_lane_menu(self, owner, point) -> None:
+        """A right click in a lane: the Y range commands of that lane."""
+        if self.is_busy():
+            return
+        menu = QMenu(self)
+        menu.setTitle(self._binder.tr("Y Range"))
+        build_y_range_menu(menu, owner, self.signals, self.graph, self._binder, self)
+        self._exec_lane_menu(menu, point)
+        menu.deleteLater()
+
+    def _exec_lane_menu(self, menu: QMenu, point) -> None:
+        """Run the lane menu (its actions act on their own); the tests replace this."""
+        menu.exec(point)
 
     def _choose_go_to_time(self) -> None:
         """Ctrl+G: ask for a time and put cursor 1 there, with the view centred on it."""
@@ -2036,6 +2059,7 @@ class LogViewerWindow(QMainWindow):
         # decodes only that channel.
         self.logs.set_database(LogDatabase.load(self._assignments()))
         self._stats_dirty = True
+        self.condition.view_changed()
         self._apply_filter()
         self._show_info()
         self._reset_signals()
@@ -2167,7 +2191,8 @@ class LogViewerWindow(QMainWindow):
             time=self.filters.time_mode(),
             signals=tuple(_plotted(entry, drawn) for entry in self.signals.root),
             groups=tuple(
-                SignalGroup(group.name, tuple(_plotted(entry, drawn) for entry in group.entries), group.expanded)
+                SignalGroup(group.name, tuple(_plotted(entry, drawn) for entry in group.entries), group.expanded,
+                            group.layout, group.y_range)
                 for group in self.signals.groups
             ),
             cursors=tuple(self.graph.cursor_time),
@@ -2175,6 +2200,7 @@ class LogViewerWindow(QMainWindow):
             plot_mode=self.signal_panel.plot_mode,
             display=self.model.display,
             filter_regex=self.filters.filter_regex(),
+            condition=self.condition.text,
             markers=MarkerSet(self.markers.user(), self.markers.start_time),
             pins=tuple(self.pins),
             reference=self.reference,
@@ -2262,6 +2288,7 @@ class LogViewerWindow(QMainWindow):
         self.filters.restore_display_modes("fixed", "relative")
         self._set_display(TraceDisplay())
         self.filters.restore_filters("", 0, "all", True, False)
+        self.condition.clear()
         self.graph.restore_cursors(0.0, 0.0, False)
         self.marker_control.clear()
         self.pins = []
@@ -2379,6 +2406,8 @@ class LogViewerWindow(QMainWindow):
         """The trace settings, signal list and cursors of a workspace, for the view that is on screen."""
         self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors,
                                      workspace.filter_regex)
+        self.condition.restore(workspace.condition)
+        self.condition.view_changed()
         self.pins = list(workspace.pins)
         self._refresh_pins()
         self.reference = workspace.reference
@@ -2388,13 +2417,16 @@ class LogViewerWindow(QMainWindow):
         missing: list[str] = []
 
         def restore(plotted, group) -> None:
-            self.signals.add(plotted.ref, group, visible=plotted.visible, color_index=plotted.color)
+            self.signals.add(plotted.ref, group, visible=plotted.visible, color_index=plotted.color,
+                             y_range=plotted.y_range)
             if not self._in_log(plotted.ref):
                 missing.append(plotted.ref.signal)
 
         for stored in workspace.groups:
             group = self.signals.new_group(stored.name)
             group.expanded = stored.expanded
+            self.signals.set_layout(group, stored.layout)
+            self.signals.set_y_range(group, stored.y_range)
             for plotted in stored.signals:
                 restore(plotted, group)
         for plotted in workspace.signals:
@@ -2416,7 +2448,7 @@ class LogViewerWindow(QMainWindow):
     # -- trace ---------------------------------------------------------------------
 
     def current_filter(self):
-        return self.filters.current_filter()
+        return self.condition.apply_to(self.filters.current_filter())
 
     def _apply_filter(self, *_args) -> None:
         """Filter the log and list it again: every frame, or one row per message at cursor 1.
@@ -2426,7 +2458,7 @@ class LogViewerWindow(QMainWindow):
         if self.view is None:
             return
         self._cancel_expand()
-        self.view.apply(self.filters.current_filter())
+        self.view.apply(self.current_filter())
         if self.filters.mode() == "fixed":
             # One row per channel and ID, showing its newest frame at cursor 1, as CANoe's
             # fixed-position trace: a long log costs one row per message, not per frame.
@@ -2446,6 +2478,10 @@ class LogViewerWindow(QMainWindow):
         elif self._loaded_summary:
             self._set_status("{count} frames, {duration} s  ·  {shown} shown", shown=f"{shown:,}",
                              **self._loaded_summary)
+        note = self.condition.status_note()
+        if note is not None:
+            # The trace shows every frame until the condition is applied: say so.
+            self._set_status(note[0], **note[1])
 
     def _apply_time_mode(self, *_args) -> None:
         mode = self.filters.time_mode()
@@ -2575,13 +2611,18 @@ class LogViewerWindow(QMainWindow):
 
         The lanes that stay keep their plots, the time range and the cursors.
         """
-        plots = []
-        for entry in self.signals.visible_entries():
-            series = self.series_for(entry.ref)
-            # A signal the active log never carries has no lane of its own.
-            if series is not None and len(series.time):
-                plots.append((entry, series))
-        self.graph.show_entries(plots)
+        from can_toolbox.ui.graphics import LanePlan
+
+        plans = []
+        for lane in self.signals.lanes():
+            # A signal the active log never carries has no curve; a lane with none is not drawn.
+            members = tuple(
+                (entry, series) for entry in lane.entries
+                if (series := self.series_for(entry.ref)) is not None and len(series.time)
+            )
+            if members:
+                plans.append(LanePlan(lane.owner, members, lane.y_range))
+        self.graph.show_lanes(plans)
         self.signal_panel.set_view_state(self.series_for, self._is_pending, tuple(self.graph.cursor_time),
                                          self.graph.measuring, self.graph.x_range())
         self._set_controls_enabled()
@@ -2625,6 +2666,20 @@ class LogViewerWindow(QMainWindow):
     def _plot_refs(self, refs) -> None:
         for ref in refs:
             self.plot_signal(ref)
+
+    def _plot_messages(self, drops) -> None:
+        """Messages dragged from the trace: each one's signals go into a group named after it."""
+        from can_toolbox.canlog.refs import SignalRef
+
+        if self.view is None:
+            return
+        for drop in drops:
+            refs = [SignalRef(drop.channel, drop.key, drop.message, name) for name in drop.signals]
+            _group, added = self.signals.add_message(drop.message, [ref for ref in refs if self._in_log(ref)])
+            if added:
+                self._set_status("Added {count} signals of {message}.", count=len(added), message=drop.message)
+            else:
+                self._set_status("All signals of {message} are already in the list.", message=drop.message)
 
     def _plot_selected(self) -> None:
         self._plot_refs(self.signal_browser.selected_refs())
@@ -2747,8 +2802,10 @@ class LogViewerWindow(QMainWindow):
         self._decode_queue.clear()
         if self.is_busy():
             self.stop_workers()
-        for worker in (self.decode_worker, self.stats_worker, self.expand_worker):
-            # A QThread destroyed while it runs aborts the process: stop it and wait.
+        # The condition's evaluation and the ones it retired are not "busy" work, but a QThread
+        # destroyed while it runs aborts the process too.
+        for worker in (self.decode_worker, self.stats_worker, self.expand_worker, self.condition.worker,
+                       *self._retired):
             if worker is not None and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait()
