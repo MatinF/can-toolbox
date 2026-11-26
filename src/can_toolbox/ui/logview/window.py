@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
@@ -40,6 +41,8 @@ from can_toolbox.ui.logview.dialogs import (
 from can_toolbox.ui.logview.export_dialog import ExportDialog
 from can_toolbox.ui.logview.log_set import LogEntry, LogSet
 from can_toolbox.ui.logview.logs_panel import LogsPanel
+from can_toolbox.ui.logview.marker_control import MarkerController
+from can_toolbox.ui.logview.markers_panel import MarkersPanel
 from can_toolbox.ui.logview.panels import (
     STATISTICS_COLUMNS,
     TRACE_COLUMNS_KEY,
@@ -208,6 +211,8 @@ class LogViewerWindow(QMainWindow):
         self.signal_panel = SignalPanel(self.signals, self._binder, self._settings)
         self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
+        self.markers_panel = MarkersPanel(self._binder)
+        self.marker_control = MarkerController(self)
         self.logs_panel.notes = self.merge_entry_notes
         self.filters = FilterBar(self._binder, settings=self._settings)
         # Graphics is the work surface every dock arranges itself around. Without a
@@ -263,6 +268,12 @@ class LogViewerWindow(QMainWindow):
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
         self.signal_browser_action = self._action("Signal Browser")
+        self.new_marker_action = self._action("New Marker…", icon="marker")
+        # M works while the graph has the focus, so typing an m in a text field adds nothing.
+        self.add_marker_action = self._action("Add Marker at Cursor", "M")
+        self.add_marker_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.next_marker_action = self._action("Next Marker", "Alt+Right")
+        self.previous_marker_action = self._action("Previous Marker", "Alt+Left")
         self.graph_actions = (self.fit_action, self.fit_x_action, self.fit_y_action,
                               self.zoom_in_action, self.zoom_out_action,
                               self.cursor1_action, self.cursor2_action)
@@ -310,6 +321,8 @@ class LogViewerWindow(QMainWindow):
         self.trace_dock = self._dock("Trace", self.trace_panel, Qt.DockWidgetArea.BottomDockWidgetArea, "traceDock")
         self.logs_dock = self._dock("Logs", self.logs_panel,
                                     Qt.DockWidgetArea.BottomDockWidgetArea, "logsDock")
+        self.markers_dock = self._dock("Markers", self.markers_panel,
+                                       Qt.DockWidgetArea.BottomDockWidgetArea, "markersDock")
         self.statistics_dock = self._dock("Statistics", self.statistics,
                                           Qt.DockWidgetArea.BottomDockWidgetArea, "statisticsDock")
         self.info_dock = self._dock("Log Info", self.info, Qt.DockWidgetArea.BottomDockWidgetArea, "logInfoDock")
@@ -317,6 +330,8 @@ class LogViewerWindow(QMainWindow):
             self.splitDockWidget(self.trace_dock, dock, Qt.Orientation.Horizontal)
         # Logs shares the trace's corner as a tab, the way a second trace would.
         self.tabifyDockWidget(self.trace_dock, self.logs_dock)
+        self.tabifyDockWidget(self.logs_dock, self.markers_dock)
+        self.markers_dock.hide()
         self.trace_dock.raise_()
         # A minimal first screen: toolbar, Graphics and Trace. Everything else is
         # one click away in View, or from the trace's own context menu.
@@ -387,6 +402,7 @@ class LogViewerWindow(QMainWindow):
         self.view_menu = self.menuBar().addMenu("")
         self._binder.bind(self.view_menu.setTitle, "View")
         for dock, key in ((self.trace_dock, "Trace"), (self.logs_dock, "Logs"),
+                          (self.markers_dock, "Markers"),
                           (self.statistics_dock, "Statistics"), (self.info_dock, "Log Info")):
             action = dock.toggleViewAction()
             self._binder.bind(action.setText, key)
@@ -398,6 +414,10 @@ class LogViewerWindow(QMainWindow):
         self.view_menu.addAction(self.cursor_mode_one_action)
         self.view_menu.addAction(self.cursor_mode_two_action)
         self.view_menu.addAction(self.go_to_time_action)
+        self.view_menu.addSeparator()
+        for action in (self.new_marker_action, self.add_marker_action, self.next_marker_action,
+                       self.previous_marker_action):
+            self.view_menu.addAction(action)
         self.view_menu.addSeparator()
         self._build_display_menu()
         self.view_menu.addMenu(self.display_menu)
@@ -515,10 +535,39 @@ class LogViewerWindow(QMainWindow):
         self.cursor_mode_one_action.triggered.connect(lambda: self.set_cursor_mode("one"))
         self.cursor_mode_two_action.triggered.connect(lambda: self.set_cursor_mode("two"))
         self.go_to_time_action.triggered.connect(self._choose_go_to_time)
+        self._wire_markers()
         self.statistics_action.triggered.connect(lambda: self.open_panel(self.statistics_dock))
         self.info_action.triggered.connect(lambda: self.open_panel(self.info_dock))
         self.signal_search_action.triggered.connect(self._open_signal_search)
         theme_manager.changed.connect(self._theme_changed)  # a bound method: dropped with the window
+
+    def _wire_markers(self) -> None:
+        control, panel = self.marker_control, self.markers_panel
+        self.graph.addAction(self.add_marker_action)
+        self.new_marker_action.triggered.connect(lambda: control.new_dialog())
+        self.add_marker_action.triggered.connect(control.add_at_cursor)
+        self.next_marker_action.triggered.connect(lambda: control.step(True))
+        self.previous_marker_action.triggered.connect(lambda: control.step(False))
+        self.graph.marker_add_requested.connect(control.add_at)
+        self.graph.marker_moved.connect(control.moved)
+        self.graph.marker_move_refused.connect(control.refused)
+        self.graph.marker_menu_requested.connect(control.show_menu)
+        panel.go_to_requested.connect(control.go_to)
+        panel.edit_requested.connect(control.edit_dialog)
+        panel.delete_requested.connect(control.delete)
+        panel.visible_requested.connect(control.set_visible)
+        panel.measure_requested.connect(control.measure)
+        panel.new_requested.connect(lambda: control.new_dialog())
+        panel.delete_all_requested.connect(control.delete_all)
+        panel.show_all_requested.connect(control.show_all)
+
+    @property
+    def markers(self) -> MarkerSet:
+        """The markers on the graph: the user's and the ones read from the log."""
+        return self.marker_control.markers
+
+    def markers_changed(self) -> None:
+        """Hook: the marker set changed; what shows markers besides the graph and the panel follows."""
 
     # -- the open logs -------------------------------------------------------------
 
@@ -558,6 +607,8 @@ class LogViewerWindow(QMainWindow):
         self.graph.set_languages()
         self.signal_panel.update_language()
         self.signal_browser.update_language()
+        self.markers_panel.update_language()
+        self.marker_control.set_markers(self.marker_control.markers)
         key, parameters = self._status
         self._set_status(key, **parameters)
         self._update_extra_language()
@@ -1364,6 +1415,7 @@ class LogViewerWindow(QMainWindow):
             self.model.set_rows(None, None)
             self.signal_browser.populate([])
             self._refresh_graph()
+            self.marker_control.refresh_view()
             self._update_file_label()
             self._update_merge_notice()
             self._set_controls_enabled()
@@ -1377,6 +1429,7 @@ class LogViewerWindow(QMainWindow):
             # A change of settings: the new view opens where the old one was looking.
             state.graph_state, self._inherited = self._inherited, None
         self._show_graph_state(state)
+        self.marker_control.refresh_view()
         self._loaded_summary = {"count": f"{len(view.frames):,}", "duration": f"{self.duration():.3f}"}
         if active is not None and active.is_channel_subset():
             self._loaded_summary["channels"] = active.channel_summary()
@@ -1600,6 +1653,9 @@ class LogViewerWindow(QMainWindow):
             lines.append(f"{self._tr('Channels')}: {entry.channel_summary()}")
         if entry is not None and entry.mapping:
             lines.append(f"{self._tr('Channel Mapping')}: {entry.mapping}")
+        if self.marker_control.log_marker_count():
+            count = self.marker_control.log_marker_count()
+            lines.append(f"{self._tr('Markers')}: " + self._tr("{count} from the log", count=count))
         lines += [f"[!] {warning}" for warning in view.log.warnings]
         lines += [f"[!] {text}" for _kind, text in self.merge_notes()]
         lines += [f"[DBC] {error}" for error in view.database.errors]
@@ -1795,6 +1851,7 @@ class LogViewerWindow(QMainWindow):
             plot_mode=self.signal_panel.plot_mode,
             display=self.model.display,
             filter_regex=self.filters.filter_regex(),
+            markers=MarkerSet(self.markers.user(), self.markers.start_time),
         )
 
     @staticmethod
@@ -1880,6 +1937,7 @@ class LogViewerWindow(QMainWindow):
         self._set_display(TraceDisplay())
         self.filters.restore_filters("", 0, "all", True, False)
         self.graph.restore_cursors(0.0, 0.0, False)
+        self.marker_control.clear()
         self.log_path = ""
         self._session_notes = []
         self.info.clear()
@@ -2016,6 +2074,7 @@ class LogViewerWindow(QMainWindow):
             self.signal_panel.set_plot_mode(False, [])
         self._refresh_graph()
         self.graph.restore_cursors(*workspace.cursors, workspace.measure)
+        self.marker_control.restore(workspace.markers)
         self._cursor_moved(workspace.cursors[0])
         if missing:
             self._set_status("Workspace opened; not found in this log: {signals}", signals=", ".join(missing))

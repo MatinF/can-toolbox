@@ -74,6 +74,16 @@ phóng to. Khi bật
 **Cursor 2**, bảng readout hiện giá trị tại hai cursor và chênh lệch. Cuối toolbar hiện t1 của
 cursor 1, thêm t2 và Δt khi cursor 2 bật.
 
+### Marker
+
+Marker đánh dấu một thời điểm. **Nhấp đúp vào dải phía trên các plot** (hoặc nhấn **M** khi
+đồ thị đang focus) để thêm marker tại cursor 1, bám vào sample gần nhất trừ khi giữ **Shift**;
+kéo cờ để di chuyển, nhấp phải để sửa, khóa, ẩn hoặc xóa. **View → Bảng marker** liệt kê tất
+cả: đi tới marker, sửa tên, màu, nhóm và ghi chú, ẩn, hoặc chọn hai marker rồi **Đo Δt**.
+**Alt+←** / **Alt+→** đưa cursor 1 tới marker trước hoặc kế tiếp. Marker lưu trong log (global
+marker của CANoe) hiện ở dạng bị khóa: chỉ ẩn được, không di chuyển hoặc xóa được. Marker của
+bạn được lưu trong workspace và giữ nguyên thời gian thực khi các log gộp thay đổi.
+
 ### Workspace
 
 **Workspace → Lưu workspace…** lưu log, DBC đã gán, thiết lập trace, signal đang vẽ và

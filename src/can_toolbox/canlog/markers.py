@@ -157,6 +157,10 @@ class MarkerSet:
             self._user_marker(marker_id)
         return replace(self, markers=tuple(m for m in self.markers if m.id not in wanted))
 
+    def remove_log(self) -> MarkerSet:
+        """Only the user's markers stay (no log is shown)."""
+        return replace(self, markers=self.user())
+
     def remove_user(self) -> MarkerSet:
         """Delete All: every user marker goes, the log markers stay."""
         return replace(self, markers=self.log())

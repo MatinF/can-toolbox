@@ -75,6 +75,17 @@ event are never dashed. Zoom in to see a missed stretch shorter than a few pixel
 their difference and Δt. The end of the toolbar reads t1 for cursor 1, plus t2 and Δt when
 cursor 2 is on.
 
+### Markers
+
+A marker flags a moment. **Double-click the strip above the plots** (or press **M** with the
+graph focused) to add one at cursor 1, on the nearest sample unless you hold **Shift**; drag a
+flag to move it, right-click it to edit, lock, hide or delete it. **View → Markers Panel**
+lists them all: go to one, edit its name, colour, group and comment, hide it, or pick two and
+**Measure Δt**. **Alt+←** / **Alt+→** jump cursor 1 to the previous or next marker. Markers
+stored in the log (CANoe global markers) show up locked: hide them, but they cannot be moved
+or deleted. Your own markers are saved in the workspace and keep their wall-clock time when
+the merged logs change.
+
 ### Workspaces
 
 **Workspace → Save Workspace…** stores the log, DBC assignments, trace settings, plotted

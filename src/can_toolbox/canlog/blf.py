@@ -158,7 +158,8 @@ def _parse_marker(raw: bytes, index: int) -> Marker | None:
         id=index,
         time_ns=int(time_ns),
         name=name or group or _markers.DEFAULT_NAME,
-        color=_colorref(background),
+        # A black background is the unset value: the viewer then uses its theme colour (black vanishes on dark).
+        color=_colorref(background) if background else None,
         comment=comment,
         group=group,
         origin=MarkerOrigin.LOG,
