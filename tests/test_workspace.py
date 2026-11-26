@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -189,8 +190,8 @@ def _v6(path, measurement):
 def test_a_measurement_round_trips(tmp_path):
     workspace = Workspace(
         sources=(
-            SourceEntry(str(tmp_path / "a.blf"), True, 0, None, (1, 3)),
-            SourceEntry(str(tmp_path / "b.blf"), False, -2_500_000_000, "Car A", None),
+            SourceEntry(str(tmp_path / "a.blf"), True, 0, None),
+            SourceEntry(str(tmp_path / "b.blf"), False, -2_500_000_000, "Car A"),
         ),
         merge_mode="timestamp_only",
         mapping_sets=(ChannelMapSet("Car A", (ChannelPair(1, 3), ChannelPair(2, 4))),),
@@ -201,11 +202,31 @@ def test_a_measurement_round_trips(tmp_path):
     assert block["mapping_sets"][0]["pairs"][0] == {"bus": "CAN", "source": 1, "destination": 3}
     loaded = load_workspace(path)
     assert loaded.sources == tuple(
-        SourceEntry(str((tmp_path / name).resolve()), enabled, offset, mapping, channels)
-        for name, enabled, offset, mapping, channels in (
-            ("a.blf", True, 0, None, (1, 3)), ("b.blf", False, -2_500_000_000, "Car A", None)))
+        SourceEntry(str((tmp_path / name).resolve()), enabled, offset, mapping)
+        for name, enabled, offset, mapping in (
+            ("a.blf", True, 0, None), ("b.blf", False, -2_500_000_000, "Car A")))
     assert loaded.merge_mode == "timestamp_only" and loaded.mapping_sets == workspace.mapping_sets
-    assert loaded.notes == ()
+    assert loaded.notes == () and loaded.legacy_channels == ()
+    assert all("channels" not in source for source in block["sources"])
+
+
+def test_a_version_6_channel_choice_is_reported_and_ignored(tmp_path):
+    path = _v6(tmp_path / "w.cantoolbox.json", {
+        "sources": [{"path": "a.blf", "channels": [3, 1]}, {"path": "b.blf", "channels": None}, {"path": "c.blf"}],
+    })
+    loaded = load_workspace(path)
+    assert loaded.sources == tuple(SourceEntry(str((tmp_path / name).resolve())) for name in ("a.blf", "b.blf", "c.blf"))
+    assert loaded.legacy_channels == ((str((tmp_path / "a.blf").resolve()), (1, 3)),)
+    assert len(loaded.notes) == 1
+    assert loaded.notes[0] == ("a.blf: the channel choice of an older version (CAN 1, 3) is ignored; "
+                               "every channel is loaded")
+    # Written back as loaded, the file keeps what it had; a workspace built without it (the window's) has no key.
+    saved = save_workspace(tmp_path / "again.cantoolbox.json", loaded)
+    stored = json.loads(saved.read_text(encoding="utf-8"))["measurement"]["sources"]
+    assert [source.get("channels") for source in stored] == [[1, 3], None, None]
+    cleared = save_workspace(tmp_path / "cleared.cantoolbox.json", replace(loaded, legacy_channels=()))
+    stored = json.loads(cleared.read_text(encoding="utf-8"))["measurement"]["sources"]
+    assert all("channels" not in source for source in stored)
 
 
 def test_an_older_workspace_becomes_a_measurement_with_its_active_log_enabled(tmp_path):
@@ -215,8 +236,10 @@ def test_an_older_workspace_becomes_a_measurement_with_its_active_log_enabled(tm
         "active": 1, "channels": [{"log": "c.blf", "channels": [2, 1]}],
     }), encoding="utf-8")
     loaded = load_workspace(path)
-    assert [(Path(s.path).name, s.enabled, s.channels, s.offset_ns, s.mapping) for s in loaded.sources] == [
-        ("a.blf", False, None, 0, None), ("b.blf", True, None, 0, None), ("c.blf", False, (1, 2), 0, None)]
+    assert [(Path(s.path).name, s.enabled, s.offset_ns, s.mapping) for s in loaded.sources] == [
+        ("a.blf", False, 0, None), ("b.blf", True, 0, None), ("c.blf", False, 0, None)]
+    assert loaded.legacy_channels == ((loaded.sources[2].path, (1, 2)),)
+    assert len(loaded.notes) == 1 and loaded.notes[0].startswith("c.blf:") and "(CAN 1, 2)" in loaded.notes[0]
     assert loaded.merge_mode == "date_time" and loaded.mapping_sets == ()
 
 

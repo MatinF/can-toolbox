@@ -211,11 +211,6 @@ def test_markers_past_the_limit_are_counted(tmp_path, monkeypatch):
     assert "Skipped non-CAN objects: 1 global marker" in log.warnings
 
 
-def test_a_channel_choice_keeps_every_marker(tmp_path):
-    path = bf.write_blf(tmp_path / "c.blf", [_frame(), bf.obj(96, bf.global_marker("kept"), 1)])
-    assert [m.name for m in open_log(path, channels=frozenset({2})).markers] == ["kept"]
-
-
 def test_python_can_writes_a_marker_this_reader_finds(tmp_path):
     path = tmp_path / "pc.blf"
     with can.BLFWriter(path) as writer:
@@ -241,7 +236,7 @@ def _marked(name, start, marker_ns, offset_s=0.0):
         start_time=start,
     )
     marker = Marker(1, marker_ns, name, origin=MarkerOrigin.LOG, locked=True)
-    return LogFile(Path(f"{name}.blf"), table, "BLF", (), {1: 1}, None, (marker,))
+    return LogFile(Path(f"{name}.blf"), table, "BLF", (), {1: 1}, (marker,))
 
 
 def test_log_markers_follow_the_shift_of_their_source():

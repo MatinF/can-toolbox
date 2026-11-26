@@ -1,4 +1,4 @@
-"""Log loading for long multi-bus logs: parallel inflate, channel selection and warm-up."""
+"""Log loading for long multi-bus logs: parallel inflate, every channel and warm-up."""
 
 from __future__ import annotations
 
@@ -81,32 +81,36 @@ def test_cancel_stops_a_parallel_read(big_blf):
         read_blf(big_blf, cancel=cancel)
 
 
-# -- channel selection -------------------------------------------------------------
+# -- every channel is read ---------------------------------------------------------
 
 
-def test_channel_selection_keeps_only_those_channels_including_error_frames(big_blf):
-    full = open_log(big_blf)
-    some = open_log(big_blf, channels=frozenset({1, 3}))
-    expected = full.frames.take(np.isin(full.frames.channel, [1, 3]))
-    assert_same(some.frames, expected)
-    assert some.frames.has_flag(FLAG_ERROR).any()
-    assert some.channel_counts == full.channel_counts
-    assert sum(full.channel_counts.values()) == len(full.frames)
-    assert some.loaded_channels() == [1, 3]
-    assert full.channels is None and full.loaded_channels() == [1, 2, 3, 4]
+def test_a_blf_is_read_with_every_channel_and_counted_per_channel(big_blf):
+    log = open_log(big_blf)
+    assert sorted(log.channel_counts) == [1, 2, 3, 4]
+    assert sum(log.channel_counts.values()) == len(log.frames)
+    assert list(log.channel_counts) == sorted(log.channel_counts)
+    assert log.frames.has_flag(FLAG_ERROR).any()
 
 
-def test_channel_selection_applies_to_text_logs(tmp_path):
-    path = tmp_path / "trace.asc"
-    with can.ASCWriter(str(path)) as writer:
-        for index in range(20):
-            writer.on_message_received(
-                can.Message(timestamp=1_700_000_000.0 + index / 10, arbitration_id=0x100 + index % 2, data=b"\x01",
-                            channel=index % 2, is_extended_id=False)
-            )
-    log = open_log(path, channels=frozenset({2}))
-    assert set(log.frames.channel.tolist()) == {2}
-    assert log.channel_counts == {1: 10, 2: 10}
+def test_text_and_mf4_logs_are_read_with_every_channel(tmp_path):
+    for suffix, writer_type in ((".asc", can.ASCWriter), (".mf4", can.MF4Writer)):
+        path = tmp_path / f"trace{suffix}"
+        with writer_type(str(path)) as writer:
+            for index in range(20):
+                writer.on_message_received(
+                    can.Message(timestamp=1_700_000_000.0 + index / 10, arbitration_id=0x100 + index % 2,
+                                data=b"", channel=index % 2, is_extended_id=False)
+                )
+        log = open_log(path)
+        assert set(log.frames.channel.tolist()) == {1, 2}
+        assert log.channel_counts == {1: 10, 2: 10}
+
+
+def test_open_log_and_read_blf_take_no_channel_choice(big_blf):
+    with pytest.raises(TypeError):
+        open_log(big_blf, channels=frozenset({1}))
+    with pytest.raises(TypeError):
+        read_blf(big_blf, channels=frozenset({1}))
 
 
 # -- warm-up -----------------------------------------------------------------------

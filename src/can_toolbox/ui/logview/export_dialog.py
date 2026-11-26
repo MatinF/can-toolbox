@@ -62,7 +62,6 @@ class ExportDialog(QDialog):
         folder: str,
         base_name: str,
         dbc_paths: tuple[tuple[Path, int], ...] = (),
-        loaded_channels: str = "",
         selection=None,
         mapping_sets=(),
     ) -> None:
@@ -74,7 +73,6 @@ class ExportDialog(QDialog):
         self._settings = settings
         self._cursors = cursors
         self._dbc_paths = dbc_paths
-        self._loaded_channels = loaded_channels
         self._mapping_sets = tuple(mapping_sets)
         self._default_config = _default_config()
         self.job = None
@@ -145,13 +143,6 @@ class ExportDialog(QDialog):
             self.whole.setChecked(True)
             for widget in (self.between, self.custom, self.start_input, self.end_input, self.filtered_input):
                 widget.setEnabled(False)
-        if self._loaded_channels:
-            # Export cuts the frames in memory; channels left out at load are not there.
-            self.channels_note = QLabel(tr("Only the loaded channels are exported: {channels}",
-                                           channels=self._loaded_channels))
-            self.channels_note.setObjectName("hintLabel")
-            self.channels_note.setWordWrap(True)
-            grid.addWidget(self.channels_note, 5, 0, 1, 2)
 
         options = QFormLayout()
         # The channels written are the ones the viewer shows; a set moves them once more.

@@ -7,11 +7,11 @@ Sáng hoặc Tối), độ dày đường đồ thị, độ dày cursor và đ�
 ## Log Viewer
 
 1. Chọn **File → Mở log…** (Ctrl+O) hoặc kéo thả file `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log` (candump) hoặc `.csv` vào cửa sổ. Có thể chọn hoặc kéo thả nhiều file một lần; mỗi file đọc lần lượt ở luồng nền, **Hủy** dừng cả hàng đợi. **File → Log gần đây** mở lại tám log gần nhất, **Nạp lại** (F5) đọc lại log hiện tại.
-2. Log mở thêm chứ không thay thế: tab **Danh sách log** cạnh Trace liệt kê mọi log đang mở như một nguồn của measurement, gồm **Bật**, thời điểm bắt đầu và kết thúc, **Offset**, **Channel Mapping**, số frame, channel và đường dẫn. Tích **Bật** để gộp log vào Trace và đồ thị (xem *Nhiều log trong một measurement*); nhấp đúp một dòng hoặc chọn **Chỉ bật log này** để xem riêng log đó. Menu chuột phải còn có **Bật tất cả**, **Tắt**, **Export…**, **Tải lại**, **Channel…** và **Đóng** (chọn được nhiều dòng). Mỗi log giữ toàn bộ frame trong RAM và gộp log tạo thêm một bảng nữa nên hãy đóng bớt log không dùng.
-   Log chỉ nạp các channel có DBC (nạp tất cả khi có DBC gán cho mọi channel); **Channel…** chọn channel khác, thanh trạng thái ghi rõ channel đã nạp.
+2. Log mở thêm chứ không thay thế: tab **Danh sách log** cạnh Trace liệt kê mọi log đang mở như một nguồn của measurement, gồm **Bật**, thời điểm bắt đầu và kết thúc, **Offset**, **Channel Mapping**, số frame, channel và đường dẫn. Tích **Bật** để gộp log vào Trace và đồ thị (xem *Nhiều log trong một measurement*); nhấp đúp một dòng hoặc chọn **Chỉ bật log này** để xem riêng log đó. Menu chuột phải còn có **Bật tất cả**, **Tắt**, **Export…**, **Tải lại** và **Đóng** (chọn được nhiều dòng). Mỗi log giữ toàn bộ frame trong RAM và gộp log tạo thêm một bảng nữa nên hãy đóng bớt log không dùng.
+   Log nạp mọi channel nó có; cột **Channel** liệt kê chúng. Muốn thu hẹp, dùng bộ lọc channel của Trace hoặc tùy chọn channel của **Export**. Workspace của bản cũ có thể mang lựa chọn channel: nó bị bỏ qua và **Log Info** sẽ báo.
 3. Danh sách signal giữ nguyên khi đổi log. Signal không có trong log hiện tại hiện màu xám, tooltip ghi *không có trong log này*, và không được vẽ.
 4. Chọn **File → File DBC…** để thêm database và gán cho **Mọi channel** hoặc một channel CAN. DBC gán theo channel được ưu tiên; kéo thả file `.dbc` sẽ thêm cho mọi channel.
-5. Trace liệt kê từng frame: thời gian, channel, ID (ID extended kết thúc bằng `x` như CANoe), tên message, hướng, loại, DLC và dữ liệu. Error frame hiển thị màu đỏ.
+5. Trace liệt kê từng frame: thời gian, channel, ID (ID extended kết thúc bằng `x` như CANoe), tên message, hướng, loại, DLC và dữ liệu. Error frame hiển thị màu đỏ. Nhấp tiêu đề cột để sắp xếp theo cột đó (mũi tên cho biết cột và chiều), nhấp lần nữa để đảo chiều, nhấp **Time** để về thứ tự thời gian; frame có giá trị bằng nhau giữ thứ tự thời gian, và **Data** sắp xếp theo giá trị byte. Ở Fixed position, các dòng được xếp theo nội dung đang hiện tại cursor 1 lúc bạn sắp xếp hoặc lọc, và di chuyển cursor không đổi thứ tự. Dòng marker chỉ hiện ở thứ tự thời gian, và dải frame đã ghim không được sắp xếp.
 6. **Mở rộng một frame** (bấm mũi tên, nhấp đúp hoặc phím →) để xem signal đã decode ngay dưới frame đó: tên signal ở cột **Name**, giá trị vật lý hoặc text theo value table ở cột **Data**. Frame không có message trong DBC thì không mở rộng được. Nút **+** và **−** ở cuối thanh lọc, hoặc menu chuột phải, mở hết và thu hết; Mở hết đếm số signal ở nền (thanh trạng thái có báo), nên trace rất dài cũng mở không cần hỏi; các dòng đang hiện được decode khi cuộn tới.
 7. Menu **Hiển thị** bật lại những phần không có trong màn hình mặc định: **Danh sách signal**, **Thống kê** và **Thông tin log**. Nhấp chuột phải vào trace để mở một panel thành cửa sổ riêng, vẽ mọi signal của message, hoặc đưa cursor tới frame đang chọn. Kéo panel trở lại cửa sổ để dock; bố cục được nhớ cho lần sau.
 8. **Thanh lọc** nằm trong panel Trace. Ô lọc nhận ID, khoảng ID và một phần tên, ví dụ `100, 200-2FF, 18FF00x, Engine`; nhấn Enter để áp dụng. **Channel**, **Hướng** và **Error frame** thu hẹp thêm. Ô **điều kiện signal** bên cạnh chỉ giữ các frame có signal đã decode thỏa một phép thử, ví dụ `EngSpeed > 3000`, `GearLock == "LOCKED"` hoặc `CAN2::Brake.Pressure >= 10 and not Gear == 0`: so sánh bằng `==`, `!=`, `<`, `<=`, `>`, `>=` với một số (cả `0x1F`) hoặc tên trong value table, ghép bằng `and`, `or`, `not` và dấu ngoặc. Frame không chứa signal thì không bao giờ thỏa phép thử trên signal đó, nên `and` giữa hai message không khớp frame nào (dùng `or`) và `not` chỉ ẩn các frame có signal. Lỗi được đánh dấu tại ô cùng vị trí ký tự và điều kiện trước đó vẫn được giữ. **Tìm** nhảy tới frame khớp kế tiếp hoặc trước đó.
@@ -145,14 +145,13 @@ sau đó **Save**. Channel không có trong bộ giữ nguyên số.
 
 Chọn bộ cho từng log ở cột **Channel Mapping** của tab Logs. Log được đổi số ngay sau khi đọc, nên
 trace, đồ thị, thống kê, phạm vi channel của DBC và Export đều dùng số mới: DBC gán cho CAN 3 sẽ
-decode các frame ghi ở CAN 1. **Channel…** liệt kê channel như đang hiện và cho biết nơi chúng được
-ghi (`CAN 3 (ghi ở 1)`); log có frame của hai channel dồn vào cùng một số sẽ được báo trong **Log
+decode các frame ghi ở CAN 1. Log có frame của hai channel dồn vào cùng một số sẽ được báo trong **Log
 Info**. Thanh trạng thái hiện *Channel mapping đang bật* khi log đang bật dùng bộ có đổi channel.
 Xóa bộ đang dùng thì các log hiện lại như đã ghi; đổi tên thì log theo tên mới. Workspace lưu các bộ.
 
 ### Bitrate
 
-**Measurement → Bitrate…** (hoặc **Bitrate…** trong **Channel…**) liệt kê channel của log đang xem với bitrate
+**Measurement → Bitrate…** liệt kê channel của log đang xem với bitrate
 **Nominal** và **Data** tính bằng kbit/s; data là pha dữ liệu của CAN FD. Đây là cơ sở để ước tính bus load. DBC có
 thuộc tính database `Baudrate` và `BaudrateCANFD` sẽ cấp sẵn giá trị (cột **Nguồn** cho biết DBC nào); giá trị bạn nhập
 được ưu tiên, ô trống thì dùng lại DBC. Channel không có bitrate thì không có bus load, không bao giờ đoán, và giá trị

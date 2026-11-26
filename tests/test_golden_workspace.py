@@ -55,9 +55,10 @@ SAMPLES = {
 
 
 def _logs_of(workspace):
-    """(file name, enabled, chosen channels or None) per log, in order."""
-    return [(Path(source.path).name, source.enabled, None if source.channels is None else list(source.channels))
-            for source in workspace.sources]
+    """(file name, enabled, the channel choice an older file stored or None) per log, in order."""
+    legacy = dict(workspace.legacy_channels)
+    return [(Path(source.path).name, source.enabled,
+             list(legacy[source.path]) if source.path in legacy else None) for source in workspace.sources]
 
 
 def _legacy_signal(plotted):

@@ -156,19 +156,6 @@ def stage_logview(workdir: Path) -> None:
         raise AssertionError(f"capture.trc: {trace.format}, {len(trace.frames)} frames")
     print(f"logview/csv+trc: {len(reopened.frames)} and {len(trace.frames)} frames reopened")
 
-    # One channel read from a log holds exactly the frames of the full table on that channel.
-    from can_toolbox.canlog import warm_up
-
-    warm_up()
-    blf = root / "capture.blf"
-    full = open_log(blf)
-    channel = full.loaded_channels()[0]
-    some = open_log(blf, channels=frozenset({channel}))
-    expected = int((full.frames.channel == channel).sum())
-    if len(some.frames) != expected or some.channel_counts != full.channel_counts:
-        raise AssertionError(f"channel {channel}: {len(some.frames)} frames, expected {expected}")
-    print(f"logview/channels: {len(some.frames)} frames of channel {channel}")
-
 
 def stage_gui(_workdir: Path) -> None:
     os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

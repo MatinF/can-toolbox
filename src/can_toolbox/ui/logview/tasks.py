@@ -67,13 +67,13 @@ class LoadedLog:
     view: Any  # LogView
 
 
-def load_view(path: Path, assignments, task: Task | None = None, *, channels=None, channel_map=None,
+def load_view(path: Path, assignments, task: Task | None = None, *, channel_map=None,
               offset_ns: int = 0) -> LoadedLog:
-    """Read a log (only ``channels``, as logged, when given), shift and map it, sort it and attach DBCs."""
+    """Read a log, shift and map it, sort it and attach DBCs."""
     from can_toolbox.canlog import open_log
 
     cancel = task.cancelled.is_set if task else None
-    log = open_log(path, progress=task.report if task else None, cancel=cancel, channels=channels)
+    log = open_log(path, progress=task.report if task else None, cancel=cancel)
     return rebuild_view(log, assignments, task, channel_map=channel_map, offset_ns=offset_ns)
 
 

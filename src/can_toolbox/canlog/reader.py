@@ -95,52 +95,37 @@ class LogFile:
     format: str
     # Human-readable notes about content the reader could not represent.
     warnings: tuple[str, ...] = field(default_factory=tuple)
-    # Frames per channel in the whole file, whichever channels were loaded.
+    # Frames per channel in the file.
     channel_counts: dict[int, int] = field(default_factory=dict)
-    # The channels kept in ``frames``; ``None`` when every channel was loaded.
-    channels: frozenset[int] | None = None
-    # Global markers of the whole file (whichever channels were loaded), sorted by time.
+    # Global markers of the file, sorted by time.
     markers: tuple[Marker, ...] = ()
-
-    def loaded_channels(self) -> list[int]:
-        """Channels present in the file that ``frames`` holds, in order."""
-        return sorted(number for number in self.channel_counts if self.channels is None or number in self.channels)
 
 
 def open_log(
     path: Path | str,
     progress: ProgressCallback | None = None,
     cancel: CancelCallback | None = None,
-    *,
-    channels: frozenset[int] | None = None,
 ) -> LogFile:
-    """Read a log from its file; ``channels`` keeps only those buses in the returned table."""
+    """Read a log from its file: every frame of every channel."""
     path = Path(path)
     suffix = path.suffix.lower()
     if suffix not in SUPPORTED_SUFFIXES:
         raise ValueError(f"Unsupported log format {path.suffix!r}; expected one of {', '.join(SUPPORTED_SUFFIXES)}")
-    channels = None if channels is None else frozenset(int(number) for number in channels)
-    frames, format_name, warnings, counts, markers = _read(path, suffix, progress, cancel, channels)
-    return LogFile(path, frames, format_name, warnings, counts, channels, markers)
+    frames, format_name, warnings, markers = _read(path, suffix, progress, cancel)
+    return LogFile(path, frames, format_name, warnings, channel_counts(frames.channel), markers)
 
 
-def _read(path, suffix, progress, cancel, channels):
-    """Frames (only ``channels``), format name, warnings, per-channel counts and markers of the whole file."""
+def _read(path, suffix, progress, cancel):
+    """Frames, format name, warnings and markers of the file."""
     if suffix == ".blf":
-        counts: dict[int, int] = {}
-
-        def sink(table: FrameTable) -> None:
-            for number, count in channel_counts(table.channel).items():
-                counts[number] = counts.get(number, 0) + count
-
-        frames, info = read_blf(path, progress=progress, cancel=cancel, channels=channels, sink=sink)
+        frames, info = read_blf(path, progress=progress, cancel=cancel)
         warnings = []
         if info.skipped_objects:
             warnings.append(f"Skipped non-CAN objects: {info.skipped_summary()}")
         if info.trailing_bytes:
             warnings.append(f"Ignored {info.trailing_bytes} bytes of an incomplete last object")
         markers = tuple(sorted(info.markers, key=lambda marker: marker.time_ns))
-        return frames, "BLF", tuple(warnings), dict(sorted(counts.items())), markers
+        return frames, "BLF", tuple(warnings), markers
     if suffix == ".csv":
         from can_toolbox.canlog.csv_log import is_python_can_csv, read_csv
 
@@ -154,10 +139,7 @@ def _read(path, suffix, progress, cancel, channels):
         # PEAK TRC traces and candump logs.
         frames = read_with_python_can(path, progress=progress, cancel=cancel)
         format_name = _FORMAT_NAMES[suffix]
-    counts = channel_counts(frames.channel)
-    if channels is not None:
-        frames = frames.take(np.isin(frames.channel, np.asarray(sorted(channels), np.int64)))
-    return frames, format_name, (), counts, ()
+    return frames, format_name, (), ()
 
 
 def frames_from_messages(messages, start_time: float | None = None) -> FrameTable:

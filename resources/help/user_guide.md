@@ -8,11 +8,11 @@ executable.
 ## Log Viewer
 
 1. **File → Open Log…** (Ctrl+O) or drop `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log` (candump) or `.csv` files on the window. Several files can be chosen or dropped at once; each one is read in turn, in the background, and **Cancel** stops the queue. **File → Recent Logs** reopens the last eight logs, and **Reload** (F5) reads the log on screen again.
-2. Logs add up: the **Logs** tab beside the trace lists every open log as a source of the measurement, with **Active**, start and end, **Offset**, **Channel Mapping**, frames, channels and path. Tick **Active** to merge a log into the trace and the graph (see *Several logs in one measurement*); double-click a row, or use **Enable only this**, to show that log alone. Its menu also has **Enable All**, **Disable**, **Export…**, **Reload**, **Channels…** and **Close** (several rows at once). Every log keeps its frames in memory, and merging builds one more table, so close the logs you are done with.
-   A log loads only the channels that have a DBC (all of them when a DBC covers every channel); **Channels…** picks others, and the status bar names what was loaded.
+2. Logs add up: the **Logs** tab beside the trace lists every open log as a source of the measurement, with **Active**, start and end, **Offset**, **Channel Mapping**, frames, channels and path. Tick **Active** to merge a log into the trace and the graph (see *Several logs in one measurement*); double-click a row, or use **Enable only this**, to show that log alone. Its menu also has **Enable All**, **Disable**, **Export…**, **Reload** and **Close** (several rows at once). Every log keeps its frames in memory, and merging builds one more table, so close the logs you are done with.
+   A log loads every channel it holds; the **Channels** column lists them. To narrow down, use the trace channel filter, then the filtered-frames option of **Export**. A workspace saved by an older version may carry a channel choice: it is ignored, and **Log Info** says so.
 3. The signal list does not change when you switch logs. A signal the log on screen does not carry is greyed out, with *not in this log* in its tooltip, and its lane is not drawn.
 4. **File → DBC Files…** adds databases and assign each to **All channels** or one CAN channel. A channel-specific DBC wins; dropping `.dbc` files on the window adds them for all channels.
-5. The trace lists every frame: time, channel, ID (extended IDs end in `x`, as in CANoe), message name, direction, type, DLC and data. Error frames are red.
+5. The trace lists every frame: time, channel, ID (extended IDs end in `x`, as in CANoe), message name, direction, type, DLC and data. Error frames are red. Click a column header to sort by it (the arrow shows the column and direction), click it again to reverse, and click **Time** to go back to time order (slot order in Fixed position); frames with equal values keep their time order, and **Data** sorts by byte value. In Fixed position the rows are ordered by what they show at cursor 1 when you sort or filter, and moving the cursor does not reorder them. Marker rows are listed only in time order, and the strip of pinned frames is not sorted.
 6. **Expand a frame** (the arrow, double-click or →) to read its decoded signals under it: the signal name in **Name** and its physical value, or the value-table text, in **Data**. Frames without a DBC message have nothing to expand. **Expand All** and **Collapse All** are the **+** and **−** buttons at the end of the filter bar and in the right-click menu; Expand All counts the signals in the background (the status bar says so), so even a very long trace opens without a question, and the rows on screen decode as you scroll.
 7. **View** shows what the first screen leaves out: **Signal Browser**, **Statistics** and **Log Info**. Right-click the trace to open one as its own window, to plot every signal of a message, or to move the cursor to a frame. Drag a panel back onto the window to dock it; the layout comes back next time.
 8. The **filter bar** is part of the Trace panel. It accepts IDs, ranges and name fragments, for example `100, 200-2FF, 18FF00x, Engine`; press Enter to apply. **Channel**, **Direction** and **Errors** narrow the trace further. The **signal condition** field next to it keeps the frames whose decoded signals meet a test, for example `EngSpeed > 3000`, `GearLock == "LOCKED"` or `CAN2::Brake.Pressure >= 10 and not Gear == 0`: comparisons use `==`, `!=`, `<`, `<=`, `>`, `>=` against a number (`0x1F` too) or a value-table text, and combine with `and`, `or`, `not` and brackets. A frame that does not carry a signal never passes a test on it, so `and` across two messages matches nothing (use `or`) and `not` only hides frames that carry the signal. A mistake is marked at the field with its position and the previous condition stays on. **Find** jumps to the next or previous matching frame.
@@ -152,15 +152,14 @@ CANoe's Offline Mode does. Make a set with **New**, add rows or type `1=3, 2=4` 
 
 Pick a set per log in the **Channel Mapping** column of the Logs tab. The log is mapped right
 after it is read, so the trace, the graph, statistics, DBC channel scopes and Export all use the
-new numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1. **Channels…** lists the
-channels as shown and says where they were logged (`CAN 3 (logged as 1)`); a log that holds
+new numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1. A log that holds
 frames of two channels that land on the same number is reported in **Log Info**. The status bar
 reads *Channel mappings active* while an enabled log uses a set that moves a channel. Deleting a
 set that logs use shows them as logged again; renaming it updates them. Workspaces store the sets.
 
 ### Bitrates
 
-**Measurement → Bitrates…** (or **Bitrates…** in **Channels…**) lists the channels of the log on screen with a
+**Measurement → Bitrates…** lists the channels of the log on screen with a
 **Nominal** and a **Data** bitrate in kbit/s; the data bitrate is the CAN FD data phase. They are what the estimated
 bus load is computed from. A DBC that carries the database attributes `Baudrate` and `BaudrateCANFD` supplies them
 without typing (the **From** column names the DBC); a value you type wins, and an empty cell uses the DBC again.

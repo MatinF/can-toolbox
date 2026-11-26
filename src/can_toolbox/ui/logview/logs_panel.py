@@ -53,7 +53,6 @@ class LogsPanel(QWidget):
     offset_requested = Signal(object, str)
     export_requested = Signal(object)
     reload_requested = Signal(object)
-    channels_requested = Signal(object)
     # (entry, name of the channel mapping set or None)
     mapping_requested = Signal(object, object)
     close_requested = Signal(list)
@@ -218,8 +217,6 @@ class LogsPanel(QWidget):
         export_action.setEnabled(len(entries) == 1)
         reload_action = menu.addAction(tr("Reload"))
         reload_action.setEnabled(len(entries) == 1)
-        channels_action = menu.addAction(tr("Channels…"))
-        channels_action.setEnabled(len(entries) == 1)
         close_action = menu.addAction(tr("Close"))
         close_action.setEnabled(bool(entries))
 
@@ -236,7 +233,5 @@ class LogsPanel(QWidget):
             self.export_requested.emit(entries[0])
         elif chosen is reload_action:
             self.reload_requested.emit(entries[0])
-        elif chosen is channels_action:
-            self.channels_requested.emit(entries[0])
         elif chosen is close_action:
             self.close_requested.emit(entries)
