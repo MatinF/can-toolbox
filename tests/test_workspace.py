@@ -439,3 +439,16 @@ def test_y_range_validates_itself():
                  ("fixed", float("nan"), 1.0)):
         with pytest.raises(ValueError):
             YRange(*args)
+
+
+def test_a_y_range_that_is_not_an_object_is_a_workspace_error(tmp_path):
+    from can_toolbox.canlog.refs import SignalRef
+    from can_toolbox.canlog.workspace import PlottedSignal
+
+    path = tmp_path / "w.cantoolbox.json"
+    save_workspace(path, Workspace(signals=(PlottedSignal(SignalRef(1, 1, "M", "S")),)))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["graph"]["signals"][0]["y_range"] = "auto"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(WorkspaceError):
+        load_workspace(path)

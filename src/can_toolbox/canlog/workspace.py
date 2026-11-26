@@ -177,6 +177,8 @@ def _read_y_range(item) -> YRange:
     """A stored Y range; a missing one (files before format 7) is automatic."""
     if item is None:
         return YRange()
+    if not isinstance(item, dict):
+        raise ValueError("A Y range must be an object with a mode, low and high")
     low, high = item.get("low"), item.get("high")
     return YRange(str(item.get("mode", "auto")), None if low is None else float(low),
                   None if high is None else float(high))

@@ -23,6 +23,7 @@ class ConditionController:
         self.text = ""
         self.mask: np.ndarray | None = None
         self.worker: Task | None = None
+        self.error = ""  # why the text in force cannot be used on the log on screen
         self._generation = 0
         window.filters.condition_changed.connect(self.edited)
 
@@ -35,6 +36,16 @@ class ConditionController:
     def apply_to(self, frame_filter):
         """``frame_filter`` with the condition and its mask."""
         return dataclasses.replace(frame_filter, condition=self.text, frames=self.mask)
+
+    def status_note(self) -> tuple[str, dict] | None:
+        """What the status bar says while the condition in force is not applied to the trace."""
+        if not self.text or self.mask is not None:
+            return None
+        if self.worker is not None:
+            return "Applying the signal condition…", {}
+        if self.error:
+            return "Signal condition not applied: {error}", {"error": self.error}
+        return None
 
     # -- changes --------------------------------------------------------------------
 
@@ -85,6 +96,7 @@ class ConditionController:
         generation = self._generation
         refresh = apply_now and self.mask is not None
         self.mask = None
+        self.error = ''
         source = window.source
         if not self.text or window.view is None or source is None:
             mark_invalid(self._field, None)
@@ -96,6 +108,7 @@ class ConditionController:
         except ConditionError as error:
             # Text that the log on screen cannot use: say so, and show the trace without it.
             self._show_error(error)
+            self.error = str(error)
             if refresh:
                 window._apply_filter()
             return

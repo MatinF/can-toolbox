@@ -211,6 +211,8 @@ class TraceView(QTableView):
                 mime = self.model().drag_mime(self.selected_rows())
                 if mime is not None:
                     self._start_drag(mime)
+                else:
+                    super().mousePressEvent(press)  # nothing to drag (markers only): select as a click would
             event.accept()
             return
         super().mouseMoveEvent(event)

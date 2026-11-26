@@ -146,3 +146,32 @@ def test_the_condition_is_saved_in_the_workspace(app, window, legacy, log_files,
         other.close()
         other.deleteLater()
         app.processEvents()
+
+
+def test_the_status_bar_says_while_the_condition_is_not_applied(window, log_files):
+    _load(window, log_files[0])
+    control = window.condition
+    # A condition the log on screen cannot bind stays in force, unapplied: the status says why.
+    control.text = "NoSuchSignal > 1"
+    control.start()
+    window._apply_filter()
+    assert window.status_label.text().startswith("Signal condition not applied")
+    # While the evaluation runs the trace shows every frame, and the status says that instead.
+    control.text, control.error, control.worker = "Rpm > 1000", "", object()
+    try:
+        window._apply_filter()
+        assert window.status_label.text() == "Applying the signal condition…"
+    finally:
+        control.worker = None
+    control.text = ""
+    window._apply_filter()
+    assert "shown" in window.status_label.text()
+
+
+def test_closing_while_the_condition_is_evaluated_stops_its_thread(window, log_files):
+    _load(window, log_files[0])
+    window.filters.condition_input.setText("Rpm > 1000")
+    window.filters.condition_input.returnPressed.emit()
+    window.close()
+    assert window.condition.worker is None or not window.condition.worker.isRunning()
+    assert not any(worker.isRunning() for worker in window._retired)

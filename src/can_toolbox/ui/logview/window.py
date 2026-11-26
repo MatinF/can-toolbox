@@ -818,14 +818,14 @@ class LogViewerWindow(QMainWindow):
 
     def stop_workers(self) -> None:
         for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, self.expand_worker, *self._retired):
+                       self.decode_worker, self.expand_worker, self.condition.worker, *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
         for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, self.expand_worker, *self._retired):
+                       self.decode_worker, self.expand_worker, self.condition.worker, *self._retired):
             if worker:
                 worker.wait(timeout_ms)
 
@@ -2478,6 +2478,10 @@ class LogViewerWindow(QMainWindow):
         elif self._loaded_summary:
             self._set_status("{count} frames, {duration} s  ·  {shown} shown", shown=f"{shown:,}",
                              **self._loaded_summary)
+        note = self.condition.status_note()
+        if note is not None:
+            # The trace shows every frame until the condition is applied: say so.
+            self._set_status(note[0], **note[1])
 
     def _apply_time_mode(self, *_args) -> None:
         mode = self.filters.time_mode()
@@ -2798,8 +2802,10 @@ class LogViewerWindow(QMainWindow):
         self._decode_queue.clear()
         if self.is_busy():
             self.stop_workers()
-        for worker in (self.decode_worker, self.stats_worker, self.expand_worker):
-            # A QThread destroyed while it runs aborts the process: stop it and wait.
+        # The condition's evaluation and the ones it retired are not "busy" work, but a QThread
+        # destroyed while it runs aborts the process too.
+        for worker in (self.decode_worker, self.stats_worker, self.expand_worker, self.condition.worker,
+                       *self._retired):
             if worker is not None and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait()

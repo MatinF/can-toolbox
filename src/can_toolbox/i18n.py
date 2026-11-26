@@ -233,6 +233,7 @@ SHELL_VI = {
     "Signal condition, e.g. EngSpeed > 3000": "Điều kiện signal, ví dụ EngSpeed > 3000",
     "{message} (at {position})": "{message} (tại ký tự {position})",
     "Applying the signal condition…": "Đang áp điều kiện signal…",
+    "Signal condition not applied: {error}": "Chưa áp điều kiện signal: {error}",
     "Cannot apply the signal condition: {error}": "Không áp được điều kiện signal: {error}",
     "Chn": "Chn",
     "Name": "Tên",
