@@ -38,6 +38,7 @@ from can_toolbox.ui.graph_markers import (
 from can_toolbox.ui.widgets import TextBinder
 
 SIGNAL_MIME = "application/x-can-toolbox-signal"
+MESSAGE_MIME = "application/x-can-toolbox-message"
 MAX_PLOTS = 16
 # A press on a marker flag becomes a drag after the mouse moved this many pixels.
 DRAG_START_PX = 3
@@ -171,6 +172,37 @@ def refs_from_mime(data: QMimeData) -> list[SignalRef]:
         return []
 
 
+@dataclass(frozen=True)
+class MessageDrop:
+    """A trace message row dragged out: its signals go into a group named after the message."""
+
+    channel: int
+    key: int
+    message: str
+    signals: tuple[str, ...]
+
+
+def messages_to_mime(messages, data: QMimeData | None = None) -> QMimeData:
+    """Carry whole messages; added to ``data`` when given (a drag may hold signals too)."""
+    data = QMimeData() if data is None else data
+    payload = [{"channel": item.channel, "key": item.key, "message": item.message, "signals": list(item.signals)}
+               for item in messages]
+    data.setData(MESSAGE_MIME, json.dumps(payload).encode())
+    return data
+
+
+def messages_from_mime(data: QMimeData) -> list[MessageDrop]:
+    """Read a dropped payload; empty when there is none or it is not what ``messages_to_mime`` writes."""
+    if not data.hasFormat(MESSAGE_MIME):
+        return []
+    try:
+        payload = json.loads(bytes(data.data(MESSAGE_MIME)).decode())
+        return [MessageDrop(int(item["channel"]), int(item["key"]), str(item["message"]),
+                            tuple(str(name) for name in item["signals"])) for item in payload]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
 def ref_to_mime(ref: SignalRef) -> QMimeData:
     return refs_to_mime([ref])
 
@@ -205,6 +237,7 @@ def hover_text(series, seconds: float, tr) -> str:
 
 class _DropArea(pg.GraphicsLayoutWidget):
     dropped = Signal(list)
+    messages_dropped = Signal(list)
     left = Signal()
 
     def __init__(self) -> None:
@@ -216,7 +249,7 @@ class _DropArea(pg.GraphicsLayoutWidget):
         self.left.emit()
 
     def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasFormat(SIGNAL_MIME):
+        if event.mimeData().hasFormat(SIGNAL_MIME) or event.mimeData().hasFormat(MESSAGE_MIME):
             event.acceptProposedAction()
         else:
             event.ignore()
@@ -226,8 +259,12 @@ class _DropArea(pg.GraphicsLayoutWidget):
 
     def dropEvent(self, event) -> None:
         refs = refs_from_mime(event.mimeData())
+        drops = messages_from_mime(event.mimeData())
+        if drops:
+            self.messages_dropped.emit(drops)
         if refs:
             self.dropped.emit(refs)
+        if refs or drops:
             event.acceptProposedAction()
 
 
@@ -335,6 +372,7 @@ class GraphPanel(QWidget):
 
     cursor_moved = Signal(float)
     signal_dropped = Signal(list)
+    messages_dropped = Signal(list)
     measuring_changed = Signal(bool)
     remove_requested = Signal()
     clear_requested = Signal()
@@ -389,6 +427,7 @@ class GraphPanel(QWidget):
         self.canvas = _DropArea()
         self.canvas.setBackground(self._theme.plot_bg)
         self.canvas.dropped.connect(self.signal_dropped)
+        self.canvas.messages_dropped.connect(self.messages_dropped)
         self.canvas.viewport().installEventFilter(self)
         self.canvas.left.connect(QToolTip.hideText)
         # The hover tooltip: the scene reports every mouse move; handle a bounded number per second.

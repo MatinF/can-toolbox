@@ -116,6 +116,28 @@ class SignalSet(QObject):
         self.changed.emit()
         return entry
 
+    def add_message(self, name: str, refs) -> tuple[Group | None, list[Entry]]:
+        """Add ``refs`` (the signals of one message) to the group named ``name``, created at the end when
+        there is none; signals already listed anywhere stay where they are. One ``changed`` signal.
+
+        Returns the group and the entries added; nothing new means no group is created (the existing
+        group of that name, or ``None``, comes back with an empty list) and no ``changed``.
+        """
+        fresh = [ref for ref in dict.fromkeys(refs) if self.entry_for(ref) is None]
+        group = self.group_named(name)
+        if not fresh:
+            return group, []
+        if group is None:
+            group = Group(name)
+            self.groups.append(group)
+        added = []
+        for ref in fresh:
+            entry = Entry(ref, self._free_color())
+            group.entries.append(entry)
+            added.append(entry)
+        self.changed.emit()
+        return group, added
+
     def remove(self, entries) -> None:
         wanted = set(entries)
         if not wanted:

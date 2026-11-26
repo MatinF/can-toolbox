@@ -8,7 +8,7 @@ from functools import partial
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QKeySequence, QPainter, QPalette, QPolygonF
+from PySide6.QtGui import QColor, QDrag, QKeySequence, QMouseEvent, QPainter, QPalette, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -152,6 +152,8 @@ class TraceView(QTableView):
     copy_requested = Signal()
     # Esc: drop the reference frame.
     reference_clear_requested = Signal()
+    # The press that may turn into a drag of the selection (see mousePressEvent).
+    _drag_press = None
 
     def selected_rows(self) -> np.ndarray:
         """Table rows of the selection, sorted, without building an index per row."""
@@ -179,13 +181,52 @@ class TraceView(QTableView):
                 and event.position().x() - self.columnViewportPosition(0) < ARROW_WIDTH)
 
     def mousePressEvent(self, event) -> None:
+        self._drag_press = None
         if event.button() == Qt.MouseButton.LeftButton and self._arrow_hit(event):
             index = self.indexAt(event.position().toPoint())
             self.model().toggle(self.model().locate(index)[0])
             self.setFocus()
             event.accept()
             return
+        if event.button() == Qt.MouseButton.LeftButton and not event.modifiers() and self._on_selected_row(event):
+            # A press on a selected row may start a drag of the selection, so the selection is left
+            # alone until the mouse moves (a drag) or is released (a plain click). A press on any other
+            # row keeps selecting, so dragging across a long trace still drag-selects.
+            self._drag_press = QMouseEvent(event)
+            event.accept()
+            return
         super().mousePressEvent(event)
+
+    def _on_selected_row(self, event) -> bool:
+        index = self.indexAt(event.position().toPoint())
+        selection = self.selectionModel()
+        return index.isValid() and selection is not None and selection.isRowSelected(index.row())
+
+    def mouseMoveEvent(self, event) -> None:
+        press = self._drag_press
+        if press is not None and event.buttons() & Qt.MouseButton.LeftButton:
+            if (event.position().toPoint() - press.position().toPoint()).manhattanLength() \
+                    >= QApplication.startDragDistance():
+                self._drag_press = None
+                mime = self.model().drag_mime(self.selected_rows())
+                if mime is not None:
+                    self._start_drag(mime)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        press, self._drag_press = self._drag_press, None
+        if press is not None:
+            # No drag happened: it was a click on a selected row after all.
+            super().mousePressEvent(press)
+        super().mouseReleaseEvent(event)
+
+    def _start_drag(self, mime) -> None:
+        """Drag ``mime`` out of the trace (its own method so a test can watch it)."""
+        drag = QDrag(self)
+        drag.setMimeData(mime)
+        drag.exec(Qt.DropAction.CopyAction)
 
     def mouseDoubleClickEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:

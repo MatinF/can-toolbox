@@ -555,6 +555,7 @@ class LogViewerWindow(QMainWindow):
         self.graph.clear_requested.connect(self.signals.clear)
         self.graph.range_changed.connect(self.signal_panel.set_range)
         self.graph.signal_dropped.connect(self._plot_refs)
+        self.graph.messages_dropped.connect(self._plot_messages)
         self.graph.cursor_moved.connect(self._cursor_moved)
         self.graph.cursors_changed.connect(self._update_signal_values)
         self.graph.measuring_changed.connect(self._measuring_changed)
@@ -2633,6 +2634,20 @@ class LogViewerWindow(QMainWindow):
     def _plot_refs(self, refs) -> None:
         for ref in refs:
             self.plot_signal(ref)
+
+    def _plot_messages(self, drops) -> None:
+        """Messages dragged from the trace: each one's signals go into a group named after it."""
+        from can_toolbox.canlog.refs import SignalRef
+
+        if self.view is None:
+            return
+        for drop in drops:
+            refs = [SignalRef(drop.channel, drop.key, drop.message, name) for name in drop.signals]
+            _group, added = self.signals.add_message(drop.message, [ref for ref in refs if self._in_log(ref)])
+            if added:
+                self._set_status("Added {count} signals of {message}.", count=len(added), message=drop.message)
+            else:
+                self._set_status("All signals of {message} are already in the list.", message=drop.message)
 
     def _plot_selected(self) -> None:
         self._plot_refs(self.signal_browser.selected_refs())

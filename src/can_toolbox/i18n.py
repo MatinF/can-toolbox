@@ -212,6 +212,8 @@ SHELL_VI = {
     "IDs, ranges or names: 100, 200-2FF, 18FF00x, Engine": "ID, khoảng ID hoặc tên: 100, 200-2FF, 18FF00x, Engine",
     "ID or name": "ID hoặc tên",
     "Signal condition": "Điều kiện signal",
+    "Added {count} signals of {message}.": "Đã thêm {count} signal của {message}.",
+    "All signals of {message} are already in the list.": "Mọi signal của {message} đã có trong danh sách.",
     "Signal condition, e.g. EngSpeed > 3000": "Điều kiện signal, ví dụ EngSpeed > 3000",
     "{message} (at {position})": "{message} (tại ký tự {position})",
     "Applying the signal condition…": "Đang áp điều kiện signal…",

@@ -176,6 +176,71 @@ class TraceModel(QAbstractTableModel):
             positions = positions[np.asarray(self.present, np.bool_)[positions]]
         return np.asarray(self.rows)[positions].astype(np.int64)
 
+    def drag_mime(self, flat_rows):
+        """What dragging these table rows onto the graph or the signal list carries, or ``None``.
+
+        A frame row a DBC describes carries its message (all its signals, in DBC order), a signal row
+        that signal; marker rows, error frames, frames without a DBC message and frames not shown yet
+        carry nothing. Both kinds can travel together. A signal row is named from the first frame of
+        its kind in the selection, so a multiplexed message contributes one signal per child index.
+        """
+        from can_toolbox.canlog.decode import frame_keys
+        from can_toolbox.canlog.refs import SignalRef
+        from can_toolbox.ui.graphics import MessageDrop, messages_to_mime, refs_to_mime
+
+        if self.rows is None or self.view is None:
+            return None
+        flat = np.unique(np.asarray(flat_rows, np.int64))
+        flat = flat[(flat >= 0) & (flat < self.rowCount())]
+        if not len(flat):
+            return None
+        positions = self._layout.positions_of(flat)
+        children = self._layout.children_of(flat)
+        if self.present is not None:
+            shown = positions >= 0
+            shown[shown] = np.asarray(self.present, np.bool_)[positions[shown]]
+            positions, children = positions[shown], children[shown]
+        else:
+            keep = positions >= 0
+            positions, children = positions[keep], children[keep]
+        frames = self.view.frames
+        database = self.view.database
+
+        def kinds(chosen: np.ndarray):
+            """The distinct ``channel << 33 | key`` of the data frames at ``chosen`` positions."""
+            rows = np.asarray(self.rows, np.int64)[chosen]
+            keys = frame_keys(frames.take(rows))
+            pairs = (frames.channel[rows].astype(np.int64) << 33) | keys
+            return np.unique(pairs[keys >= 0])
+
+        messages: list[MessageDrop] = []
+        for pair in kinds(positions[children == -1]).tolist():
+            channel, key = pair >> 33, pair & 0xFFFFFFFF
+            codec = database.codec(key, channel)
+            if codec is not None:
+                messages.append(MessageDrop(channel, key, codec.name,
+                                            tuple(signal.name for signal in codec.message.signals)))
+        refs: list[SignalRef] = []
+        signal_rows = children >= 0
+        if signal_rows.any():
+            chosen, child = positions[signal_rows], children[signal_rows]
+            rows = np.asarray(self.rows, np.int64)[chosen]
+            keys = frame_keys(frames.take(rows))
+            pairs = (frames.channel[rows].astype(np.int64) << 33) | keys
+            _, first = np.unique(pairs * 4096 + child, return_index=True)
+            for index in np.sort(first).tolist():
+                values = self.signals_at(int(chosen[index]))
+                codec = database.codec(int(keys[index]), int(frames.channel[rows[index]]))
+                if codec is not None and int(child[index]) < len(values):
+                    ref = SignalRef(int(frames.channel[rows[index]]), int(keys[index]), codec.name,
+                                    values[int(child[index])].name)
+                    if ref not in refs:
+                        refs.append(ref)
+        if not messages and not refs:
+            return None
+        data = refs_to_mime(refs) if refs else None
+        return messages_to_mime(messages, data) if messages else data
+
     # -- rows ------------------------------------------------------------------------
 
     def set_rows(self, view, rows, present=None, markers=()) -> None:

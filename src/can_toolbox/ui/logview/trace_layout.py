@@ -133,6 +133,25 @@ class TraceLayout:
         inner = np.maximum(rows - np.searchsorted(self._marker_rows, rows, side="right"), 0)
         return np.where(is_marker, -1, self._frame_positions(inner))
 
+    def children_of(self, rows: np.ndarray) -> np.ndarray:
+        """Child indexes of flat rows, vectorised ``locate``: -1 for a frame row, ``MARKER_ROW`` for a marker."""
+        rows = np.asarray(rows, dtype=np.int64)
+        if len(self._anchors):
+            found = np.searchsorted(self._marker_rows, rows, side="left")
+            is_marker = (found < len(self._marker_rows)) & (
+                self._marker_rows[np.minimum(found, len(self._marker_rows) - 1)] == rows)
+            inner = np.maximum(rows - np.searchsorted(self._marker_rows, rows, side="right"), 0)
+        else:
+            is_marker = np.zeros(len(rows), np.bool_)
+            inner = rows
+        child = np.full(len(rows), -1, np.int64)
+        if len(self._starts):
+            index = np.searchsorted(self._starts, inner, side="right") - 1
+            safe = np.maximum(index, 0)
+            inside = (index >= 0) & (inner <= self._starts[safe] + self._counts[safe])
+            child = np.where(inside, inner - self._starts[safe] - 1, -1)
+        return np.where(is_marker, MARKER_ROW, child)
+
     def _frame_positions(self, rows: np.ndarray) -> np.ndarray:
         """``positions_of`` for rows counted without markers."""
         index = np.searchsorted(self._starts, rows, side="right") - 1

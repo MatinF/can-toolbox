@@ -26,8 +26,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from can_toolbox.canlog.refs import SignalRef
 from can_toolbox.ui import theme as app_theme
-from can_toolbox.ui.graphics import refs_from_mime, refs_to_mime
+from can_toolbox.ui.graphics import MESSAGE_MIME, messages_from_mime, refs_from_mime, refs_to_mime
 from can_toolbox.ui.logview.signal_set import Entry, Group, SignalSet
 from can_toolbox.ui.widgets import TextBinder
 
@@ -201,7 +202,7 @@ class SignalTreeModel(QAbstractItemModel):
         return Qt.DropAction.MoveAction | Qt.DropAction.CopyAction
 
     def mimeTypes(self) -> list[str]:
-        return [MIME, GROUP_MIME]
+        return [MIME, GROUP_MIME, MESSAGE_MIME]
 
     def mimeData(self, indexes):
         """The selected signals; with only group headers selected, the group names in list order."""
@@ -237,8 +238,17 @@ class SignalTreeModel(QAbstractItemModel):
         if data.hasFormat(GROUP_MIME):
             return self._drop_groups(data, row, parent)
         refs = refs_from_mime(data)
+        drops = messages_from_mime(data)
+        if drops:
+            self.beginResetModel()
+            try:
+                for drop in drops:
+                    self.signals.add_message(
+                        drop.message, [SignalRef(drop.channel, drop.key, drop.message, name) for name in drop.signals])
+            finally:
+                self.endResetModel()
         if not refs:
-            return False
+            return bool(drops)
         owner = parent.internalPointer() if parent.isValid() else None
         group = owner if isinstance(owner, Group) else self.signals.group_of(owner) if owner else None
         known = [entry for ref in refs if (entry := self.signals.entry_for(ref))]

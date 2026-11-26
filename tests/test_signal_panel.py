@@ -433,3 +433,32 @@ def test_the_group_menu_moves_the_selected_groups_and_greys_out_at_the_edge(pane
     monkeypatch.setattr(panel, "_exec_menu", run(""))
     panel._show_menu(QPoint(5, 5))
     assert "Move Up" not in seen["actions"]  # no group selected: no group moves offered
+
+
+def test_add_message_makes_a_group_of_the_new_signals_with_one_change(signals):
+    from can_toolbox.ui.logview.signal_set import SignalSet as Set
+
+    assert isinstance(signals, Set)
+    changes = []
+    signals.changed.connect(lambda: changes.append(1))
+    group, added = signals.add_message("Engine", [RPM, GEAR])
+    assert [g.name for g in signals.groups] == ["Engine"] and group is signals.groups[0]
+    assert [entry.ref for entry in added] == [RPM, GEAR] and [e.color_index for e in added] == [0, 1]
+    assert changes == [1]
+
+    # The same message again adds nothing and says nothing; a new signal joins the group that is there.
+    assert signals.add_message("Engine", [RPM, GEAR]) == (group, [])
+    assert changes == [1]
+    extra = SignalRef(1, 0x100, "Engine", "Torque")
+    assert [entry.ref for entry in signals.add_message("Engine", [RPM, extra])[1]] == [extra]
+    assert [entry.ref for entry in group.entries] == [RPM, GEAR, extra] and changes == [1, 1]
+
+
+def test_add_message_leaves_listed_signals_where_they_are_and_makes_no_empty_group(signals):
+    loose = signals.add(RPM)
+    group, added = signals.add_message("Engine", [RPM, GEAR])
+    assert [entry.ref for entry in added] == [GEAR] and signals.root == [loose]
+    assert [entry.ref for entry in group.entries] == [GEAR]
+    assert signals.add_message("Diag", [CODE, CODE])[1][0].ref == CODE and len(signals.groups) == 2
+    none_group, nothing = signals.add_message("Brake", [RPM])
+    assert none_group is None and nothing == [] and signals.group_named("Brake") is None
