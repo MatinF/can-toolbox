@@ -71,13 +71,14 @@ def _legacy_group(group):
 
 
 def _data(workspace):
+    page = workspace.graphics[0]
     return {
         "logs": _logs_of(workspace),
         "dbcs": [(Path(path).name, channel) for path, channel in workspace.dbcs],
         "trace": (workspace.filter, workspace.filter_regex, workspace.channel, workspace.direction,
                   workspace.errors, workspace.mode, workspace.time, workspace.display),
-        "graph": ([_legacy_signal(p) for p in workspace.signals], [_legacy_group(g) for g in workspace.groups],
-                  workspace.cursors, workspace.measure, workspace.plot_mode),
+        "graph": ([_legacy_signal(p) for p in page.signals], [_legacy_group(g) for g in page.groups],
+                  workspace.cursors, workspace.measure, page.plot_mode),
     }
 
 
