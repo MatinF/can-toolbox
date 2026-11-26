@@ -26,7 +26,11 @@ for the procedure.
 
 - **Drag from the trace to the graph.** Drag a message row onto the graph or the signal list to plot all its signals in a group named after the message; drag a signal row to plot that signal. Press on an already selected row to start the drag (pressing on another row still selects as before).
 
+- **One-lane groups:** right-click a group → **Layout → One Lane** to draw its signals over each other on one shared Y axis (a `≡` marks the group). Each name in the lane's corner keeps its curve's colour, the hover tooltip lists every signal, and cursors and **Fit Y** work per lane. A lane draws at most 16 signals, and a lane that mixes units says so in its axis tooltip.
+
 ### Changed
+
+- **The graph is drawn from lanes, not from signals** (`SignalSet.lanes()`): groups, their layout, visibility and Y ranges decide what each plot shows. Workspaces store each group's layout and Y range; older files open with separate lanes and automatic ranges.
 
 - **Expand All counts signals in the background** (one decode per kind of frame, not per frame): a trace of millions of rows expands in about a second without freezing the window and no longer asks first; Collapse All or a new filter cancels it.
 

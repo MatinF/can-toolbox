@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from can_toolbox.canlog.refs import SignalRef
+from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE, LAYOUT_SEPARATE
 from can_toolbox.ui import theme as app_theme
 from can_toolbox.ui.graphics import MESSAGE_MIME, messages_from_mime, refs_from_mime, refs_to_mime
 from can_toolbox.ui.logview.signal_set import Entry, Group, SignalSet
@@ -57,6 +58,8 @@ class SignalTreeModel(QAbstractItemModel):
         self.values: dict[int, tuple[str, ...]] = {}
         self.missing: set[int] = set()
         self._theme = app_theme.current_theme()
+        # Translates a tooltip; the panel hands in its binder's.
+        self.translate = lambda key, **_parameters: key
 
     # -- structure -----------------------------------------------------------------
 
@@ -116,7 +119,11 @@ class SignalTreeModel(QAbstractItemModel):
         column = index.column()
         if isinstance(item, Group):
             if role == Qt.ItemDataRole.DisplayRole and column == 0:
-                return f"{item.name}  ({len(item.entries)})"
+                # A group that draws its signals over each other in one lane says so.
+                return f"{item.name}  ({len(item.entries)})" + (
+                    "  ≡" if item.layout == LAYOUT_ONE_LANE else "")
+            if role == Qt.ItemDataRole.ToolTipRole and column == 0 and item.layout == LAYOUT_ONE_LANE:
+                return self.translate("Drawn in one lane")
             if role == Qt.ItemDataRole.CheckStateRole and column == 0:
                 return self._group_check_state(item)
             if role == Qt.ItemDataRole.BackgroundRole:
@@ -287,6 +294,7 @@ class SignalPanel(QWidget):
         self._range = (0.0, 0.0)
 
         self.model = SignalTreeModel(signals, self)
+        self.model.translate = binder.tr
         self.view = QTreeView(self)
         self.view.setModel(self.model)
         self.view.setUniformRowHeights(True)
@@ -502,6 +510,17 @@ class SignalPanel(QWidget):
         delete_action = menu.addAction(tr("Delete"))
         delete_action.setEnabled(bool(entries or groups))
 
+        layouts = {}
+        if groups:
+            menu.addSeparator()
+            layout_menu = menu.addMenu(tr("Layout"))
+            current = {group.layout for group in groups}
+            for layout, key in ((LAYOUT_SEPARATE, "Separate Lanes"), (LAYOUT_ONE_LANE, "One Lane")):
+                action = layout_menu.addAction(tr(key))
+                action.setCheckable(True)
+                action.setChecked(current == {layout})
+                layouts[action] = layout
+
         shifts = {}
         if groups:
             menu.addSeparator()
@@ -540,6 +559,10 @@ class SignalPanel(QWidget):
             self._rename_group(groups[0])
         elif chosen is delete_action:
             self._delete(entries, groups)
+        elif chosen in layouts:
+            for group in groups:
+                self.signals.set_layout(group, layouts[chosen])
+            self.select_groups(groups)
         elif chosen in shifts:
             self.signals.shift_groups(groups, shifts[chosen])
             self.select_groups(groups)

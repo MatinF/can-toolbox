@@ -462,3 +462,86 @@ def test_add_message_leaves_listed_signals_where_they_are_and_makes_no_empty_gro
     assert signals.add_message("Diag", [CODE, CODE])[1][0].ref == CODE and len(signals.groups) == 2
     none_group, nothing = signals.add_message("Brake", [RPM])
     assert none_group is None and nothing == [] and signals.group_named("Brake") is None
+
+
+def _lane_shape(lanes):
+    return [(type(lane.owner).__name__, [entry.ref.signal for entry in lane.entries]) for lane in lanes]
+
+
+def test_lanes_follow_layouts_visibility_and_list_order(signals):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE
+
+    assert signals.lanes() == []
+    group = signals.new_group("Engine")
+    rpm = signals.add(RPM, group)
+    gear = signals.add(GEAR, group)
+    loose = signals.add(CODE)
+    assert _lane_shape(signals.lanes()) == [("Entry", ["Rpm"]), ("Entry", ["Gear"]), ("Entry", ["Code"])]
+    assert [lane.owner for lane in signals.lanes()] == [rpm, gear, loose]
+
+    signals.set_layout(group, LAYOUT_ONE_LANE)
+    assert _lane_shape(signals.lanes()) == [("Group", ["Rpm", "Gear"]), ("Entry", ["Code"])]
+    signals.set_visible(rpm, False)
+    assert _lane_shape(signals.lanes()) == [("Group", ["Gear"]), ("Entry", ["Code"])]
+    signals.set_visible(gear, False)  # nothing visible: the group has no lane at all
+    assert _lane_shape(signals.lanes()) == [("Entry", ["Code"])]
+    signals.set_visible(gear, True)
+    other = signals.new_group("Other")
+    signals.move([loose], other)
+    signals.move_groups([other], 0)  # a group moved to the top draws its lanes first
+    assert _lane_shape(signals.lanes()) == [("Entry", ["Code"]), ("Group", ["Gear"])]
+
+
+def test_plot_mode_draws_the_selection_in_lanes(signals):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE
+
+    group = signals.new_group("Engine")
+    rpm = signals.add(RPM, group)
+    signals.add(GEAR, group)
+    loose = signals.add(CODE)
+    signals.set_layout(group, LAYOUT_ONE_LANE)
+    signals.set_plot_mode(True, [rpm, loose])
+    assert _lane_shape(signals.lanes()) == [("Group", ["Rpm"]), ("Entry", ["Code"])]
+
+
+def test_layout_and_y_range_changes_are_one_change_each_and_default_all_y_keeps_stored_ranges(signals):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE, YRange
+
+    group = signals.new_group("Engine")
+    rpm = signals.add(RPM, group)
+    changes = []
+    signals.changed.connect(lambda: changes.append(1))
+    signals.set_layout(group, LAYOUT_ONE_LANE)
+    signals.set_layout(group, LAYOUT_ONE_LANE)
+    assert changes == [1] and group.layout == LAYOUT_ONE_LANE
+    with pytest.raises(ValueError):
+        signals.set_layout(group, "stacked")
+    signals.set_y_range(rpm, YRange("fixed", 0.0, 8000.0))
+    signals.set_y_range(group, YRange("fixed", -1.0, 1.0))
+    assert changes == [1, 1, 1]
+    signals.default_all_y()
+    assert rpm.y_range == YRange("auto", 0.0, 8000.0) and group.y_range == YRange("auto", -1.0, 1.0)
+    assert len(changes) == 4
+    signals.default_all_y()  # already automatic: nothing to say
+    assert len(changes) == 4
+
+
+def test_the_layout_menu_switches_the_selected_groups_and_a_one_lane_group_is_marked(panel, signals):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE
+
+    group = signals.new_group("Engine")
+    signals.add(RPM, group)
+    panel.select_groups([group])
+    chosen = {}
+
+    def pick(menu, _position):
+        layout_menu = next(action.menu() for action in menu.actions() if action.text() == "Layout")
+        chosen["items"] = [(action.text(), action.isChecked()) for action in layout_menu.actions()]
+        return next(action for action in layout_menu.actions() if action.text() == "One Lane")
+
+    panel._exec_menu = pick
+    panel._show_menu(panel.view.visualRect(panel.model.index_of(group)).center())
+    assert chosen["items"] == [("Separate Lanes", True), ("One Lane", False)]
+    assert group.layout == LAYOUT_ONE_LANE
+    index = panel.model.index_of(group)
+    assert panel.model.data(index).endswith("≡") and panel.model.data(index, Qt.ItemDataRole.ToolTipRole)

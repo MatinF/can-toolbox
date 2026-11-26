@@ -84,7 +84,7 @@ SAVE_PROMPT_ENV = "CAN_TOOLBOX_SAVE_PROMPT"
 
 def _plotted(entry, drawn) -> PlottedSignal:
     """What a workspace stores: whether this signal is drawn, and its colour."""
-    return PlottedSignal(entry.ref, entry in drawn, entry.color_index)
+    return PlottedSignal(entry.ref, entry in drawn, entry.color_index, entry.y_range)
 
 
 class LogViewerWindow(QMainWindow):
@@ -2172,7 +2172,8 @@ class LogViewerWindow(QMainWindow):
             time=self.filters.time_mode(),
             signals=tuple(_plotted(entry, drawn) for entry in self.signals.root),
             groups=tuple(
-                SignalGroup(group.name, tuple(_plotted(entry, drawn) for entry in group.entries), group.expanded)
+                SignalGroup(group.name, tuple(_plotted(entry, drawn) for entry in group.entries), group.expanded,
+                            group.layout, group.y_range)
                 for group in self.signals.groups
             ),
             cursors=tuple(self.graph.cursor_time),
@@ -2397,13 +2398,16 @@ class LogViewerWindow(QMainWindow):
         missing: list[str] = []
 
         def restore(plotted, group) -> None:
-            self.signals.add(plotted.ref, group, visible=plotted.visible, color_index=plotted.color)
+            self.signals.add(plotted.ref, group, visible=plotted.visible, color_index=plotted.color,
+                             y_range=plotted.y_range)
             if not self._in_log(plotted.ref):
                 missing.append(plotted.ref.signal)
 
         for stored in workspace.groups:
             group = self.signals.new_group(stored.name)
             group.expanded = stored.expanded
+            self.signals.set_layout(group, stored.layout)
+            self.signals.set_y_range(group, stored.y_range)
             for plotted in stored.signals:
                 restore(plotted, group)
         for plotted in workspace.signals:
@@ -2584,13 +2588,18 @@ class LogViewerWindow(QMainWindow):
 
         The lanes that stay keep their plots, the time range and the cursors.
         """
-        plots = []
-        for entry in self.signals.visible_entries():
-            series = self.series_for(entry.ref)
-            # A signal the active log never carries has no lane of its own.
-            if series is not None and len(series.time):
-                plots.append((entry, series))
-        self.graph.show_entries(plots)
+        from can_toolbox.ui.graphics import LanePlan
+
+        plans = []
+        for lane in self.signals.lanes():
+            # A signal the active log never carries has no curve; a lane with none is not drawn.
+            members = tuple(
+                (entry, series) for entry in lane.entries
+                if (series := self.series_for(entry.ref)) is not None and len(series.time)
+            )
+            if members:
+                plans.append(LanePlan(lane.owner, members, lane.y_range))
+        self.graph.show_lanes(plans)
         self.signal_panel.set_view_state(self.series_for, self._is_pending, tuple(self.graph.cursor_time),
                                          self.graph.measuring, self.graph.x_range())
         self._set_controls_enabled()

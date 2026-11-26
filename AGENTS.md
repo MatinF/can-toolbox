@@ -21,7 +21,7 @@ GUI-only Windows desktop app shipped as one PyInstaller exe. The window is a CAN
 - Opening the window imports no engine stack (numba, cantools/python-can, asammdf, scipy); engines import them on first use (`tests/test_startup_imports.py`).
 - `canlog` stays equivalent to python-can (frames) and cantools (signals); BLF objects it cannot represent are counted and reported, never dropped silently.
 - The window drives the engines through `dbc_compare/pipeline.py`, `canlog/export.py` and `blf_mat/options.py`; no comparison, cut or conversion logic lives in `ui/`.
-- The graph draws what `ui/logview/signal_set.py` holds: groups, per-signal visibility and a colour fixed when the signal is added. The panel and the plots read that one model.
+- The graph draws the lanes `ui/logview/signal_set.py` computes (`SignalSet.lanes()`): groups, their layout (separate lanes or one lane), per-signal visibility, Y ranges and a colour fixed when the signal is added. The panel and the plots read that one model.
 - One export engine: `run_export` cuts once and hands the same `FrameTable` to every format, signal formats included; nothing re-reads the log.
 - A DBC assigned to one channel decodes only that channel, in the viewer and in signal export.
 - Every open log is a source of one `canlog.measurement.Measurement`; the trace, the graph, statistics and Export show its build (the enabled sources merged in time order; one enabled source is shown as is, without a copy). Every source shares one `LogDatabase` and keeps its own `FrameTable` as read; its channel mapping applies right after reading, so everything downstream sees destination channels.

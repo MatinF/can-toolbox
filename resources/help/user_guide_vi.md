@@ -45,6 +45,12 @@ nên hai cách chọn plot không chồng chéo nhau. Tắt chế độ thì quy
 checkbox, lúc đó tất cả đang bật. Kéo thả để sắp xếp hoặc chuyển nhóm, nhấn Delete để gỡ. Đồ thị vẽ
 tối đa 16 plot cùng lúc; danh sách thì không giới hạn.
 
+Thông thường mỗi signal của một nhóm có một lane riêng. **Bố cục → Một lane chung** trong menu chuột phải
+của nhóm vẽ các signal đang tick của nhóm chồng lên nhau trong một lane với một trục Y chung (dòng nhóm hiện `≡`):
+tên ở góc lane giữ màu của từng đường, rê chuột liệt kê mọi signal, **Fit Y** bao hết chúng, và kéo cursor sẽ
+bám vào signal đang chọn (nếu không thì signal đầu). Một lane chứa tối đa 16 signal, lane trộn đơn vị khác nhau
+sẽ báo trong tooltip của trục. **Mỗi signal một lane** hoàn tác; zoom và cursor giữ nguyên, bố cục được lưu trong workspace.
+
 Đồ thị có toolbar riêng:
 
 | Nút | Tác dụng |

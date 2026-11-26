@@ -40,6 +40,41 @@ class WorkspaceError(ValueError):
     """The file is not a readable workspace."""
 
 
+LAYOUT_SEPARATE = "separate"   # every signal of the group in a lane of its own (as before)
+LAYOUT_ONE_LANE = "one_lane"   # the group's visible signals drawn over each other in one lane
+LAYOUTS = (LAYOUT_SEPARATE, LAYOUT_ONE_LANE)
+Y_MODES = ("auto", "fixed")
+
+
+@dataclass(frozen=True)
+class YRange:
+    """How a lane scales its Y axis: ``"auto"`` follows the data on screen, ``"fixed"`` shows low..high.
+
+    ``low``/``high`` is the stored range (None until one is stored); it is kept while the mode is auto
+    so Restore can bring it back. ValueError for an unknown mode, a half-stored range, a range that is
+    not finite with low < high, or a fixed mode without a range.
+    """
+
+    mode: str = "auto"
+    low: float | None = None
+    high: float | None = None
+
+    def __post_init__(self) -> None:
+        if self.mode not in Y_MODES:
+            raise ValueError(f"Unknown Y range mode {self.mode!r}")
+        if (self.low is None) != (self.high is None):
+            raise ValueError("A stored Y range needs both a low and a high value")
+        if self.low is not None and not (math.isfinite(self.low) and math.isfinite(self.high)
+                                         and self.low < self.high):
+            raise ValueError("A Y range needs finite values with low below high")
+        if self.mode == "fixed" and self.low is None:
+            raise ValueError("A fixed Y range needs a low and a high value")
+
+    @property
+    def stored(self) -> bool:
+        return self.low is not None
+
+
 @dataclass(frozen=True)
 class PlottedSignal:
     """One signal in the graph list, with how it is shown."""
@@ -47,6 +82,8 @@ class PlottedSignal:
     ref: SignalRef
     visible: bool = True
     color: int | None = None
+    # The Y range of the signal's own lane (not used while its group draws one lane).
+    y_range: YRange = YRange()
 
 
 @dataclass(frozen=True)
@@ -54,6 +91,13 @@ class SignalGroup:
     name: str
     signals: tuple[PlottedSignal, ...] = ()
     expanded: bool = True
+    layout: str = LAYOUT_SEPARATE
+    # The Y range of the group's lane while its layout is one lane.
+    y_range: YRange = YRange()
+
+    def __post_init__(self) -> None:
+        if self.layout not in LAYOUTS:
+            raise ValueError(f"Unknown group layout {self.layout!r}")
 
 
 @dataclass(frozen=True)
@@ -121,14 +165,29 @@ def _signal_data(plotted: PlottedSignal) -> dict:
     }
     if plotted.color is not None:
         data["color"] = plotted.color
+    data["y_range"] = _y_range_data(plotted.y_range)
     return data
+
+
+def _y_range_data(y_range: YRange) -> dict:
+    return {"mode": y_range.mode, "low": y_range.low, "high": y_range.high}
+
+
+def _read_y_range(item) -> YRange:
+    """A stored Y range; a missing one (files before format 7) is automatic."""
+    if item is None:
+        return YRange()
+    low, high = item.get("low"), item.get("high")
+    return YRange(str(item.get("mode", "auto")), None if low is None else float(low),
+                  None if high is None else float(high))
 
 
 def _read_signal(item: dict) -> PlottedSignal:
     """Read one plotted signal; version 1 files have no visibility or colour."""
     ref = SignalRef(int(item["channel"]), int(item["id"]), str(item["message"]), str(item["signal"]))
     color = item.get("color")
-    return PlottedSignal(ref, bool(item.get("visible", True)), None if color is None else int(color))
+    return PlottedSignal(ref, bool(item.get("visible", True)), None if color is None else int(color),
+                         _read_y_range(item.get("y_range")))
 
 
 def _portable(path: str, base: Path) -> str:
@@ -281,6 +340,8 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
                 {
                     "name": group.name,
                     "expanded": group.expanded,
+                    "layout": group.layout,
+                    "y_range": _y_range_data(group.y_range),
                     "signals": [_signal_data(plotted) for plotted in group.signals],
                 }
                 for group in workspace.groups
@@ -409,6 +470,8 @@ def load_workspace(path: Path) -> Workspace:
                     name=str(item.get("name", "")),
                     signals=tuple(_read_signal(entry) for entry in item.get("signals", [])),
                     expanded=bool(item.get("expanded", True)),
+                    layout=str(item.get("layout", LAYOUT_SEPARATE)),
+                    y_range=_read_y_range(item.get("y_range")),
                 )
                 for item in graph.get("groups", [])
             ),

@@ -60,13 +60,23 @@ def _logs_of(workspace):
             for source in workspace.sources]
 
 
+def _legacy_signal(plotted):
+    """A plotted signal as workspaces stored it before lanes and Y ranges (so the golden data stays put)."""
+    return {"ref": plotted.ref, "visible": plotted.visible, "color": plotted.color}
+
+
+def _legacy_group(group):
+    return {"name": group.name, "signals": [_legacy_signal(p) for p in group.signals], "expanded": group.expanded}
+
+
 def _data(workspace):
     return {
         "logs": _logs_of(workspace),
         "dbcs": [(Path(path).name, channel) for path, channel in workspace.dbcs],
         "trace": (workspace.filter, workspace.filter_regex, workspace.channel, workspace.direction,
                   workspace.errors, workspace.mode, workspace.time, workspace.display),
-        "graph": (workspace.signals, workspace.groups, workspace.cursors, workspace.measure, workspace.plot_mode),
+        "graph": ([_legacy_signal(p) for p in workspace.signals], [_legacy_group(g) for g in workspace.groups],
+                  workspace.cursors, workspace.measure, workspace.plot_mode),
     }
 
 

@@ -549,3 +549,144 @@ def test_reordering_groups_reorders_the_lanes_and_keeps_zoom_and_cursors(window)
     assert graph._plots == [gear_plot, rpm_plot]  # the same plots, in the new order
     assert [entry.ref for entry, _series in graph.plotted] == [GEAR, RPM]
     assert graph.x_range() == pytest.approx((700.0, 760.0)) and graph.cursor_time[0] == 730.0
+
+
+# -- one-lane groups ----------------------------------------------------------------------------
+
+
+def _one_lane_group(window, *refs):
+    """A group holding ``refs``, drawn in one lane."""
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE
+
+    group = window.signals.new_group("Engine")
+    for ref in refs:
+        window.signals.add(ref, group)
+    window.signals.set_layout(group, LAYOUT_ONE_LANE)
+    wait_until(lambda: not window.is_decoding())
+    QApplication.processEvents()
+    return group
+
+
+def test_a_one_lane_group_draws_its_signals_over_each_other_in_one_lane(window):
+    from can_toolbox.ui import theme as app_theme
+
+    group = _one_lane_group(window, RPM, GEAR)
+    graph = window.graph
+    assert len(graph._plots) == 1 and len(graph._order[0].curves) == 2
+    assert graph._order[0].owner is group
+    assert [(entry.ref, series.ref) for entry, series in graph.plotted] == [(RPM, RPM), (GEAR, GEAR)]
+    label = graph._order[0].label
+    theme = app_theme.current_theme()
+    assert label.name == "Rpm, Gear" and label.shown == "Rpm, Gear"
+    assert [(text, color) for text, color in label.parts] == [
+        ("Rpm", QColor(theme.curves[group.entries[0].color_index])),
+        ("Gear", QColor(theme.curves[group.entries[1].color_index])),
+    ]
+    tip = graph._plots[0].getAxis("left").toolTip().splitlines()
+    assert tip == ["Rpm (Engine, CAN 1) [rpm]", "Gear (Engine, CAN 1)"]  # one unit only: no warning
+
+
+def test_a_lane_with_different_units_says_so_in_its_axis_tooltip(window):
+    from can_toolbox.ui.graphics import LanePlan
+
+    group = _one_lane_group(window, RPM, GEAR)
+    graph = window.graph
+    view = graph._order[0]
+    gear_entry, gear_series = view.members[1]
+    other = SignalSeries(GEAR, gear_series.time, gear_series.values, unit="km/h")
+    graph.show_lanes([LanePlan(group, (view.members[0], (gear_entry, other)))])
+    assert graph._plots[0].getAxis("left").toolTip().splitlines()[-1] == "Different units in one lane: rpm, km/h"
+
+
+def test_hovering_a_one_lane_group_lists_every_signal(window, monkeypatch):
+    from can_toolbox.ui import graphics
+
+    _one_lane_group(window, RPM, GEAR)
+    graph = window.graph
+    low, high = graph.x_range()
+    seconds = int((low + high) / 2) + 0.7
+    shown = []
+    monkeypatch.setattr(graphics.QToolTip, "showText", lambda point, text, widget=None: shown.append(text))
+    graph._hover_moved((_scene_pos(graph._order[0], seconds),))
+    index = int(round((seconds - 0.2) / 0.5))
+    assert shown[-1].splitlines() == [
+        f"t = {seconds:.6f} s",
+        f"Rpm (Engine, CAN 1) [rpm]: {1984 + (index % 256) / 4:g} rpm",
+        f"Gear (Engine, CAN 1): {['Park', 'Drive'][index % 2]}",
+    ]
+
+
+def test_fit_y_of_a_one_lane_group_covers_every_signal(window):
+    _one_lane_group(window, RPM, GEAR)
+    graph = window.graph
+    graph.fit_y()
+    bottom, top = graph._plots[0].viewRange()[1]
+    assert bottom <= 0 and top >= 1984 + 255 / 4  # the gear's 0 and the rpm's top, on one axis
+
+
+def test_a_cursor_drag_in_a_one_lane_group_snaps_to_the_selected_signal_else_the_first(window):
+    _one_lane_group(window, RPM, GEAR)
+    graph = window.graph
+    view = graph._order[0]
+    assert graph._lane_series(view).ref == RPM
+    graph.set_focus_ref(GEAR)
+    assert graph._lane_series(view).ref == GEAR
+    graph.set_focus_ref(None)
+
+
+def test_switching_the_layout_keeps_the_zoom_the_cursors_and_the_other_lanes(window):
+    from can_toolbox.canlog.workspace import LAYOUT_ONE_LANE, LAYOUT_SEPARATE
+
+    graph = window.graph
+    group = window.signals.new_group("Engine")
+    window.signals.add(RPM, group)
+    window.signals.add(GEAR)  # loose: its lane has no part in the group
+    wait_until(lambda: not window.is_decoding() and len(graph._plots) == 2)
+    graph.set_x_range(700.0, 760.0)
+    graph.set_cursor(730.0)
+    gear_plot = graph._plots[1]
+    for layout in (LAYOUT_ONE_LANE, LAYOUT_SEPARATE, LAYOUT_ONE_LANE):
+        window.signals.set_layout(group, layout)
+        QApplication.processEvents()
+        assert graph._plots[1] is gear_plot and len(graph._plots) == 2
+        assert graph.x_range() == pytest.approx((700.0, 760.0)) and graph.cursor_time[0] == 730.0
+
+
+def test_lanes_and_curves_are_capped(app):
+    from can_toolbox.canlog.workspace import YRange
+    from can_toolbox.ui.graphics import MAX_CURVES_PER_LANE, MAX_PLOTS, GraphPanel, LanePlan
+    from can_toolbox.ui.logview.signal_set import Entry
+    from can_toolbox.ui.widgets import TextBinder
+
+    graph = GraphPanel(TextBinder("en"))
+
+    def member(number):
+        ref = SignalRef(1, 0x100, "Engine", f"S{number}")
+        return Entry(ref, number % 16), SignalSeries(ref, np.array([0.0, 1.0]), np.array([0.0, 1.0]))
+
+    plans = [LanePlan(object(), (member(number),), YRange()) for number in range(MAX_PLOTS + 4)]
+    graph.show_lanes(plans)
+    assert len(graph._plots) == MAX_PLOTS and len(graph.series) == MAX_PLOTS
+    wide = LanePlan(object(), tuple(member(number) for number in range(MAX_CURVES_PER_LANE + 3)), YRange())
+    graph.show_lanes([wide])
+    assert len(graph._order[0].curves) == MAX_CURVES_PER_LANE and len(graph.series) == MAX_CURVES_PER_LANE
+    graph.show_lanes([])
+    assert not graph._plots and not graph.series
+    graph.deleteLater()
+
+
+def test_the_lane_label_elides_at_the_end_and_keeps_each_name_in_its_colour(app):
+    from PySide6.QtWidgets import QGraphicsRectItem
+
+    from can_toolbox.ui.graphics import _LaneLabel
+
+    parent = QGraphicsRectItem()
+    label = _LaneLabel(parent)
+    label.configure_parts([("Alpha", "#ff0000"), ("Beta", "#00ff00")], QColor("#ffffff"))
+    assert label.name == "Alpha, Beta" and label.shown == "Alpha, Beta"
+    label.fit(label.boundingRect().width() * 0.6)
+    assert label.shown.endswith("…") and label.shown != label.name
+    assert [text for text, _color in label.parts] == ["Alpha", "Beta"]
+    assert label.color == QColor("#ff0000")
+    label.configure("Single", "#0000ff", QColor("#ffffff"))
+    assert label.name == "Single" and label.color == QColor("#0000ff")

@@ -47,6 +47,13 @@ decision back to the checkboxes, with everything ticked. Drag rows to reorder th
 groups, and press Delete to remove them. Sixteen lanes are drawn at a time; the list itself
 is not limited.
 
+A group normally gives each of its signals a lane of its own. **Layout → One Lane** in the group's
+right-click menu draws the group's ticked signals over each other in a single lane with one shared
+Y axis (the group row shows `≡`): the names in the lane's corner keep their curves' colours, hovering lists
+every signal, **Fit Y** covers all of them, and a cursor drag snaps to the selected signal (else the first).
+A lane holds at most 16 signals, and one that mixes units says so in its axis tooltip. **Separate Lanes**
+undoes it; the zoom and cursors stay either way, and the layout is saved in the workspace.
+
 The graph has its own toolbar:
 
 | Button | Does |

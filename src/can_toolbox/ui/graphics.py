@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QMimeData, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFontMetrics, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 )
 
 from can_toolbox.canlog.refs import SignalRef
+from can_toolbox.canlog.workspace import YRange
 from can_toolbox.ui import theme as app_theme
 from can_toolbox.ui.graph_markers import (
     GRAB_DISTANCE_PX,
@@ -40,6 +41,8 @@ from can_toolbox.ui.widgets import TextBinder
 SIGNAL_MIME = "application/x-can-toolbox-signal"
 MESSAGE_MIME = "application/x-can-toolbox-message"
 MAX_PLOTS = 16
+# A one-lane group draws at most this many signals over each other; the rest stay in the list.
+MAX_CURVES_PER_LANE = 16
 # A press on a marker flag becomes a drag after the mouse moved this many pixels.
 DRAG_START_PX = 3
 # One lane: tall enough to read the curve, short enough to stack a few on screen.
@@ -235,6 +238,15 @@ def hover_text(series, seconds: float, tr) -> str:
     return "\n".join(lines)
 
 
+def lane_hover_text(series_list, seconds: float, tr) -> str:
+    """The tooltip of a lane that draws several signals: the time, then one line per signal."""
+    lines = [tr("t = {t} s", t=f"{seconds:.6f}")]
+    for series in series_list:
+        value = series.value_at(seconds)
+        lines.append(f"{lane_title(series)}: " + (tr("no sample") if value is None else series.text_at(seconds)))
+    return "\n".join(lines)
+
+
 class _DropArea(pg.GraphicsLayoutWidget):
     dropped = Signal(list)
     messages_dropped = Signal(list)
@@ -282,15 +294,15 @@ class _LaneLabel(QGraphicsItem):
         self.setPos(LABEL_MARGIN_PX, LABEL_MARGIN_PX)
         self.setZValue(1e4)
         self._font = QApplication.font()
+        self._parts: tuple[tuple[str, QColor], ...] = ()
         self._name = ""
         self._shown = ""
-        self._color = QColor()
         self._backdrop = QColor()
         self._width = 0.0  # the lane's width in pixels; 0 until it is laid out
 
     @property
     def name(self) -> str:
-        """The full signal name, whatever is shown."""
+        """The full text, whatever is shown: the signal name, or the names of a one-lane group joined by commas."""
         return self._name
 
     @property
@@ -300,18 +312,37 @@ class _LaneLabel(QGraphicsItem):
 
     @property
     def color(self) -> QColor:
-        return self._color
+        """The colour of the (first) name."""
+        return self._parts[0][1] if self._parts else QColor()
+
+    @property
+    def parts(self) -> tuple[tuple[str, QColor], ...]:
+        """``(name, colour)`` of every signal the label names, in lane order."""
+        return self._parts
 
     @property
     def backdrop(self) -> QColor:
         return self._backdrop
 
     def configure(self, name: str, color: str, backdrop: QColor) -> None:
-        self._name = name
-        self._color = QColor(color)
+        self.configure_parts([(name, color)], backdrop)
+
+    def configure_parts(self, parts, backdrop: QColor) -> None:
+        """Name several signals side by side, each in its own colour; the end is elided when too long."""
+        self._parts = tuple((text, QColor(color)) for text, color in parts)
+        self._name = ", ".join(text for text, _color in self._parts)
         self._backdrop = QColor(backdrop)
         self._elide()
         self.update()
+
+    def _char_colors(self) -> list[QColor]:
+        """The colour of every character of the full text (a separator takes the colour before it)."""
+        colors: list[QColor] = []
+        for number, (text, color) in enumerate(self._parts):
+            colors.extend([color] * len(text))
+            if number < len(self._parts) - 1:
+                colors.extend([color] * 2)
+        return colors
 
     def fit(self, width: float) -> None:
         """The lane is ``width`` pixels wide now: elide on the right only when the name does not fit."""
@@ -341,12 +372,37 @@ class _LaneLabel(QGraphicsItem):
         painter.setBrush(self._backdrop)
         painter.drawRoundedRect(rect, 3, 3)
         painter.setFont(self._font)
-        painter.setPen(self._color)
-        painter.drawText(rect, Qt.AlignmentFlag.AlignCenter, self._shown)
+        metrics = QFontMetrics(self._font)
+        colors = self._char_colors()
+        x = rect.left() + LABEL_PADDING_PX
+        baseline = rect.top() + LABEL_PADDING_PX + metrics.ascent()
+        start = 0
+        while start < len(self._shown):
+            color = colors[min(start, len(colors) - 1)]
+            stop = start + 1
+            while stop < len(self._shown) and colors[min(stop, len(colors) - 1)] == color:
+                stop += 1
+            run = self._shown[start:stop]
+            painter.setPen(color)
+            painter.drawText(QPointF(x, baseline), run)
+            x += metrics.horizontalAdvance(run)
+            start = stop
+
+
+@dataclass(frozen=True, eq=False)
+class LanePlan:
+    """What one lane draws: its owner, the (entry, series) pairs that have samples, and its Y range."""
+
+    owner: object
+    members: tuple[tuple[object, object], ...]   # (Entry, SignalSeries), at most MAX_CURVES_PER_LANE
+    y_range: YRange = YRange()
 
 
 @dataclass
-class _Lane:
+class _Curve:
+    """The items of one signal in a lane."""
+
+    entry: object
     series: object  # SignalSeries
     gaps: np.ndarray
     curve: pg.PlotDataItem
@@ -356,15 +412,26 @@ class _Lane:
 
 @dataclass(eq=False)
 class _LaneView:
-    """Everything drawn for one entry; kept across list changes so its plot is never rebuilt."""
+    """Everything drawn for one lane (a signal, or a one-lane group); kept across list changes so its
+    plot is never rebuilt."""
 
-    entry: object
-    series: object
+    owner: object
+    members: tuple[tuple[object, object], ...]   # (Entry, SignalSeries) as drawn
     plot: pg.PlotItem
-    lane: _Lane | None
+    curves: list[_Curve]
     cursors: tuple[pg.InfiniteLine, pg.InfiniteLine]
     label: _LaneLabel
     markers: MarkerLines | None = None
+
+    @property
+    def entry(self):
+        """The first signal of the lane."""
+        return self.members[0][0]
+
+    @property
+    def series(self):
+        """The series of the first signal of the lane."""
+        return self.members[0][1]
 
 
 class GraphPanel(QWidget):
@@ -398,13 +465,13 @@ class GraphPanel(QWidget):
         self._visible_cursors = [True, False]
         self._line_width = DEFAULT_LINE_WIDTH
         self._cursor_width = DEFAULT_CURSOR_WIDTH
-        self.plotted: list = []  # (Entry, SignalSeries) pairs in display order
+        self.plotted: list = []  # (Entry, SignalSeries) pairs in display order, lane by lane
+        self._plans: list[LanePlan] = []
         self._focus = None
         # The lane the user last dragged a cursor in: the sample keys step through it
         # when the signal list has no single signal selected.
         self._dragged_ref = None
         self._show_samples = True
-        self._lanes: list = []  # one _Lane (or None for an empty series) per plot
         # Lanes in display order; the first one owns the time axis the others link to.
         self._order: list[_LaneView] = []
         self._master: pg.PlotItem | None = None
@@ -549,13 +616,17 @@ class GraphPanel(QWidget):
     def refs(self) -> list[SignalRef]:
         return [series.ref for series in self.series]
 
-    def show_entries(self, plots) -> None:
-        """Draw ``plots``: ``(entry, series)`` pairs, already in display order.
+    def show_lanes(self, plans: Sequence[LanePlan]) -> None:
+        """Draw ``plans`` in order (at most :data:`MAX_PLOTS` lanes of at most :data:`MAX_CURVES_PER_LANE`
+        signals); lanes whose owner stays keep their plot.
 
-        At most :data:`MAX_PLOTS` lanes are drawn; the rest of the list stays in
-        the signal panel, waiting to be made visible.
+        What does not fit stays in the signal panel, waiting to be made visible.
         """
-        self.plotted = list(plots)[:MAX_PLOTS]
+        self._plans = [
+            LanePlan(plan.owner, tuple(plan.members[:MAX_CURVES_PER_LANE]), plan.y_range)
+            for plan in list(plans)[:MAX_PLOTS] if plan.members
+        ]
+        self.plotted = [pair for plan in self._plans for pair in plan.members]
         self.series = [series for _entry, series in self.plotted]
         self._sync()
 
@@ -723,25 +794,33 @@ class GraphPanel(QWidget):
             self.set_x_range(*bounds)
 
     def fit_y(self) -> None:
-        """Autoscale every plot over the time range on screen, sample-and-hold included."""
+        """Autoscale every lane over the time range on screen, sample-and-hold included.
+
+        A lane of several signals takes the union of their ranges.
+        """
         low, high = self.x_range()
         if low == high:
             return
-        for plot, series in zip(self._plots, self.series):
-            times, values = series.time, series.values
-            if not len(times):
+        for view in self._order:
+            bottoms, tops = [], []
+            for _entry, series in view.members:
+                times, values = series.time, series.values
+                if not len(times):
+                    continue
+                # The sample before the window is still on screen: it is held until the next one.
+                start = max(int(np.searchsorted(times, low, side="right")) - 1, 0)
+                stop = max(int(np.searchsorted(times, high, side="right")), start + 1)
+                window = values[start:stop]
+                if len(window):
+                    bottoms.append(float(np.min(window)))
+                    tops.append(float(np.max(window)))
+            if not bottoms:
                 continue
-            # The sample before the window is still on screen: it is held until the next one.
-            start = max(int(np.searchsorted(times, low, side="right")) - 1, 0)
-            stop = max(int(np.searchsorted(times, high, side="right")), start + 1)
-            window = values[start:stop]
-            if not len(window):
-                continue
-            bottom, top = float(np.min(window)), float(np.max(window))
+            bottom, top = min(bottoms), max(tops)
             if bottom == top:
                 margin = abs(bottom) * 0.1 or 0.5
                 bottom, top = bottom - margin, top + margin
-            plot.setYRange(bottom, top, padding=0.05)
+            view.plot.setYRange(bottom, top, padding=0.05)
 
     def fit(self, *_args) -> None:
         """Fit X then Y."""
@@ -907,10 +986,10 @@ class GraphPanel(QWidget):
         self._update_delta()
 
     def _show_canvas(self) -> None:
-        empty = not self.series
+        empty = not self._order
         self.placeholder.setVisible(empty)
         self.scroll.setVisible(not empty)
-        self.canvas.setMinimumHeight(PLOT_HEIGHT * len(self.series) + 30 + (0 if empty else MARKER_BAR_HEIGHT))
+        self.canvas.setMinimumHeight(PLOT_HEIGHT * len(self._order) + 30 + (0 if empty else MARKER_BAR_HEIGHT))
         for action in (self.clear_action, self.remove_action, self.prev_change_action,
                        self.next_change_action, self.prev_sample_action, self.next_sample_action,
                        self.save_image_action, self.copy_image_action):
@@ -925,20 +1004,21 @@ class GraphPanel(QWidget):
         self._sync()
 
     def _sync(self) -> None:
-        """Bring the lanes in line with :attr:`plotted`, touching only what changed.
+        """Bring the lanes in line with the plans, touching only what changed.
 
-        A lane whose entry is still listed keeps its plot, curves and cursor lines;
-        only new entries get a plot, dropped ones lose theirs, and a reorder moves
-        plots between rows. The time range never moves.
+        A lane whose owner (a signal, or a one-lane group) is still planned keeps its plot and cursor
+        lines; only new owners get a plot, dropped ones lose theirs, and a reorder moves plots between
+        rows. A lane whose signals or samples changed swaps its curves only. The time range never moves.
         """
-        current = {id(view.entry): view for view in self._order}
+        current = {id(view.owner): view for view in self._order}
         order: list[_LaneView] = []
-        for entry, series in self.plotted:
-            view = current.pop(id(entry), None)
+        for plan in self._plans:
+            view = current.pop(id(plan.owner), None)
             if view is None:
-                view = self._create_lane(entry, series)
-            elif view.series is not series:
-                self._replace_curves(view, series)
+                view = self._create_lane(plan)
+            elif [(id(entry), id(series)) for entry, series in view.members] != \
+                    [(id(entry), id(series)) for entry, series in plan.members]:
+                self._replace_curves(view, plan)
             order.append(view)
         for view in current.values():
             self._discard(view)
@@ -946,7 +1026,6 @@ class GraphPanel(QWidget):
             self._lay_out(order)
         self._order = order
         self._plots = [view.plot for view in order]
-        self._lanes = [view.lane for view in order]
         self._cursors = [[view.cursors[0] for view in order], [view.cursors[1] for view in order]]
         self._update_delta()
         self._show_canvas()
@@ -1001,10 +1080,8 @@ class GraphPanel(QWidget):
             bottom.setStyle(showValues=row == last)
             plot.setLabel("bottom", self._binder.tr("Time (s)") if row == last else None)
 
-    def _create_lane(self, entry, series) -> _LaneView:
+    def _create_lane(self, plan: LanePlan) -> _LaneView:
         theme = self._theme
-        # The colour belongs to the entry, so hiding a lane never recolours the rest.
-        color = theme.curves[entry.color_index % len(theme.curves)]
         plot = pg.PlotItem()
         plot.showGrid(x=True, y=True, alpha=theme.grid_alpha)
         plot.setMenuEnabled(False)
@@ -1021,10 +1098,9 @@ class GraphPanel(QWidget):
             axis.setTextPen(theme.plot_fg)
             axis.setPen(theme.plot_fg)
         label = _LaneLabel(plot.vb)
-        self._label_lane(plot, label, series, color)
         plot.vb.sigResized.connect(lambda *_args, owner=plot, item=label: item.fit(owner.vb.width()))
         self._apply_limits(plot)
-        lane = self._add_curves(plot, series, color) if len(series.time) else None
+        curves = self._add_curves(plot, plan.members)
         lines = []
         for cursor, color_line in ((0, theme.cursor_primary), (1, theme.cursor_secondary)):
             line = pg.InfiniteLine(
@@ -1040,19 +1116,19 @@ class GraphPanel(QWidget):
         marker_lines = MarkerLines(QColor(theme.marker))
         marker_lines.set_marks(self._display_marks(), QColor(theme.marker))
         plot.addItem(marker_lines, ignoreBounds=True)
-        return _LaneView(entry, series, plot, lane, (lines[0], lines[1]), label, marker_lines)
+        view = _LaneView(plan.owner, plan.members, plot, curves, (lines[0], lines[1]), label, marker_lines)
+        self._label_lane(view)
+        return view
 
-    def _replace_curves(self, view: _LaneView, series) -> None:
-        """Same entry, new samples (another log or a new decode): swap the curves only."""
-        if view.lane is not None:
-            for item in (view.lane.curve, view.lane.dashed, view.lane.markers):
+    def _replace_curves(self, view: _LaneView, plan: LanePlan) -> None:
+        """Same lane, other signals or new samples (another log or a new decode): swap the curves only."""
+        for curve in view.curves:
+            for item in (curve.curve, curve.dashed, curve.markers):
                 if item is not None:
                     view.plot.removeItem(item)
-        theme = self._theme
-        color = theme.curves[view.entry.color_index % len(theme.curves)]
-        self._label_lane(view.plot, view.label, series, color)
-        view.lane = self._add_curves(view.plot, series, color) if len(series.time) else None
-        view.series = series
+        view.members = plan.members
+        view.curves = self._add_curves(view.plot, plan.members)
+        self._label_lane(view)
 
     def _discard(self, view: _LaneView) -> None:
         plot = view.plot
@@ -1105,23 +1181,35 @@ class GraphPanel(QWidget):
         start = value / SCROLL_UNITS_PER_S
         self.set_x_range(start, start + (high - low))
 
-    def _add_curves(self, plot, series, color: str) -> _Lane:
-        """Items of one lane; :meth:`_refresh_lanes` fills them with what is on screen.
+    def _curve_color(self, entry) -> str:
+        """The colour belongs to the entry, so hiding a lane never recolours the rest."""
+        curves = self._theme.curves
+        return curves[entry.color_index % len(curves)]
+
+    def _add_curves(self, plot, members) -> list[_Curve]:
+        """Items of one lane, one set per signal with samples; :meth:`_refresh_lanes` fills them with
+        what is on screen.
 
         Only the visible slice is ever handed to pyqtgraph: its own downsampling
         bins by index, which can draw a solid hold straight across a gap.
         """
-        gaps = series.gaps()
-        curve = pg.PlotDataItem(stepMode="right", pen=pg.mkPen(color, width=self._line_width))
-        plot.addItem(curve)
-        dashed = None
-        if len(gaps):
-            dashed = pg.PlotDataItem(pen=pg.mkPen(color, width=self._line_width, style=Qt.PenStyle.DashLine))
-            plot.addItem(dashed)
-        markers = pg.PlotDataItem(pen=None, symbol="s", symbolSize=3 + 2 * self._line_width,
-                                  symbolPen=None, symbolBrush=color)
-        plot.addItem(markers)
-        return _Lane(series, gaps, curve, dashed, markers)
+        made = []
+        for entry, series in members:
+            if not len(series.time):
+                continue
+            color = self._curve_color(entry)
+            gaps = series.gaps()
+            curve = pg.PlotDataItem(stepMode="right", pen=pg.mkPen(color, width=self._line_width))
+            plot.addItem(curve)
+            dashed = None
+            if len(gaps):
+                dashed = pg.PlotDataItem(pen=pg.mkPen(color, width=self._line_width, style=Qt.PenStyle.DashLine))
+                plot.addItem(dashed)
+            markers = pg.PlotDataItem(pen=None, symbol="s", symbolSize=3 + 2 * self._line_width,
+                                      symbolPen=None, symbolBrush=color)
+            plot.addItem(markers)
+            made.append(_Curve(entry, series, gaps, curve, dashed, markers))
+        return made
 
     def _refresh_lanes(self, *_args) -> None:
         """Hand every lane the part of its series that is on screen.
@@ -1132,39 +1220,46 @@ class GraphPanel(QWidget):
         if not self._plots:
             return
         low, high = self.x_range()
-        for plot, lane in zip(self._plots, self._lanes):
-            if lane is None:
-                continue
-            width = float(plot.vb.width())
+        for view in self._order:
+            width = float(view.plot.vb.width())
             columns = int(width) if width >= 1 else FALLBACK_COLUMNS
-            times, values = lane.series.time, lane.series.values
-            # Only gaps wide enough to show a dash break the solid curve; narrower ones
-            # are below a pixel or two and stay solid until the user zooms in.
             span = high - low
-            gaps = visible_gaps(times, lane.gaps, low, high, MIN_DASH_PX * span / columns) if span > 0 else lane.gaps
-            lane.curve.setData(*display_path(times, values, gaps, low, high, columns))
-            if lane.dashed is not None:
-                lane.dashed.setData(*gap_path(times, values, gaps))
-            start = int(np.searchsorted(times, low, side="left"))
-            stop = int(np.searchsorted(times, high, side="right"))
-            if self._show_samples and stop > start and (stop - start) * MIN_SAMPLE_SPACING_PX <= width:
-                lane.markers.setData(times[start:stop], values[start:stop])
-            else:
-                lane.markers.setData([], [])
+            for lane in view.curves:
+                times, values = lane.series.time, lane.series.values
+                # Only gaps wide enough to show a dash break the solid curve; narrower ones
+                # are below a pixel or two and stay solid until the user zooms in.
+                gaps = visible_gaps(times, lane.gaps, low, high, MIN_DASH_PX * span / columns) \
+                    if span > 0 else lane.gaps
+                lane.curve.setData(*display_path(times, values, gaps, low, high, columns))
+                if lane.dashed is not None:
+                    lane.dashed.setData(*gap_path(times, values, gaps))
+                start = int(np.searchsorted(times, low, side="left"))
+                stop = int(np.searchsorted(times, high, side="right"))
+                if self._show_samples and stop > start and (stop - start) * MIN_SAMPLE_SPACING_PX <= width:
+                    lane.markers.setData(times[start:stop], values[start:stop])
+                else:
+                    lane.markers.setData([], [])
 
-    def _label_lane(self, plot, label: _LaneLabel, series, color: str) -> None:
-        """Name the lane: its signal horizontally in the top-left corner, the axis left to numbers.
+    def _label_lane(self, view: _LaneView) -> None:
+        """Name the lane: its signals horizontally in the top-left corner, the axis left to numbers.
 
-        The name takes the curve's colour on the plot background, translucent so the curve
-        behind it still shows. The full name and unit stay in the axis tooltip.
+        Each name takes its curve's colour on the plot background, translucent so the curves
+        behind it still show. The full names and units stay in the axis tooltip; a lane that mixes
+        units says so there.
         """
-        axis = plot.getAxis("left")
+        axis = view.plot.getAxis("left")
         axis.setLabel(None)
-        axis.setToolTip(lane_title(series))
+        series_list = [series for _entry, series in view.members]
+        tip = "\n".join(lane_title(series) for series in series_list)
+        units = list(dict.fromkeys(series.unit for series in series_list if series.unit))
+        if len(units) > 1:
+            tip += "\n" + self._binder.tr("Different units in one lane: {units}", units=", ".join(units))
+        axis.setToolTip(tip)
         backdrop = QColor(self._theme.plot_bg)
         backdrop.setAlpha(LABEL_BACKDROP_ALPHA)
-        label.configure(series.ref.signal, color, backdrop)
-        label.fit(plot.vb.width())
+        view.label.configure_parts([(series.ref.signal, self._curve_color(entry)) for entry, series in view.members],
+                                   backdrop)
+        view.label.fit(view.plot.vb.width())
 
     # -- hover ---------------------------------------------------------------------
 
@@ -1323,7 +1418,9 @@ class GraphPanel(QWidget):
         if view is None:
             return None
         seconds = float(view.plot.vb.mapSceneToView(scene_pos).x())
-        return hover_text(view.series, seconds, self._binder.tr)
+        if len(view.members) == 1:
+            return hover_text(view.series, seconds, self._binder.tr)
+        return lane_hover_text([series for _entry, series in view.members], seconds, self._binder.tr)
 
     def _show_hover(self, scene_pos) -> None:
         # A pressed button means a drag (a cursor, the view): the tooltip would only trail it.
@@ -1343,8 +1440,8 @@ class GraphPanel(QWidget):
         if snap:
             # A drag lands on the nearest sample of the lane it happens in; Shift drags freely.
             lane = self._cursors[cursor].index(line)
-            if lane < len(self.series):
-                series = self.series[lane]
+            if lane < len(self._order):
+                series = self._lane_series(self._order[lane])
                 self._dragged_ref = series.ref
                 seconds = self._snap(seconds, series)
         self._syncing = True
@@ -1358,6 +1455,13 @@ class GraphPanel(QWidget):
         self._update_delta()
         if cursor == 0:
             self.cursor_moved.emit(seconds)
+
+    def _lane_series(self, view: _LaneView):
+        """The series a cursor drag in ``view`` snaps to: the selected signal when it is in the lane,
+        else the first one with samples."""
+        series_list = [series for _entry, series in view.members]
+        chosen = next((series for series in series_list if series.ref == self._focus), None)
+        return chosen or next((series for series in series_list if len(series.time)), series_list[0])
 
     def _stepping_series(self):
         """The signal the sample keys walk: the selected one, else the last dragged lane."""
