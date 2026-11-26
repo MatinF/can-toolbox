@@ -92,11 +92,12 @@ class TraceSortController(QObject):
         names = list(self.window.model.source_names)
         generation = self._generation
         rows = np.asarray(base_rows, np.int64)
+        shown = None if present is None else np.asarray(present, bool).copy()
 
         def work(_task):
             from can_toolbox.canlog.trace_sort import sort_positions
 
-            return sort_positions(view, rows, sort, names)
+            return sort_positions(view, rows, sort, names, shown)
 
         worker = Task(work)
         worker.succeeded.connect(lambda order: self._done(worker, generation, view, rows, order))
@@ -108,9 +109,11 @@ class TraceSortController(QObject):
     # -- worker ------------------------------------------------------------------------
 
     def _done(self, worker, generation: int, view, rows, order) -> None:
-        if worker is not self.worker or generation != self._generation or self.window.view is not view:
+        if worker is not self.worker or generation != self._generation:
             return
         self._release(worker)
+        if self.window.view is not view:
+            return
         if len(order) != len(rows):
             return
         self._order = order
@@ -120,6 +123,8 @@ class TraceSortController(QObject):
         if worker is not self.worker or generation != self._generation:
             return
         self._release(worker)
+        self.sort = TraceSort()
+        self._show_indicator()
         self.window._set_status("Cannot sort the trace: {error}", error=message)
 
     def _cancel(self) -> None:

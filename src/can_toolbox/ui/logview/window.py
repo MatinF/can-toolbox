@@ -2506,19 +2506,19 @@ class LogViewerWindow(QMainWindow):
             self._fixed = self.view.fixed_index()
             rows, present = self._fixed.rows_at(self._cursor_ns())
             self.model.set_rows(self.view, rows, present)
-            sort_rows = rows
+            sort_rows, sort_present = rows, present
         else:
             # Every filtered frame, in time order (a sort lists them in its order once it is done, without the
             # marker rows). Nothing here depends on how many there are.
             self._fixed = None
-            sort_rows = self.view.rows
+            sort_rows, sort_present = self.view.rows, None
             natural = self.sort_control.sort.natural
             self.model.set_rows(self.view, sort_rows, markers=self.markers.visible() if natural else ())
             self._select_trace_at_cursor()
         self._stats_dirty = True
         self._refresh_statistics()
         self._show_filter_status()
-        self.sort_control.request(self.view, sort_rows)
+        self.sort_control.request(self.view, sort_rows, sort_present)
 
     def _show_filter_status(self) -> None:
         shown = self.model.top_count()

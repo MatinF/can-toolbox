@@ -35,19 +35,38 @@ class TraceSort:
         return TraceSort(column, False)
 
 
-def sort_positions(view, rows: np.ndarray, sort: TraceSort, source_names: Sequence[str] = ()) -> np.ndarray:
+def sort_positions(
+    view, rows: np.ndarray, sort: TraceSort, source_names: Sequence[str] = (), present: np.ndarray | None = None
+) -> np.ndarray:
     """A stable permutation (int64) of ``0..len(rows)-1`` putting ``rows`` (frame-table rows of ``view``) in ``sort``
     order; equal keys keep their order in ``rows``, also descending. ``natural`` gives ``arange``. ValueError for an
-    unknown column."""
+    unknown column.
+
+    ``present`` (fixed position) marks the rows that show a frame at the cursor; the others have an empty cell in the
+    columns that read the frame (every one but Channel, ID and Name), so they rank below every frame there (first
+    ascending, last descending) and keep their order among themselves."""
     if not isinstance(sort.column, (int, np.integer)) or not TIME <= sort.column <= SOURCE:
         raise ValueError(f"unknown trace column {sort.column!r}")
     rows = np.asarray(rows, np.int64)
     count = len(rows)
     if sort.natural or count < 2:
         return np.arange(count, dtype=np.int64)
+    blank = None
+    if present is not None and sort.column not in (CHANNEL, ID, NAME):
+        shown = np.asarray(present, bool)
+        if len(shown) == count and not shown.all():
+            blank = ~shown
     if sort.column == DATA:
-        return _data_positions(view.frames, rows, sort.descending)
+        if blank is None:
+            return _data_positions(view.frames, rows, sort.descending)
+        keep = np.flatnonzero(~blank)
+        inner = keep[_data_positions(view.frames, rows[keep], sort.descending)] if len(keep) else keep
+        empty = np.flatnonzero(blank)
+        return np.concatenate([inner, empty] if sort.descending else [empty, inner]).astype(np.int64)
     rank = _ranks(view, rows, sort.column, source_names)
+    if blank is not None:
+        rank = rank.copy()
+        rank[blank] = (rank[~blank].min() - 1) if (~blank).any() else 0
     return np.argsort(-rank if sort.descending else rank, kind="stable").astype(np.int64)
 
 

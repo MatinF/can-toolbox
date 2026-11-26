@@ -131,6 +131,27 @@ def test_a_filtered_subset_in_any_order_sorts_by_its_own_positions(column, desce
     assert got.tolist() == (list(range(len(rows))) if sort.natural else _expected(view, rows, column, descending))
 
 
+@pytest.mark.parametrize("descending", [False, True])
+@pytest.mark.parametrize("column", [TIME, DIRECTION, TYPE, DLC, DATA, SOURCE])
+def test_rows_without_a_frame_at_the_cursor_rank_as_empty_cells(column, descending):
+    if column == TIME and not descending:
+        pytest.skip("Time ascending is the natural order: the identity")
+    view = _view()
+    rows = view.rows[:20]
+    present = np.ones(len(rows), bool)
+    present[[2, 5, 6, 13]] = False
+    got = sort_positions(view, rows, TraceSort(column, descending), _SOURCE_NAMES, present).tolist()
+    assert sorted(got) == list(range(len(rows)))
+    blank = [position for position in got if not present[position]]
+    assert blank == [2, 5, 6, 13]  # stable among themselves
+    first = [not present[position] for position in got]
+    assert first == sorted(first, reverse=not descending)  # empty cells first ascending, last descending
+    shown = [position for position in got if present[position]]
+    keep = np.flatnonzero(present)
+    expected = sort_positions(view, rows[keep], TraceSort(column, descending), _SOURCE_NAMES)
+    assert shown == keep[expected].tolist()
+
+
 def test_the_fixture_has_the_cases_the_columns_must_handle():
     view = _view()
     frames = view.frames

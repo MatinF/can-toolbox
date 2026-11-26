@@ -12,7 +12,7 @@ for the procedure.
 
 ### Added
 
-- **Sort the trace.** Click a column header to sort by it, click again to reverse, and click **Time** to return to time order. Equal values keep time order. Fixed position sorts its rows by what they show at cursor 1 and keeps that order while you move the cursor; marker rows show only in time order.
+- **Sort the trace.** Click a column header to sort by it, click again to reverse, and click **Time** to return to time order (slot order in Fixed position). Equal values keep time order. Fixed position sorts its rows by what they show at cursor 1 and keeps that order while you move the cursor; marker rows show only in time order.
 
 - **Markers.** Double-click the strip above the graph (or press **M**) to flag a moment; drag a flag to move it, right-click to edit, lock, hide or delete it, and manage them in the new **Markers** panel (go to, edit name/colour/group/comment, measure Δt between two). **Alt+←/→** jump to the previous/next marker. CANoe global markers in a BLF show up locked, and your own markers are saved in the workspace.
 
@@ -39,7 +39,7 @@ for the procedure.
 
 ### Changed
 
-- **Logs load every channel again; Channels… is gone.** A workspace's old channel choice is ignored and noted in **Log Info**; use the trace channel filter or Export's channel options to narrow down. Assigning a DBC no longer reads a log again.
+- **Logs load every channel again; Channels… is gone.** A workspace's old channel choice is ignored and noted in **Log Info**; use the trace channel filter, then Export's filtered-frames option, to narrow down. Assigning a DBC no longer reads a log again.
 
 - **Statistics opens in two tabs,** **Messages** (the table it always had) and **Channels**.
 
