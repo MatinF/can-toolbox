@@ -9,7 +9,7 @@ import pytest
 pytest.importorskip("PySide6.QtCore")
 import can  # noqa: E402
 from PySide6.QtCore import QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QColor, QFontMetrics  # noqa: E402
+from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from can_toolbox.canlog.refs import SignalRef  # noqa: E402
@@ -308,68 +308,98 @@ def _curve_color(view, theme):
     return QColor(theme.curves[view.entry.color_index % len(theme.curves)])
 
 
-def test_the_signal_name_is_a_horizontal_label_in_the_lane_corner(window):
+def test_the_signal_name_runs_up_the_axis_in_the_signals_colour(window):
     from can_toolbox.ui import theme as app_theme
-    from can_toolbox.ui.graphics import LABEL_BACKDROP_ALPHA
+    from can_toolbox.ui.graph_axis import SignalAxis
 
     _plot(window, RPM)
     graph = window.graph
     view = graph._order[0]
-    plot, label = view.plot, view.label
-    axis = plot.getAxis("left")
-    # The axis keeps its numbers only; the full name and unit stay in its tooltip.
-    assert axis.labelText == "" and not axis.label.isVisible()
-    assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
-    assert label.parentItem() is plot.vb
-    assert label.name == "Rpm" and label.shown == "Rpm"
-    assert 0 < label.pos().x() < 20 and 0 < label.pos().y() < 20  # top-left corner, in pixels
-    assert label.color == _curve_color(view, app_theme.current_theme())
-    assert label.backdrop.alpha() == LABEL_BACKDROP_ALPHA
-    # Pixel-fixed: neither panning nor zooming moves it.
-    before = label.pos()
+    axis = view.plot.getAxis("left")
+    theme = app_theme.current_theme()
+    color = _curve_color(view, theme)
+    assert isinstance(axis, SignalAxis)
+    assert axis.name_text == "Rpm [rpm]" and axis.name_shown == "Rpm [rpm]"
+    assert axis.text_color == color and axis.line_color == color  # numbers and axis line take the colour
+    assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"  # the full name with message and channel
+    assert not axis.is_enum
+
+
+def test_a_long_name_is_elided_to_the_lane_height(window):
+    _plot(window, RPM)
+    axis = window.graph._order[0].plot.getAxis("left")
+    full = "Engine_speed_demand_from_the_transmission_control_unit_and_more_and_more"
+    axis.configure([(full, "#ff0000")], "#ff0000", "#ff0000", None)
+    assert axis.name_text == full
+    assert axis.name_shown != full and axis.name_shown.endswith("…") and full.startswith(axis.name_shown[:-1])
+
+
+def test_a_value_table_lane_shows_its_texts_in_place_of_numbers(window):
+    _plot(window, GEAR)
+    axis = window.graph._order[0].plot.getAxis("left")
+    assert axis.is_enum and axis.name_text == "Gear"
+    values = axis.tickValues(-0.5, 1.5, 200)
+    assert values == [(1.0, [0.0, 1.0])]  # only the table's values, no minor levels
+    assert axis.tickStrings([0.0, 1.0], 1, 1) == ["Park", "Drive"]
+    assert axis.tickStrings([0.5], 1, 1) != ["Park"]  # a value that is not in the table stays a number
+    assert axis.minor_values == []
+
+
+def test_a_numeric_lane_has_minor_ticks_between_the_majors(window):
+    import numpy as np
+
+    _plot(window, RPM)
+    graph = window.graph
     graph.set_x_range(100.0, 140.0)
+    window.show()
+    window.resize(900, 500)
     QApplication.processEvents()
-    assert label.pos() == before
-    # It follows the lane's width.
-    assert label._width == pytest.approx(plot.vb.width(), abs=1)
+    axis = graph._order[0].plot.getAxis("left")
+    graph.grab()  # paints the lanes, which lays the axis ticks out
+    assert axis.minor_values
+    major = axis.tickValues(axis.range[0], axis.range[1], max(axis.height(), 1.0))[0][1]
+    assert not np.isclose(np.asarray(axis.minor_values)[:, None], np.asarray(major)[None, :]).any()
 
 
-def test_the_lane_label_takes_no_mouse_input(window):
-    _plot(window, RPM)
-    label = window.graph._order[0].label
-    assert label.acceptedMouseButtons() == Qt.MouseButton.NoButton
-    assert not label.acceptHoverEvents()
-
-
-def test_a_long_signal_name_shows_in_full_on_a_wide_lane_and_elides_on_a_narrow_one(window):
-    _plot(window, RPM)
-    label = window.graph._order[0].label
-    full = "Engine_speed_demand_from_the_transmission_control_unit"
-    assert QFontMetrics(QApplication.font()).horizontalAdvance(full) > 68  # more than the old axis label had
-    label.configure(full, "red", label.backdrop)
-    label.fit(900)
-    assert label.shown == full
-    label.fit(160)
-    assert label.shown != full and label.shown.endswith("…") and full.startswith(label.shown[:-1])
-    assert label.boundingRect().width() <= 160
-    label.fit(900)
-    assert label.shown == full and label.name == full  # growing the lane brings the name back
-
-
-def test_the_lane_label_backdrop_and_colour_follow_the_theme(window):
+def test_a_one_lane_group_names_its_signals_and_uses_the_theme_colour_for_numbers(window):
     from can_toolbox.ui import theme as app_theme
-    from can_toolbox.ui.graphics import LABEL_BACKDROP_ALPHA
+
+    group = _one_lane_group(window, RPM, GEAR)
+    axis = window.graph._order[0].plot.getAxis("left")
+    theme = app_theme.current_theme()
+    assert axis.name_text == "Rpm, Gear" and not axis.is_enum
+    assert axis.text_color == QColor(theme.plot_fg) and axis.line_color == QColor(theme.plot_fg)
+    assert [text for text, _color in axis.name_parts] == ["Rpm", "Gear"]
+    assert [color for _text, color in axis.name_parts] == [
+        QColor(theme.curves[group.entries[0].color_index]), QColor(theme.curves[group.entries[1].color_index])]
+
+
+def test_every_lane_axis_is_as_wide_as_the_widest_one_needs(window):
+    from can_toolbox.ui.graphics import AXIS_MAX_WIDTH, AXIS_MIN_WIDTH
+
+    _plot(window, RPM)
+    _plot(window, GEAR)
+    graph = window.graph
+    widths = {int(view.plot.getAxis("left").maximumWidth()) for view in graph._order}
+    assert len(widths) == 1 and AXIS_MIN_WIDTH <= widths.pop() <= AXIS_MAX_WIDTH
+    axis = graph._order[1].plot.getAxis("left")
+    long_text = "x" * 200
+    axis.configure([("Gear", "#00ff00")], "#00ff00", "#00ff00", ({0: long_text}, 1.0, 0.0))
+    graph._equalize_axes()
+    assert {int(view.plot.getAxis("left").maximumWidth()) for view in graph._order} == {AXIS_MAX_WIDTH}
+    assert axis.tickStrings([0.0], 1, 1)[0].endswith("…")
+
+
+def test_the_axis_colours_follow_the_theme(window):
+    from can_toolbox.ui import theme as app_theme
 
     _plot(window, RPM)
     graph = window.graph
     for theme in (app_theme.DARK, app_theme.LIGHT):
         graph.apply_theme(theme)
         view = graph._order[0]
-        expected = QColor(theme.plot_bg)
-        expected.setAlpha(LABEL_BACKDROP_ALPHA)
-        assert view.label.backdrop == expected
-        assert view.label.color == _curve_color(view, theme)
-    assert app_theme.DARK.plot_bg != app_theme.LIGHT.plot_bg
+        axis = view.plot.getAxis("left")
+        assert axis.text_color == _curve_color(view, theme) and axis.line_color == _curve_color(view, theme)
 
 
 # -- P1.2 t1 / t2 beside Δt ---------------------------------------------------------------
@@ -568,20 +598,14 @@ def _one_lane_group(window, *refs):
 
 
 def test_a_one_lane_group_draws_its_signals_over_each_other_in_one_lane(window):
-    from can_toolbox.ui import theme as app_theme
 
     group = _one_lane_group(window, RPM, GEAR)
     graph = window.graph
     assert len(graph._plots) == 1 and len(graph._order[0].curves) == 2
     assert graph._order[0].owner is group
     assert [(entry.ref, series.ref) for entry, series in graph.plotted] == [(RPM, RPM), (GEAR, GEAR)]
-    label = graph._order[0].label
-    theme = app_theme.current_theme()
-    assert label.name == "Rpm, Gear" and label.shown == "Rpm, Gear"
-    assert [(text, color) for text, color in label.parts] == [
-        ("Rpm", QColor(theme.curves[group.entries[0].color_index])),
-        ("Gear", QColor(theme.curves[group.entries[1].color_index])),
-    ]
+    axis = graph._order[0].plot.getAxis("left")
+    assert axis.name_text == "Rpm, Gear"
     tip = graph._plots[0].getAxis("left").toolTip().splitlines()
     assert tip == ["Rpm (Engine, CAN 1) [rpm]", "Gear (Engine, CAN 1)"]  # one unit only: no warning
 
@@ -675,18 +699,47 @@ def test_lanes_and_curves_are_capped(app):
     graph.deleteLater()
 
 
-def test_the_lane_label_elides_at_the_end_and_keeps_each_name_in_its_colour(app):
-    from PySide6.QtWidgets import QGraphicsRectItem
+def test_a_sparse_value_table_keeps_the_numbers(window):
+    import numpy as np
 
-    from can_toolbox.ui.graphics import _LaneLabel
+    from can_toolbox.canlog.signals import SignalSeries
+    from can_toolbox.ui.graphics import _table_covers
 
-    parent = QGraphicsRectItem()
-    label = _LaneLabel(parent)
-    label.configure_parts([("Alpha", "#ff0000"), ("Beta", "#00ff00")], QColor("#ffffff"))
-    assert label.name == "Alpha, Beta" and label.shown == "Alpha, Beta"
-    label.fit(label.boundingRect().width() * 0.6)
-    assert label.shown.endswith("…") and label.shown != label.name
-    assert [text for text, _color in label.parts] == ["Alpha", "Beta"]
-    assert label.color == QColor("#ff0000")
-    label.configure("Single", "#0000ff", QColor("#ffffff"))
-    assert label.name == "Single" and label.color == QColor("#0000ff")
+    sparse = SignalSeries(RPM, np.arange(4.0), np.array([0.0, 120.0, 340.0, 800.0]), choices={0: "Init"})
+    assert not _table_covers(sparse)
+    full = SignalSeries(GEAR, np.arange(3.0), np.array([0.0, 1.0, 1.0]), choices={0: "Park", 1: "Drive"})
+    assert _table_covers(full)
+    assert not _table_covers(SignalSeries(GEAR, np.zeros(0), np.zeros(0), choices={0: "Park"}))
+
+
+def test_a_lane_of_large_numbers_gets_a_wider_axis(window):
+    from can_toolbox.ui.graphics import AXIS_MIN_WIDTH
+
+    _plot(window, RPM)
+    axis = window.graph._order[0].plot.getAxis("left")
+    axis.configure([("Big", "#ff0000")], "#ff0000", "#ff0000", None, extremes=(-1234567.891, 4294967295.0))
+    assert axis.required_width() > AXIS_MIN_WIDTH
+
+
+def test_the_rotated_name_is_painted_in_the_signals_colour(window):
+    from can_toolbox.ui import theme as app_theme
+
+    _plot(window, RPM)
+    window.show()
+    window.resize(900, 520)
+    QApplication.processEvents()
+    graph = window.graph
+    view = graph._order[0]
+    image = graph.grab().toImage()
+    color = _curve_color(view, app_theme.current_theme())
+    rect = view.plot.getAxis("left").sceneBoundingRect()
+    origin = graph.canvas.viewport().mapTo(graph, graph.canvas.mapFromScene(rect.topLeft()))
+    corner = graph.canvas.viewport().mapTo(graph, graph.canvas.mapFromScene(rect.bottomRight()))
+    hits = 0
+    for x in range(max(origin.x(), 0), min(origin.x() + 22, image.width())):  # the strip left of the numbers
+        for y in range(max(origin.y(), 0), min(corner.y(), image.height())):
+            pixel = QColor(image.pixel(x, y))
+            if (abs(pixel.red() - color.red()) < 40 and abs(pixel.green() - color.green()) < 40
+                    and abs(pixel.blue() - color.blue()) < 40):
+                hits += 1
+    assert hits > 20

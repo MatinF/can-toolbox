@@ -8,12 +8,11 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFontMetrics, QImage, QKeySequence
+from PySide6.QtCore import QEvent, QMimeData, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
-    QGraphicsItem,
     QLabel,
     QMenu,
     QScrollArea,
@@ -29,6 +28,7 @@ from PySide6.QtWidgets import (
 from can_toolbox.canlog.refs import SignalRef
 from can_toolbox.canlog.workspace import YRange
 from can_toolbox.ui import theme as app_theme
+from can_toolbox.ui.graph_axis import SignalAxis
 from can_toolbox.ui.graph_markers import (
     GRAB_DISTANCE_PX,
     MARKER_BAR_HEIGHT,
@@ -47,7 +47,9 @@ MAX_CURVES_PER_LANE = 16
 DRAG_START_PX = 3
 # One lane: tall enough to read the curve, short enough to stack a few on screen.
 PLOT_HEIGHT = 80
-AXIS_WIDTH = 72
+# Every lane's axis is as wide as the widest one needs (so the time axes line up), between these.
+AXIS_MIN_WIDTH = 90
+AXIS_MAX_WIDTH = 220
 LINE_WIDTHS = (1, 2, 3, 4)
 DEFAULT_LINE_WIDTH = 2
 # The cursor lines keep their own width: a curve and a measurement line are read differently.
@@ -76,11 +78,8 @@ _BAR_EVENTS = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
 # A missed-sample hold is dashed once it is this wide on screen; narrower, no dash
 # would show, and Qt spends seconds dashing thousands of sub-pixel stretches.
 MIN_DASH_PX = 6
-# The signal name in a lane's top-left corner: its distance from the lane edge and its
-# padding; the backdrop is the plot background, this opaque out of 255, so a curve behind
-# it still shows through but the name stays readable.
-LABEL_MARGIN_PX = 4
-LABEL_PADDING_PX = 3
+# The backdrop of a marker label: the plot background, this opaque out of 255, so a curve behind it still
+# shows through but the text stays readable.
 LABEL_BACKDROP_ALPHA = 200
 # Mouse-move events handled per second for the hover tooltip.
 HOVER_RATE_HZ = 30
@@ -215,6 +214,23 @@ def ref_from_mime(data: QMimeData) -> SignalRef | None:
     return refs[0] if refs else None
 
 
+def _extremes(series) -> tuple[float, ...]:
+    """The smallest and largest value of a series, for sizing its axis (nothing when it has no sample)."""
+    values = series.values
+    if not len(values) or np.isnan(values).all():
+        return ()
+    return (float(np.nanmin(values)), float(np.nanmax(values)))
+
+
+def _table_covers(series) -> bool:
+    """Whether a series' value table names every value it takes: only then do texts replace the axis numbers (a
+    sparse table on a continuous signal, such as ``{0: "Init"}``, keeps its numbers)."""
+    if not series.choices or not len(series.values):
+        return False
+    named = {round(raw * series.scale + series.offset, 9) for raw in series.choices}
+    return all(round(float(value), 9) in named for value in np.unique(series.values))
+
+
 def lane_title(series) -> str:
     """The full name of a lane's signal with its unit: what the axis tooltip and the hover show first."""
     return f"{series.ref.label} [{series.unit}]" if series.unit else series.ref.label
@@ -280,115 +296,6 @@ class _DropArea(pg.GraphicsLayoutWidget):
             event.acceptProposedAction()
 
 
-class _LaneLabel(QGraphicsItem):
-    """A signal name in a lane's top-left corner, in pixels: it never moves or scales with the data.
-
-    It is a child of the lane's view box, so it is clipped to the lane, and it takes no mouse
-    input: cursors stay draggable and the lane stays clickable beneath it.
-    """
-
-    def __init__(self, parent) -> None:
-        super().__init__(parent)
-        self.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
-        self.setAcceptHoverEvents(False)
-        self.setPos(LABEL_MARGIN_PX, LABEL_MARGIN_PX)
-        self.setZValue(1e4)
-        self._font = QApplication.font()
-        self._parts: tuple[tuple[str, QColor], ...] = ()
-        self._name = ""
-        self._shown = ""
-        self._backdrop = QColor()
-        self._width = 0.0  # the lane's width in pixels; 0 until it is laid out
-
-    @property
-    def name(self) -> str:
-        """The full text, whatever is shown: the signal name, or the names of a one-lane group joined by commas."""
-        return self._name
-
-    @property
-    def shown(self) -> str:
-        """The text on screen: the name, elided when the lane is too narrow for it."""
-        return self._shown
-
-    @property
-    def color(self) -> QColor:
-        """The colour of the (first) name."""
-        return self._parts[0][1] if self._parts else QColor()
-
-    @property
-    def parts(self) -> tuple[tuple[str, QColor], ...]:
-        """``(name, colour)`` of every signal the label names, in lane order."""
-        return self._parts
-
-    @property
-    def backdrop(self) -> QColor:
-        return self._backdrop
-
-    def configure(self, name: str, color: str, backdrop: QColor) -> None:
-        self.configure_parts([(name, color)], backdrop)
-
-    def configure_parts(self, parts, backdrop: QColor) -> None:
-        """Name several signals side by side, each in its own colour; the end is elided when too long."""
-        self._parts = tuple((text, QColor(color)) for text, color in parts)
-        self._name = ", ".join(text for text, _color in self._parts)
-        self._backdrop = QColor(backdrop)
-        self._elide()
-        self.update()
-
-    def _char_colors(self) -> list[QColor]:
-        """The colour of every character of the full text (a separator takes the colour before it)."""
-        colors: list[QColor] = []
-        for number, (text, color) in enumerate(self._parts):
-            colors.extend([color] * len(text))
-            if number < len(self._parts) - 1:
-                colors.extend([color] * 2)
-        return colors
-
-    def fit(self, width: float) -> None:
-        """The lane is ``width`` pixels wide now: elide on the right only when the name does not fit."""
-        self._width = float(width)
-        self._elide()
-
-    def _elide(self) -> None:
-        text = self._name
-        if self._width >= 1:
-            room = int(self._width) - 2 * (LABEL_MARGIN_PX + LABEL_PADDING_PX)
-            text = QFontMetrics(self._font).elidedText(self._name, Qt.TextElideMode.ElideRight, max(room, 0))
-        if text != self._shown:
-            self.prepareGeometryChange()
-            self._shown = text
-            self.update()
-
-    def boundingRect(self) -> QRectF:
-        metrics = QFontMetrics(self._font)
-        return QRectF(0, 0, metrics.horizontalAdvance(self._shown) + 2 * LABEL_PADDING_PX,
-                      metrics.height() + 2 * LABEL_PADDING_PX)
-
-    def paint(self, painter, _option=None, _widget=None) -> None:
-        if not self._shown:
-            return
-        rect = self.boundingRect()
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(self._backdrop)
-        painter.drawRoundedRect(rect, 3, 3)
-        painter.setFont(self._font)
-        metrics = QFontMetrics(self._font)
-        colors = self._char_colors()
-        x = rect.left() + LABEL_PADDING_PX
-        baseline = rect.top() + LABEL_PADDING_PX + metrics.ascent()
-        start = 0
-        while start < len(self._shown):
-            color = colors[min(start, len(colors) - 1)]
-            stop = start + 1
-            while stop < len(self._shown) and colors[min(stop, len(colors) - 1)] == color:
-                stop += 1
-            run = self._shown[start:stop]
-            painter.setPen(color)
-            painter.drawText(QPointF(x, baseline), run)
-            x += metrics.horizontalAdvance(run)
-            start = stop
-
-
 class _LaneViewBox(pg.ViewBox):
     """A lane's view box: a right click (not a drag) asks the graph for the lane's menu."""
 
@@ -432,7 +339,6 @@ class _LaneView:
     plot: pg.PlotItem
     curves: list[_Curve]
     cursors: tuple[pg.InfiniteLine, pg.InfiniteLine]
-    label: _LaneLabel
     markers: MarkerLines | None = None
     # The Y range the lane was last given (Auto or Fixed); applied again only when it changes.
     y_range: YRange | None = None
@@ -1081,6 +987,7 @@ class GraphPanel(QWidget):
         if [view.plot for view in order] != self._plots or (order and order[0].plot is not self._master):
             self._lay_out(order)
         self._order = order
+        self._equalize_axes()
         self._plots = [view.plot for view in order]
         self._cursors = [[view.cursors[0] for view in order], [view.cursors[1] for view in order]]
         self._update_delta()
@@ -1139,7 +1046,7 @@ class GraphPanel(QWidget):
     def _create_lane(self, plan: LanePlan) -> _LaneView:
         theme = self._theme
         box = _LaneViewBox()
-        plot = pg.PlotItem(viewBox=box)
+        plot = pg.PlotItem(viewBox=box, axisItems={"left": SignalAxis()})
         box.menu_requested.connect(lambda point, owner=plan.owner: self.lane_menu_requested.emit(owner, point))
         plot.showGrid(x=True, y=True, alpha=theme.grid_alpha)
         plot.setMenuEnabled(False)
@@ -1147,16 +1054,13 @@ class GraphPanel(QWidget):
         # The time axis is set by code and the user only: auto-ranging it on every
         # new slice of data would chase its own tail, redrawing until a click.
         plot.vb.disableAutoRange(axis=pg.ViewBox.XAxis)
-        # No title row: the lane is short, so its signal is named inside the lane.
+        # No title row: the lane is short, so its signal is named on its axis.
         plot.setContentsMargins(0, 0, 0, 0)
         plot.layout.setContentsMargins(0, 0, 0, 0)
-        plot.getAxis("left").setWidth(AXIS_WIDTH)
-        for edge in ("left", "bottom"):
-            axis = plot.getAxis(edge)
-            axis.setTextPen(theme.plot_fg)
-            axis.setPen(theme.plot_fg)
-        label = _LaneLabel(plot.vb)
-        plot.vb.sigResized.connect(lambda *_args, owner=plot, item=label: item.fit(owner.vb.width()))
+        plot.getAxis("left").setWidth(AXIS_MIN_WIDTH)
+        bottom = plot.getAxis("bottom")
+        bottom.setTextPen(theme.plot_fg)
+        bottom.setPen(theme.plot_fg)
         self._apply_limits(plot)
         curves = self._add_curves(plot, plan.members)
         lines = []
@@ -1174,7 +1078,7 @@ class GraphPanel(QWidget):
         marker_lines = MarkerLines(QColor(theme.marker))
         marker_lines.set_marks(self._display_marks(), QColor(theme.marker))
         plot.addItem(marker_lines, ignoreBounds=True)
-        view = _LaneView(plan.owner, plan.members, plot, curves, (lines[0], lines[1]), label, marker_lines)
+        view = _LaneView(plan.owner, plan.members, plot, curves, (lines[0], lines[1]), marker_lines)
         self._label_lane(view)
         return view
 
@@ -1299,30 +1203,45 @@ class GraphPanel(QWidget):
                     lane.markers.setData([], [])
 
     def _label_lane(self, view: _LaneView) -> None:
-        """Name the lane: its signals horizontally in the top-left corner, the axis left to numbers.
+        """Name the lane on its axis, as CANoe does: the signal name and unit run up the left edge in the signal's
+        colour, which the numbers and the axis line take too; a value-table signal shows its texts instead of numbers.
 
-        Each name takes its curve's colour on the plot background, translucent so the curves
-        behind it still show. The full names and units stay in the axis tooltip; a lane that mixes
-        units says so there.
+        A one-lane group names its signals side by side, each in its own colour, and keeps the theme's colour for
+        the numbers. The full names and units stay in the axis tooltip; a lane that mixes units says so there.
         """
         axis = view.plot.getAxis("left")
-        axis.setLabel(None)
         series_list = [series for _entry, series in view.members]
         tip = "\n".join(lane_title(series) for series in series_list)
         units = list(dict.fromkeys(series.unit for series in series_list if series.unit))
         if len(units) > 1:
             tip += "\n" + self._binder.tr("Different units in one lane: {units}", units=", ".join(units))
         axis.setToolTip(tip)
-        backdrop = QColor(self._theme.plot_bg)
-        backdrop.setAlpha(LABEL_BACKDROP_ALPHA)
-        view.label.configure_parts([(series.ref.signal, self._curve_color(entry)) for entry, series in view.members],
-                                   backdrop)
-        view.label.fit(view.plot.vb.width())
+        if len(view.members) == 1:
+            entry, series = view.members[0]
+            color = self._curve_color(entry)
+            name = f"{series.ref.signal} [{series.unit}]" if series.unit else series.ref.signal
+            enum = (series.choices, series.scale, series.offset) if _table_covers(series) else None
+            axis.configure([(name, color)], color, color, enum, self._theme.plot_fg, _extremes(series))
+        else:
+            parts = [(series.ref.signal, self._curve_color(entry)) for entry, series in view.members]
+            extremes = [value for _entry, series in view.members for value in _extremes(series)]
+            axis.configure(parts, self._theme.plot_fg, self._theme.plot_fg, None, extremes=extremes)
+
+    def _equalize_axes(self) -> None:
+        """Give every lane's axis the same width, the widest any needs: the lanes' time axes then line up."""
+        if not self._order:
+            return
+        wanted = max(view.plot.getAxis("left").required_width() for view in self._order)
+        width = max(AXIS_MIN_WIDTH, min(AXIS_MAX_WIDTH, wanted))
+        for view in self._order:
+            axis = view.plot.getAxis("left")
+            if int(axis.maximumWidth()) != width:
+                axis.setWidth(width)
 
     # -- hover ---------------------------------------------------------------------
 
     def _make_bar(self) -> MarkerBar:
-        return MarkerBar(AXIS_WIDTH, *self._marker_colors())
+        return MarkerBar(AXIS_MIN_WIDTH, *self._marker_colors())
 
     def eventFilter(self, watched, event) -> bool:
         """The mouse on the marker strip: its clicks and drags are read here, before the scene sees them."""

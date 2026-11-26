@@ -39,6 +39,7 @@ for the procedure.
 
 ### Changed
 
+- **Each lane's Y axis reads like CANoe.** The signal name and unit run up the left edge in the signal's colour, which the numbers and the axis line take too; a signal with a value table shows its texts (`Drive - D`) in place of numbers, and short minor ticks sit between the labels. A one-lane group names its signals side by side. The horizontal name in the lane corner is gone; every lane's axis now has the same width so the time axes line up.
 - **A workspace opens even when its logs are gone.** Everything else is restored; the Logs tab lists the missing logs as **Not found** (or **Cannot read**), and **Locate…** points one at its new file with the offset, mapping and tick it had. Saving keeps them.
 - **MF4 bus logging files open many times faster.** They are read column by column instead of frame by frame (22 times faster on a 200,000-frame file, same result). LIN and other non-CAN objects in them are counted in **Log Info** instead of being skipped silently.
 - **Logs load every channel again; Channels… is gone.** A workspace's old channel choice is ignored and noted in **Log Info**; use the trace channel filter, then Export's filtered-frames option, to narrow down. Assigning a DBC no longer reads a log again.
