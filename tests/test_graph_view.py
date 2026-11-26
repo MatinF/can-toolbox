@@ -336,7 +336,6 @@ def test_a_long_name_is_elided_to_the_lane_height(window):
 
 def test_a_value_table_lane_shows_its_texts_in_place_of_numbers(window):
     _plot(window, GEAR)
-    window.graph.set_y_range_of_lane(0, -0.5, 1.5) if hasattr(window.graph, "set_y_range_of_lane") else None
     axis = window.graph._order[0].plot.getAxis("left")
     assert axis.is_enum and axis.name_text == "Gear"
     values = axis.tickValues(-0.5, 1.5, 200)
@@ -698,3 +697,49 @@ def test_lanes_and_curves_are_capped(app):
     graph.show_lanes([])
     assert not graph._plots and not graph.series
     graph.deleteLater()
+
+
+def test_a_sparse_value_table_keeps_the_numbers(window):
+    import numpy as np
+
+    from can_toolbox.canlog.signals import SignalSeries
+    from can_toolbox.ui.graphics import _table_covers
+
+    sparse = SignalSeries(RPM, np.arange(4.0), np.array([0.0, 120.0, 340.0, 800.0]), choices={0: "Init"})
+    assert not _table_covers(sparse)
+    full = SignalSeries(GEAR, np.arange(3.0), np.array([0.0, 1.0, 1.0]), choices={0: "Park", 1: "Drive"})
+    assert _table_covers(full)
+    assert not _table_covers(SignalSeries(GEAR, np.zeros(0), np.zeros(0), choices={0: "Park"}))
+
+
+def test_a_lane_of_large_numbers_gets_a_wider_axis(window):
+    from can_toolbox.ui.graphics import AXIS_MIN_WIDTH
+
+    _plot(window, RPM)
+    axis = window.graph._order[0].plot.getAxis("left")
+    axis.configure([("Big", "#ff0000")], "#ff0000", "#ff0000", None, extremes=(-1234567.891, 4294967295.0))
+    assert axis.required_width() > AXIS_MIN_WIDTH
+
+
+def test_the_rotated_name_is_painted_in_the_signals_colour(window):
+    from can_toolbox.ui import theme as app_theme
+
+    _plot(window, RPM)
+    window.show()
+    window.resize(900, 520)
+    QApplication.processEvents()
+    graph = window.graph
+    view = graph._order[0]
+    image = graph.grab().toImage()
+    color = _curve_color(view, app_theme.current_theme())
+    rect = view.plot.getAxis("left").sceneBoundingRect()
+    origin = graph.canvas.viewport().mapTo(graph, graph.canvas.mapFromScene(rect.topLeft()))
+    corner = graph.canvas.viewport().mapTo(graph, graph.canvas.mapFromScene(rect.bottomRight()))
+    hits = 0
+    for x in range(max(origin.x(), 0), min(origin.x() + 22, image.width())):  # the strip left of the numbers
+        for y in range(max(origin.y(), 0), min(corner.y(), image.height())):
+            pixel = QColor(image.pixel(x, y))
+            if (abs(pixel.red() - color.red()) < 40 and abs(pixel.green() - color.green()) < 40
+                    and abs(pixel.blue() - color.blue()) < 40):
+                hits += 1
+    assert hits > 20

@@ -214,6 +214,23 @@ def ref_from_mime(data: QMimeData) -> SignalRef | None:
     return refs[0] if refs else None
 
 
+def _extremes(series) -> tuple[float, ...]:
+    """The smallest and largest value of a series, for sizing its axis (nothing when it has no sample)."""
+    values = series.values
+    if not len(values) or np.isnan(values).all():
+        return ()
+    return (float(np.nanmin(values)), float(np.nanmax(values)))
+
+
+def _table_covers(series) -> bool:
+    """Whether a series' value table names every value it takes: only then do texts replace the axis numbers (a
+    sparse table on a continuous signal, such as ``{0: "Init"}``, keeps its numbers)."""
+    if not series.choices or not len(series.values):
+        return False
+    named = {round(raw * series.scale + series.offset, 9) for raw in series.choices}
+    return all(round(float(value), 9) in named for value in np.unique(series.values))
+
+
 def lane_title(series) -> str:
     """The full name of a lane's signal with its unit: what the axis tooltip and the hover show first."""
     return f"{series.ref.label} [{series.unit}]" if series.unit else series.ref.label
@@ -1037,7 +1054,7 @@ class GraphPanel(QWidget):
         # The time axis is set by code and the user only: auto-ranging it on every
         # new slice of data would chase its own tail, redrawing until a click.
         plot.vb.disableAutoRange(axis=pg.ViewBox.XAxis)
-        # No title row: the lane is short, so its signal is named inside the lane.
+        # No title row: the lane is short, so its signal is named on its axis.
         plot.setContentsMargins(0, 0, 0, 0)
         plot.layout.setContentsMargins(0, 0, 0, 0)
         plot.getAxis("left").setWidth(AXIS_MIN_WIDTH)
@@ -1203,11 +1220,12 @@ class GraphPanel(QWidget):
             entry, series = view.members[0]
             color = self._curve_color(entry)
             name = f"{series.ref.signal} [{series.unit}]" if series.unit else series.ref.signal
-            enum = (series.choices, series.scale, series.offset) if series.choices else None
-            axis.configure([(name, color)], color, color, enum)
+            enum = (series.choices, series.scale, series.offset) if _table_covers(series) else None
+            axis.configure([(name, color)], color, color, enum, self._theme.plot_fg, _extremes(series))
         else:
             parts = [(series.ref.signal, self._curve_color(entry)) for entry, series in view.members]
-            axis.configure(parts, self._theme.plot_fg, self._theme.plot_fg, None)
+            extremes = [value for _entry, series in view.members for value in _extremes(series)]
+            axis.configure(parts, self._theme.plot_fg, self._theme.plot_fg, None, extremes=extremes)
 
     def _equalize_axes(self) -> None:
         """Give every lane's axis the same width, the widest any needs: the lanes' time axes then line up."""

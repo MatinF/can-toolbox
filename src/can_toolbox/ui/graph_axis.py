@@ -30,14 +30,20 @@ class SignalAxis(pg.AxisItem):
         self._enum: tuple[dict[int, str], float, float] | None = None
         self._texts: dict[float, str] = {}
         self._minor: list[float] = []
+        self._numbers: tuple[str, ...] = ()
+        self._major_step = 0.0
         self.setStyle(tickTextOffset=4)
 
     # -- what the axis shows ----------------------------------------------------------
 
     def configure(self, parts: Sequence[tuple[str, str]], text_color: str, line_color: str,
-                  enum: tuple[dict[int, str], float, float] | None) -> None:
+                  enum: tuple[dict[int, str], float, float] | None, grid_color: str | None = None,
+                  extremes: Sequence[float] = ()) -> None:
         """``parts``: (name, colour) of every signal of the lane; the numbers use ``text_color``, the axis line and
-        the minor ticks ``line_color``; ``enum`` = (value table, scale, offset) when texts replace the numbers."""
+        the minor ticks ``line_color``; ``enum`` = (value table, scale, offset) when texts replace the numbers.
+        ``grid_color`` colours the horizontal grid lines (else they follow the axis line); ``extremes`` are values
+        the lane's numbers can reach, so the axis is wide enough for them."""
+        self._numbers = tuple(f"{value:g}" for value in extremes)
         self._parts = tuple((text, QColor(color)) for text, color in parts)
         self._text_color, self._line_color = QColor(text_color), QColor(line_color)
         self._enum = enum if enum and enum[0] else None
@@ -47,6 +53,10 @@ class SignalAxis(pg.AxisItem):
             self._texts = {round(raw * scale + offset, 9): str(text) for raw, text in choices.items()}
         self.setTextPen(self._text_color)
         self.setPen(QPen(self._line_color))
+        if grid_color:
+            self.setTickPen(QPen(QColor(grid_color)))
+        else:
+            self.setTickPen()
         self.update()
 
     @property
@@ -81,9 +91,10 @@ class SignalAxis(pg.AxisItem):
         return list(self._minor)
 
     def required_width(self) -> int:
-        """The width this axis wants: the name strip, the tick marks and the widest value-table text (or a number)."""
+        """The width this axis wants: the name strip, the tick marks and the widest value-table text or number."""
         metrics = QFontMetrics(self._font())
-        widest = max((metrics.horizontalAdvance(text) for text in self._texts.values()), default=0)
+        texts = [*self._texts.values(), *self._numbers]
+        widest = max((metrics.horizontalAdvance(text) for text in texts), default=0)
         return self._strip() + TICK_ROOM_PX + widest
 
     # -- layout ---------------------------------------------------------------------------
@@ -105,11 +116,13 @@ class SignalAxis(pg.AxisItem):
         with none in view the lane falls back to numbers.
         """
         levels = super().tickValues(minVal, maxVal, size)[:1]
+        self._major_step = float(levels[0][0] or 0.0) if levels else 0.0
         if self._enum is not None and maxVal > minVal and size > 0:
             choices, scale, offset = self._enum
             height = QFontMetrics(self._font()).height()
             shown = enum_ticks(choices, scale, offset, minVal, maxVal, size / (maxVal - minVal), height + 2)
             if shown:
+                self._major_step = 0.0
                 return [(1.0, [value for value, _text in shown])]
         return levels
 
@@ -131,10 +144,7 @@ class SignalAxis(pg.AxisItem):
         axis_spec, ticks, texts = specs
         if self._enum is not None or self.range[1] <= self.range[0]:
             return specs
-        major = self.tickValues(self.range[0], self.range[1], max(self.height(), 1.0))
-        if not major or len(major[0][1]) < 1:
-            return specs
-        step = major[0][0] or 0.0
+        step = self._major_step  # the spacing the numbers of this very layout used
         if step <= 0:
             return specs
         self._minor = [float(value) for value in minor_ticks(self.range[0], self.range[1], step)]
@@ -158,7 +168,7 @@ class SignalAxis(pg.AxisItem):
         font = self._font()
         painter.setFont(font)
         metrics = QFontMetrics(font)
-        rect = self.boundingRect()
+        rect = self.mapRectFromParent(self.geometry())
         # Run the text up the left edge: rotate −90° about the strip's bottom-left, so it reads from the bottom.
         painter.translate(rect.left(), rect.bottom() - NAME_PAD_PX)
         painter.rotate(-90)
