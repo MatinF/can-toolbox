@@ -25,7 +25,7 @@ from can_toolbox.canlog.table import (
 
 SUPPORTED_SUFFIXES = (".blf", ".asc", ".mf4", ".trc", ".log", ".csv")
 # What ``LogFile.format`` reports per suffix; BLF and CSV are named by their readers.
-_FORMAT_NAMES = {".asc": "ASC", ".mf4": "MF4", ".trc": "TRC", ".log": "candump"}
+_FORMAT_NAMES = {".asc": "ASC", ".trc": "TRC", ".log": "candump"}
 # "can0", "vcan1", "slcan2": the bus number the interface name ends with.
 _TRAILING_NUMBER = re.compile(r"(\d+)$")
 
@@ -126,6 +126,11 @@ def _read(path, suffix, progress, cancel):
             warnings.append(f"Ignored {info.trailing_bytes} bytes of an incomplete last object")
         markers = tuple(sorted(info.markers, key=lambda marker: marker.time_ns))
         return frames, "BLF", tuple(warnings), markers
+    if suffix == ".mf4":
+        from can_toolbox.canlog.mf4 import read_mf4
+
+        frames, warnings = read_mf4(path, progress=progress, cancel=cancel)
+        return frames, "MF4", warnings, ()
     if suffix == ".csv":
         from can_toolbox.canlog.csv_log import is_python_can_csv, read_csv
 
@@ -135,8 +140,7 @@ def _read(path, suffix, progress, cancel):
             frames = read_csv(path, progress=progress, cancel=cancel)
         format_name = "CSV"
     else:
-        # python-can parses ASC text, ASAM MDF4 bus logging (through asammdf),
-        # PEAK TRC traces and candump logs.
+        # python-can parses ASC text, PEAK TRC traces and candump logs.
         frames = read_with_python_can(path, progress=progress, cancel=cancel)
         format_name = _FORMAT_NAMES[suffix]
     return frames, format_name, (), ()
