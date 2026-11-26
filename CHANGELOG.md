@@ -24,6 +24,8 @@ for the procedure.
 
 - **Signal condition filter** in the trace: type `EngSpeed > 3000` or `GearLock == "LOCKED"` in the new field of the filter bar (combine with `and`, `or`, `not` and brackets; prefix `CAN2::` or `Message.` to pick one signal) and press Enter. Only frames that carry the signal and meet the condition stay; errors are shown at the field, and the condition is saved in the workspace.
 
+- **Bitrates** per channel (**Measurement → Bitrates…**, also a button in **Channels…**). A DBC that carries the database attributes `Baudrate` / `BaudrateCANFD` supplies them; what you type wins, and an empty cell falls back to the DBC. A DBC value outside 10–1000 kbit/s (10–15000 for the data phase) is ignored and explained in **Log Info**. Workspaces store the bitrates you typed.
+
 - **Drag from the trace to the graph.** Drag a message row onto the graph or the signal list to plot all its signals in a group named after the message; drag a signal row to plot that signal. Press on an already selected row to start the drag (pressing on another row still selects as before).
 
 - **One-lane groups:** right-click a group → **Layout → One Lane** to draw its signals over each other on one shared Y axis (a `≡` marks the group). Each name in the lane's corner keeps its curve's colour, the hover tooltip lists every signal, and cursors and **Fit Y** work per lane. A lane draws at most 16 signals, and a lane that mixes units says so in its axis tooltip.

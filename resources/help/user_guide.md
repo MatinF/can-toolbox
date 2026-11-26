@@ -156,6 +156,15 @@ frames of two channels that land on the same number is reported in **Log Info**.
 reads *Channel mappings active* while an enabled log uses a set that moves a channel. Deleting a
 set that logs use shows them as logged again; renaming it updates them. Workspaces store the sets.
 
+### Bitrates
+
+**Measurement → Bitrates…** (or **Bitrates…** in **Channels…**) lists the channels of the log on screen with a
+**Nominal** and a **Data** bitrate in kbit/s; the data bitrate is the CAN FD data phase. They are what the estimated
+bus load is computed from. A DBC that carries the database attributes `Baudrate` and `BaudrateCANFD` supplies them
+without typing (the **From** column names the DBC); a value you type wins, and an empty cell uses the DBC again.
+A channel without any bitrate gets no bus load, never a guess, and a DBC value outside 10–1000 kbit/s (10–15000
+for data) is ignored and explained in **Log Info**. Workspaces store the bitrates you typed.
+
 ## Export
 
 **Export…** works on the log that is open and writes every selected format from the same cut.

@@ -8,6 +8,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from can_toolbox.canlog.bitrate import Bitrate
 from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair, validate_sets
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MAX_MARKERS, Marker, MarkerSet
@@ -128,6 +129,8 @@ class Workspace:
     sources: tuple[SourceEntry, ...] = ()
     merge_mode: str = "date_time"
     mapping_sets: tuple[ChannelMapSet, ...] = ()
+    # The bitrates the user typed per channel, for the bus-load estimate (a DBC's own are read from the DBC).
+    bitrates: tuple[tuple[int, Bitrate], ...] = ()
     dbcs: tuple[tuple[str, int], ...] = ()
     filter: str = ""
     channel: int = 0
@@ -317,6 +320,10 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
                 for source in workspace.sources
             ],
             "mapping_sets": [_mapping_data(mapping) for mapping in workspace.mapping_sets],
+            "bitrates": [
+                {"channel": channel, "nominal": bitrate.nominal, "data": bitrate.data}
+                for channel, bitrate in workspace.bitrates
+            ],
         },
         "dbcs": [{"path": _portable(dbc, base), "channel": channel} for dbc, channel in workspace.dbcs],
         "trace": {
@@ -404,6 +411,24 @@ def _read_measurement(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], 
     return tuple(sources), merge_mode, sets, tuple(notes)
 
 
+def _read_bitrates(data: dict) -> tuple[tuple[int, Bitrate], ...]:
+    """The ``measurement.bitrates`` list; a file without it has none. BitrateError (a ValueError) for a bad value."""
+    items = data.get("measurement", {}).get("bitrates", [])
+    if not isinstance(items, list):
+        raise TypeError("the bitrates must be an array")
+    result: list[tuple[int, Bitrate]] = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise TypeError("a bitrate must be an object")
+        channel = _whole_number(item["channel"], "a bitrate channel")
+        if channel < 0 or channel in {number for number, _ in result}:
+            raise ValueError(f"channel {channel} has no bitrate of its own or is listed twice")
+        data_rate = item.get("data")
+        result.append((channel, Bitrate(_whole_number(item["nominal"], "a nominal bitrate"),
+                                        None if data_rate is None else _whole_number(data_rate, "a data bitrate"))))
+    return tuple(sorted(result, key=lambda entry: entry[0]))
+
+
 def _read_old_logs(data: dict, base: Path) -> tuple[SourceEntry, ...]:
     """Versions 1-5: ``logs`` (or the single ``log``), the ``active`` one and per-log ``channels``."""
     # Version 1 and 2 hold a single log; version 3 holds a list.
@@ -457,6 +482,7 @@ def load_workspace(path: Path) -> Workspace:
             sources=sources,
             merge_mode=merge_mode,
             mapping_sets=mapping_sets,
+            bitrates=_read_bitrates(data) if int(data.get("version", 0)) >= 6 else (),
             dbcs=tuple((_resolve(str(item["path"]), base), int(item.get("channel", 0))) for item in data.get("dbcs", [])),
             filter=str(trace.get("filter", "")),
             filter_regex=bool(trace.get("filter_regex", False)),

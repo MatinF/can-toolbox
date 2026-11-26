@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from can_toolbox.canlog.bitrate import Bitrate, resolve_bitrates
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
@@ -166,6 +167,8 @@ class LogViewerWindow(QMainWindow):
         # The workspace file opened or saved in this session, and what it held then (see is_dirty).
         self._workspace_path: Path | None = None
         self._saved_workspace = None
+        # The bus bitrate the user typed per channel; a DBC's own are read from the DBC (effective_bitrates).
+        self.bitrates: dict[int, Bitrate] = {}
         self._engine_log: list[str] = []
         self._status: tuple[str, dict] = ("Open a BLF, ASC or MF4 log.", {})
         self._restored_layout = False
@@ -271,6 +274,7 @@ class LogViewerWindow(QMainWindow):
         self.save_workspace_action = self._action("Save Workspace…", "Ctrl+S")
         self.quit_action = self._action("Quit", "Ctrl+Q")
         self.channel_mapping_action = self._action("Channel Mapping…")
+        self.bitrates_action = self._action("Bitrates…")
         self.merge_date_time_action = self._action("Merge by Date/Time", checkable=True)
         self.merge_timestamp_action = self._action("Merge by Time Stamp Only", checkable=True)
         self.merge_date_time_action.setChecked(True)
@@ -463,6 +467,7 @@ class LogViewerWindow(QMainWindow):
         self.measurement_menu.addAction(self.add_folder_action)
         self.measurement_menu.addSeparator()
         self.measurement_menu.addAction(self.channel_mapping_action)
+        self.measurement_menu.addAction(self.bitrates_action)
 
     def _build_display_menu(self) -> None:
         """Hex or decimal IDs and data bytes, symbolic or numeric signal values: one choice each."""
@@ -515,6 +520,7 @@ class LogViewerWindow(QMainWindow):
         self.save_workspace_action.triggered.connect(self._save_workspace_as)
         self.quit_action.triggered.connect(self.close)
         self.channel_mapping_action.triggered.connect(self.edit_channel_mappings)
+        self.bitrates_action.triggered.connect(self.edit_bitrates)
         self.cancel_button.clicked.connect(self._cancel_load)
         self.filters.filter_changed.connect(self._apply_filter)
         self.filters.mode_changed.connect(self._apply_filter)
@@ -856,6 +862,7 @@ class LogViewerWindow(QMainWindow):
         self.reload_action.setEnabled(not busy and bool(self.log_path) and Path(self.log_path).is_file())
         self.dbc_action.setEnabled(not busy)
         self.channel_mapping_action.setEnabled(not busy)
+        self.bitrates_action.setEnabled(loaded and not busy)
         self.export_action.setEnabled(loaded and not busy)
         self.export_selection_action.setEnabled(loaded and not busy)
         self.new_workspace_action.setEnabled(not busy)
@@ -1344,7 +1351,7 @@ class LogViewerWindow(QMainWindow):
             counts = shown
             loaded = None if loaded is None else frozenset(mapping.destination(c) if c else 0 for c in loaded)
         dialog = ChannelDialog(self, self._binder, entry.name, counts, loaded,
-                               default_channels(self.dbc_assignments), logged_as)
+                               default_channels(self.dbc_assignments), logged_as, on_bitrates=self.edit_bitrates)
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return
@@ -1377,6 +1384,51 @@ class LogViewerWindow(QMainWindow):
         self._requested_mapping[key] = name
         self._rebuild_paths.add(key)
         self.open_logs([entry.path])
+
+    def bus_channels(self) -> list[int]:
+        """The channels (as shown) of the frames on screen, 0 ("no channel") included."""
+        view = self.view
+        if view is None:
+            return []
+        import numpy as np
+
+        return np.unique(view.frames.channel).tolist()
+
+    def effective_bitrates(self) -> dict[int, Bitrate]:
+        """The bitrate of every channel that has one: the user's, else the DBC's."""
+        view = self.view
+        if view is None:
+            return {}
+        return resolve_bitrates(self.bus_channels(), self.bitrates, view.database.bitrates)
+
+    def edit_bitrates(self) -> None:
+        """Measurement → Bitrates…: ask for the bus bitrate of every channel on screen."""
+        if self.view is None or self.is_busy():
+            return
+        from can_toolbox.ui.logview.bitrate_dialog import BitrateDialog
+
+        channels = self.bus_channels()
+        declared = resolve_bitrates(channels, {}, self.view.database.bitrates)
+        dialog = BitrateDialog(self, self._binder, channels, self.bitrates, declared)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            chosen = dialog.bitrates()
+        finally:
+            dialog.deleteLater()
+        self.set_bitrates(chosen)
+
+    def set_bitrates(self, bitrates: dict[int, Bitrate]) -> None:
+        """Replace the bitrates typed by the user (channels not on screen keep theirs)."""
+        shown = set(self.bus_channels())
+        kept = {channel: bitrate for channel, bitrate in self.bitrates.items() if channel not in shown}
+        new = {**kept, **bitrates}
+        if new != self.bitrates:
+            self.bitrates = new
+            self._bitrates_changed()
+
+    def _bitrates_changed(self) -> None:
+        """What depends on the bitrates is shown again with the new ones."""
 
     def edit_channel_mappings(self) -> None:
         """Open the Channel Mapping dialog and apply what it returns to the open logs."""
@@ -2006,6 +2058,8 @@ class LogViewerWindow(QMainWindow):
         lines += [f"[!] {warning}" for warning in view.log.warnings]
         lines += [f"[!] {text}" for _kind, text in self.merge_notes()]
         lines += [f"[DBC] {error}" for error in view.database.errors]
+        lines += [f"[!] {item.path}: {item.note}; " + self._tr("enter it in Measurement → Bitrates…")
+                  for item in view.database.bitrates if item.note]
         lines += self._session_notes
         self.info.setPlainText("\n".join(lines))
 
@@ -2182,6 +2236,7 @@ class LogViewerWindow(QMainWindow):
             ) + tuple(source for source in self._missing_sources if self.logs.find(source.path) is None),
             merge_mode=self.logs.merge_mode,
             mapping_sets=tuple(self.logs.mapping_sets),
+            bitrates=tuple(sorted(self.bitrates.items())),
             dbcs=tuple(self.dbc_assignments),
             filter=self.filters.filter_input.text(),
             channel=int(self.filters.channel_input.currentData() or 0),
@@ -2285,6 +2340,7 @@ class LogViewerWindow(QMainWindow):
         self.dbc_assignments = []
         self._save_assignments()
         self.channel_choices = {}
+        self.bitrates = {}
         self.filters.restore_display_modes("fixed", "relative")
         self._set_display(TraceDisplay())
         self.filters.restore_filters("", 0, "all", True, False)
@@ -2379,6 +2435,7 @@ class LogViewerWindow(QMainWindow):
             self._set_status("Not found: {paths}", paths=", ".join(source.path for source in missing))
         self.logs.merge_mode = workspace.merge_mode
         self.logs.mapping_sets = list(workspace.mapping_sets)
+        self.bitrates = dict(workspace.bitrates)
         self.open_logs([source.path for source in present])
 
     def _apply_workspace(self, workspace) -> None:

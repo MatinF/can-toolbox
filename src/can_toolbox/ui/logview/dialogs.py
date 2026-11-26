@@ -253,9 +253,10 @@ class ChannelDialog(QDialog):
 
     def __init__(self, parent, binder: TextBinder, name: str, counts: dict[int, int],
                  loaded: frozenset[int] | None, default: frozenset[int] | None,
-                 logged_as: dict[int, tuple[int, ...]] | None = None) -> None:
+                 logged_as: dict[int, tuple[int, ...]] | None = None, on_bitrates=None) -> None:
         """``counts`` and ``loaded`` are destination channels; ``logged_as`` says which logged channels a
-        channel mapping moved onto a destination that differs from them."""
+        channel mapping moved onto a destination that differs from them. ``on_bitrates`` opens the Bitrates
+        dialog from the button next to them (no button without it)."""
         super().__init__(parent)
         self._tr = binder.tr
         self._default = default
@@ -283,6 +284,11 @@ class ChannelDialog(QDialog):
         row.addWidget(self.default_button)
         row.addWidget(self.all_button)
         row.addStretch()
+        self.bitrates_button = None
+        if on_bitrates is not None:
+            self.bitrates_button = QPushButton(self._tr("Bitrates…"))
+            self.bitrates_button.clicked.connect(lambda: on_bitrates())
+            row.addWidget(self.bitrates_button)
         layout.addLayout(row)
         self.error_label = QLabel()
         self.error_label.setObjectName("errorLabel")

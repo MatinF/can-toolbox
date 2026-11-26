@@ -148,6 +148,15 @@ ghi (`CAN 3 (ghi ở 1)`); log có frame của hai channel dồn vào cùng mộ
 Info**. Thanh trạng thái hiện *Channel mapping đang bật* khi log đang bật dùng bộ có đổi channel.
 Xóa bộ đang dùng thì các log hiện lại như đã ghi; đổi tên thì log theo tên mới. Workspace lưu các bộ.
 
+### Bitrate
+
+**Measurement → Bitrate…** (hoặc **Bitrate…** trong **Channel…**) liệt kê channel của log đang xem với bitrate
+**Nominal** và **Data** tính bằng kbit/s; data là pha dữ liệu của CAN FD. Đây là cơ sở để ước tính bus load. DBC có
+thuộc tính database `Baudrate` và `BaudrateCANFD` sẽ cấp sẵn giá trị (cột **Nguồn** cho biết DBC nào); giá trị bạn nhập
+được ưu tiên, ô trống thì dùng lại DBC. Channel không có bitrate thì không có bus load, không bao giờ đoán, và giá trị
+DBC ngoài khoảng 10–1000 kbit/s (10–15000 cho data) bị bỏ qua và giải thích trong **Log Info**. Workspace lưu các
+bitrate bạn đã nhập.
+
 ## Export
 
 **Export…** làm việc trên log đang mở và ghi mọi định dạng đã chọn từ cùng một lát cắt.
