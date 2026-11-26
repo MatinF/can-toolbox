@@ -452,3 +452,31 @@ def test_a_y_range_that_is_not_an_object_is_a_workspace_error(tmp_path):
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(WorkspaceError):
         load_workspace(path)
+
+
+def test_bitrates_round_trip_and_bad_ones_are_workspace_errors(tmp_path):
+    from can_toolbox.canlog.bitrate import Bitrate
+
+    path = tmp_path / "w.cantoolbox.json"
+    stored = Workspace(bitrates=((1, Bitrate(500_000, 2_000_000)), (2, Bitrate(250_000))))
+    save_workspace(path, stored)
+    assert load_workspace(path).bitrates == stored.bitrates
+    good = json.loads(path.read_text(encoding="utf-8"))
+    assert good["measurement"]["bitrates"][1] == {"channel": 2, "nominal": 250000, "data": None}
+    del good["measurement"]["bitrates"]
+    path.write_text(json.dumps(good), encoding="utf-8")
+    assert load_workspace(path).bitrates == ()  # a file without the key has none
+    for bad in (
+        [{"channel": 1, "nominal": 500000}, {"channel": 1, "nominal": 250000}],
+        [{"channel": 1, "nominal": 500}],
+        [{"channel": 1, "nominal": 500000, "data": 250000}],
+        [{"channel": 1, "nominal": "500000"}],
+        [{"channel": -1, "nominal": 500000}],
+        [{"nominal": 500000}],
+        [5],
+        "fast",
+    ):
+        good["measurement"]["bitrates"] = bad
+        path.write_text(json.dumps(good), encoding="utf-8")
+        with pytest.raises(WorkspaceError):
+            load_workspace(path)

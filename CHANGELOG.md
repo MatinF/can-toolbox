@@ -24,12 +24,20 @@ for the procedure.
 
 - **Signal condition filter** in the trace: type `EngSpeed > 3000` or `GearLock == "LOCKED"` in the new field of the filter bar (combine with `and`, `or`, `not` and brackets; prefix `CAN2::` or `Message.` to pick one signal) and press Enter. Only frames that carry the signal and meet the condition stay; errors are shown at the field, and the condition is saved in the workspace.
 
+- **Bitrates** per channel (**Measurement → Bitrates…**, also a button in **Channels…**). A DBC that carries the database attributes `Baudrate` / `BaudrateCANFD` supplies them; what you type wins, and an empty cell falls back to the DBC. A DBC value outside 10–1000 kbit/s (10–15000 for the data phase) is ignored and explained in **Log Info**. Workspaces store the bitrates you typed.
+
+- **Channel statistics.** **Statistics** has a **Channels** tab: frames, average and peak frames/s, error, remote, CAN FD and BRS frames, first and last time, and an estimated bus load (average and busiest second) per channel whose bitrate is known. The load follows ISO 11898-1 bit counts with stuffing; retransmissions and error frames are not in a log, so it is an estimate. It counts every frame of the log, whatever the trace filter says.
+
+- **Bus load in the graph.** Right-click a channel in **Statistics → Channels** → **Plot Bus Load** (or take the *Bus* entry from the Signal Browser) to draw its estimated load in percent, one value per 100 ms, as a lane of its own. It needs the channel's bitrate: changing the bitrates redraws the lane, removing it takes the lane off the graph (the entry stays in the list), and the workspace saves the lane like any signal.
+
 - **Drag from the trace to the graph.** Drag a message row onto the graph or the signal list to plot all its signals in a group named after the message; drag a signal row to plot that signal. Press on an already selected row to start the drag (pressing on another row still selects as before).
 
 - **One-lane groups:** right-click a group → **Layout → One Lane** to draw its signals over each other on one shared Y axis (a `≡` marks the group). Each name in the lane's corner keeps its curve's colour, the hover tooltip lists every signal, and cursors and **Fit Y** work per lane. A lane draws at most 16 signals, and a lane that mixes units says so in its axis tooltip.
 - **Stored Y ranges:** right-click a signal (or a one-lane group) in the list, or right-click its lane in the graph, → **Y Range** to choose **Auto** or **Fixed…**, **Store Current Scaling**, **Restore** the stored range, or **Fit Y Including Fixed**. **View → Default All Y** sets every lane back to Auto and keeps the stored ranges. **Fit Y** leaves fixed lanes alone, and the workspace saves each mode and range.
 
 ### Changed
+
+- **Statistics opens in two tabs,** **Messages** (the table it always had) and **Channels**.
 
 - **The graph is drawn from lanes, not from signals** (`SignalSet.lanes()`): groups, their layout, visibility and Y ranges decide what each plot shows. Workspaces store each group's layout and Y range; older files open with separate lanes and automatic ranges.
 

@@ -36,12 +36,12 @@ class ViewState:
 
         return [int(channel) for channel in np.unique(self.view.frames.channel) if channel]
 
-    def signal_source(self):
-        """Decode signals of this view; kept for its lifetime."""
+    def signal_source(self, bitrates: dict | None = None):
+        """Decode signals of this view; kept for its lifetime. ``bitrates`` (per channel) serve its bus load."""
         if self.source is None:
             from can_toolbox.canlog.signals import SignalSource
 
-            self.source = SignalSource(self.view)
+            self.source = SignalSource(self.view, bitrates)
         return self.source
 
     def set_view(self, view) -> None:

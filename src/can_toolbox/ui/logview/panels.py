@@ -50,6 +50,14 @@ BROWSER_COLUMNS_KEY = "logview/browser/columns"
 STATISTICS_COLUMNS = (
     "Chn", "ID", "Name", "Count", "First (s)", "Cycle min (ms)", "Cycle avg (ms)", "Cycle max (ms)",
 )
+CHANNEL_STATISTICS_COLUMNS = (
+    "Chn", "Frames", "Frames/s avg", "Frames/s max (1 s)", "Errors", "Remote", "CAN FD", "BRS", "First (s)",
+    "Last (s)", "Bitrate", "Bus load avg %", "Bus load max % (1 s)",
+)
+# The columns that hold an estimate, and the notes the statistics engine gives for a load it cannot compute.
+LOAD_COLUMNS = (11, 12)
+LOAD_TIP = "Estimated: bits per frame with stuffing; retransmissions and error frames are not in the log."
+CHANNEL_NOTES = ("no bitrate", "no data bitrate for CAN FD BRS frames")
 
 
 # Width of the arrow zone at the left of the Time column, and the indent of a signal row's name.
@@ -335,6 +343,68 @@ def build_statistics_table() -> QTableWidget:
     table.setSortingEnabled(True)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
     return table
+
+
+class ChannelStatisticsPanel(QWidget):
+    """The Channels tab of Statistics: one row per channel and a button for the bitrates behind the load."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        top = QHBoxLayout()
+        top.setContentsMargins(6, 4, 6, 0)
+        self.hint = QLabel()
+        self.hint.setObjectName("hintLabel")
+        self.hint.setWordWrap(True)
+        self.bitrates_button = QPushButton()
+        top.addWidget(self.hint, 1)
+        top.addWidget(self.bitrates_button)
+        layout.addLayout(top)
+        self.table = QTableWidget(0, len(CHANNEL_STATISTICS_COLUMNS))
+        self.table.verticalHeader().hide()
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSortingEnabled(True)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.sortByColumn(0, Qt.SortOrder.AscendingOrder)  # the channels in order until a header is clicked
+        layout.addWidget(self.table)
+
+    def update_language(self, tr) -> None:
+        self.hint.setText(tr("Every frame of the log on screen counts; the trace filter does not apply."))
+        self.bitrates_button.setText(tr("Bitrates…"))
+        self.table.setHorizontalHeaderLabels([tr(column) for column in CHANNEL_STATISTICS_COLUMNS])
+        for column in LOAD_COLUMNS:
+            self.table.horizontalHeaderItem(column).setToolTip(tr(LOAD_TIP))
+
+
+def format_bitrate(bitrate) -> str:
+    """``500 kbit/s`` or ``500 / 2000 kbit/s`` (nominal / data); empty without a bitrate."""
+    if bitrate is None:
+        return ""
+    data = "" if bitrate.data is None else f" / {bitrate.data / 1000:g}"
+    return f"{bitrate.nominal / 1000:g}{data} kbit/s"
+
+
+def fill_channel_statistics(table: QTableWidget, rows, tr) -> None:
+    table.setSortingEnabled(False)
+    table.setRowCount(len(rows))
+    for row, item in enumerate(rows):
+        values = (item.channel, item.frames, item.rate_avg, item.rate_max, item.error_frames, item.remote_frames,
+                  item.fd_frames, item.brs_frames, item.first_s, item.last_s, format_bitrate(item.bitrate),
+                  item.load_avg, item.load_max)
+        for column, value in enumerate(values):
+            cell = QTableWidgetItem()
+            if isinstance(value, (int, float)):
+                cell.setData(Qt.ItemDataRole.DisplayRole, round(value, 3) if isinstance(value, float) else value)
+            else:
+                cell.setText("" if value is None else str(value))
+            if column in LOAD_COLUMNS and value is None and item.note:
+                cell.setToolTip(tr(item.note) if item.note in CHANNEL_NOTES else item.note)
+            if column == 10 and item.bitrate is not None:
+                cell.setToolTip(item.bitrate.origin)
+            table.setItem(row, column, cell)
+    table.setSortingEnabled(True)
+    table.resizeColumnsToContents()
 
 
 def build_info_view() -> QPlainTextEdit:

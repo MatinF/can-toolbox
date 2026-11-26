@@ -19,7 +19,7 @@ Sáng hoặc Tối), độ dày đường đồ thị, độ dày cursor và đ�
 10. **Kéo** một dòng message đang được chọn sang đồ thị hoặc danh sách signal để vẽ mọi signal của nó trong một nhóm mang tên message, hoặc kéo dòng signal để vẽ riêng signal đó (phải nhấn vào dòng đã được chọn sẵn). **Ghim** (chuột phải một frame) giữ frame đó trong dải phía trên trace, xếp theo thời gian; chọn một frame đã ghim sẽ đưa cursor 1 và đồ thị tới đó và chọn nó trong trace. Frame ghim vẫn đúng sau khi lọc, đổi offset hoặc đổi cách gộp, và được lưu trong workspace; frame ghim thuộc log không có trên màn hình được đếm là *không có trong chế độ xem này*. **Bỏ ghim** và **Bỏ ghim tất cả** nằm trong menu của dải.
 11. **Đặt làm tham chiếu** (chuột phải một frame) chọn frame để so sánh: **Time → Δt so với tham chiếu** hiện thời gian có dấu tính từ frame đó, và mọi frame khác của cùng message (channel và ID) tô sáng các byte dữ liệu khác với tham chiếu. **Esc** trong trace bỏ tham chiếu; tham chiếu được lưu trong workspace và tìm lại sau khi tải lại.
 12. **Hiển thị → Chi tiết frame** (cũng có trong menu chuột phải của trace) mở panel dưới trace với mọi thông tin của frame đang chọn: thời gian tương đối và tuyệt đối, channel, ID, tên và ghi chú message, DLC, loại và cờ (FD, BRS, ESI, remote, lỗi), log chứa frame, các byte dữ liệu, và bảng signal gồm giá trị, giá trị raw (`thập phân (0xHEX)`), đơn vị và ghi chú DBC. Dòng marker thì hiện thông tin marker. Panel theo lựa chọn **Hiển thị** (hex/thập phân, symbolic/số) và được nhớ lại.
-13. **Thống kê** liệt kê số lượng và chu kỳ theo message. **Thông tin log** hiện file, thời điểm bắt đầu, DBC, log của lần export gần nhất và những đối tượng reader bỏ qua, ví dụ frame LIN.
+13. **Thống kê** liệt kê số lượng và chu kỳ theo message (tab **Messages**) và, trong tab **Channels**, số frame, frame mỗi giây (trung bình và giây bận nhất), error, remote, CAN FD, BRS và bus load ước tính của từng channel. Bus load cần bitrate của channel (xem *Bitrate*) và tính trên mọi frame của log, bất kể bộ lọc trace; đây là ước tính từ số bit của từng frame có stuff bit, vì log không chứa frame gửi lại hay error frame. Channel chưa có bitrate thì không hiện load, lý do nằm trong tooltip. **Thông tin log** hiện file, thời điểm bắt đầu, DBC, log của lần export gần nhất và những đối tượng reader bỏ qua, ví dụ frame LIN.
 
 ### Đồ thị
 
@@ -48,7 +48,9 @@ tối đa 16 plot cùng lúc; danh sách thì không giới hạn.
 Thông thường mỗi signal của một nhóm có một lane riêng. **Bố cục → Một lane chung** trong menu chuột phải
 của nhóm vẽ các signal đang tick của nhóm chồng lên nhau trong một lane với một trục Y chung (dòng nhóm hiện `≡`):
 tên ở góc lane giữ màu của từng đường, rê chuột liệt kê mọi signal, **Fit Y** bao hết chúng, và kéo cursor sẽ
-bám vào signal đang chọn (nếu không thì signal đầu). Một lane chứa tối đa 16 signal, lane trộn đơn vị khác nhau
+bám vào signal đang chọn (nếu không thì signal đầu). **Bus load** của một channel cũng là một signal: chuột phải vào channel trong **Thống kê → Channels → Vẽ bus load**, hoặc chọn *Bus*
+trong Danh sách signal; cần bitrate của channel (xem *Bitrate*), hiện tải ước tính theo phần trăm mỗi 100 ms.
+Một lane chứa tối đa 16 signal, lane trộn đơn vị khác nhau
 sẽ báo trong tooltip của trục. **Mỗi signal một lane** hoàn tác; zoom và cursor giữ nguyên, bố cục được lưu trong workspace.
 
 **Dải Y** (chuột phải vào signal, hoặc nhóm một-lane, trong danh sách; hoặc chuột phải vào lane trên đồ thị)
@@ -147,6 +149,15 @@ decode các frame ghi ở CAN 1. **Channel…** liệt kê channel như đang hi
 ghi (`CAN 3 (ghi ở 1)`); log có frame của hai channel dồn vào cùng một số sẽ được báo trong **Log
 Info**. Thanh trạng thái hiện *Channel mapping đang bật* khi log đang bật dùng bộ có đổi channel.
 Xóa bộ đang dùng thì các log hiện lại như đã ghi; đổi tên thì log theo tên mới. Workspace lưu các bộ.
+
+### Bitrate
+
+**Measurement → Bitrate…** (hoặc **Bitrate…** trong **Channel…**) liệt kê channel của log đang xem với bitrate
+**Nominal** và **Data** tính bằng kbit/s; data là pha dữ liệu của CAN FD. Đây là cơ sở để ước tính bus load. DBC có
+thuộc tính database `Baudrate` và `BaudrateCANFD` sẽ cấp sẵn giá trị (cột **Nguồn** cho biết DBC nào); giá trị bạn nhập
+được ưu tiên, ô trống thì dùng lại DBC. Channel không có bitrate thì không có bus load, không bao giờ đoán, và giá trị
+DBC ngoài khoảng 10–1000 kbit/s (10–15000 cho data) bị bỏ qua và giải thích trong **Log Info**. Workspace lưu các
+bitrate bạn đã nhập.
 
 ## Export
 

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from can_toolbox.canlog.bitrate import DATA_RANGE, NOMINAL_RANGE, DbcBitrate
 from can_toolbox.canlog.decode import MessageCodec, keys_of, message_key
 
 if TYPE_CHECKING:
@@ -44,6 +45,8 @@ class LogDatabase:
 
     assignments: tuple[DbcAssignment, ...] = ()
     errors: tuple[str, ...] = ()
+    # The bus bitrates the DBCs declare (database attributes Baudrate and BaudrateCANFD), in assignment order.
+    bitrates: tuple[DbcBitrate, ...] = ()
     # (channel scope, {message key: cantools message}, path) in lookup order.
     _scoped: list[tuple[int, dict[int, Any], Path]] = field(default_factory=list, repr=False)
     _codecs: dict[tuple[int, int], MessageCodec | None] = field(default_factory=dict, repr=False)
@@ -54,6 +57,7 @@ class LogDatabase:
 
         scoped: list[tuple[int, dict[int, Any], Path]] = []
         errors: list[str] = []
+        bitrates: list[DbcBitrate] = []
         for assignment in assignments:
             try:
                 database = cantools.database.load_file(str(assignment.path), strict=False)
@@ -64,9 +68,12 @@ class LogDatabase:
             for message in database.messages:
                 by_key.setdefault(message_key(message.frame_id, message.is_extended_frame), message)
             scoped.append((assignment.channel, by_key, assignment.path))
+            declared = _declared_bitrate(database, assignment)
+            if declared is not None:
+                bitrates.append(declared)
         # Channel-specific databases are searched first.
         scoped.sort(key=lambda item: item[0] == ALL_CHANNELS)
-        return cls(assignments=tuple(assignments), errors=tuple(errors), _scoped=scoped)
+        return cls(assignments=tuple(assignments), errors=tuple(errors), bitrates=tuple(bitrates), _scoped=scoped)
 
     def __bool__(self) -> bool:
         return bool(self._scoped)
@@ -92,6 +99,47 @@ class LogDatabase:
         for scope, by_key, _ in self._scoped:
             for message in by_key.values():
                 yield scope, message
+
+
+def _declared_bitrate(database, assignment: DbcAssignment) -> DbcBitrate | None:
+    """The ``Baudrate`` / ``BaudrateCANFD`` database attributes of a DBC; ``None`` when it declares neither.
+
+    A value outside the ranges a CAN bus runs at (some tools write kbit/s) is ignored with a note.
+    """
+    specifics = getattr(database, "dbc", None)
+    attributes = getattr(specifics, "attributes", None) or {}
+    definitions = getattr(specifics, "attribute_definitions", None) or {}
+    notes: list[str] = []
+
+    def read(name: str, limits: tuple[int, int]) -> int | None:
+        attribute = attributes.get(name)
+        if attribute is None:
+            # CANdb++ writes no BA_ line for a value equal to the default (BA_DEF_DEF_): that is the value.
+            # A default outside the range (often 0: "not set") says nothing and is not worth a note.
+            default = getattr(definitions.get(name), "default_value", None)
+            try:
+                value = int(default)
+            except (TypeError, ValueError):
+                return None
+            return value if limits[0] <= value <= limits[1] else None
+        try:
+            value = int(attribute.value)
+        except (TypeError, ValueError):
+            notes.append(f"{name} {attribute.value!r} is not a number")
+            return None
+        if not limits[0] <= value <= limits[1]:
+            notes.append(f"{name} {value} is outside {limits[0]}-{limits[1]} bit/s")
+            return None
+        return value
+
+    nominal = read("Baudrate", NOMINAL_RANGE)
+    data = read("BaudrateCANFD", DATA_RANGE)
+    if nominal is not None and data is not None and data < nominal:
+        notes.append(f"BaudrateCANFD {data} is below Baudrate {nominal}")
+        data = None
+    if nominal is None and data is None and not notes:
+        return None
+    return DbcBitrate(assignment.channel, assignment.path.name, nominal, data, "; ".join(notes))
 
 
 def decode_frame(codec: MessageCodec, data: bytes) -> list[SignalValue]:

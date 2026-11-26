@@ -20,7 +20,7 @@ executable.
 10. **Drag** a selected message row onto the graph or the signal list to plot all its signals in a group named after the message, or a selected signal row to plot just that signal (the press must land on a row that is already selected). **Pin** (right-click a frame) keeps it in a strip above the trace, in time order; choosing a pinned frame moves cursor 1 and the graph there and selects it in the trace. Pins follow their frames through filters, offsets and merge changes, and are saved in the workspace; a pin whose log is not on screen is counted as *not in this view*. **Unpin** and **Unpin All** are in the strip's menu.
 11. **Set as Reference** (right-click a frame) marks one frame as the one to compare with: **Time → Δt to reference** then shows signed times from it, and every other frame of the same message (channel and ID) highlights the data bytes that differ from the reference's. **Esc** in the trace clears the reference; it is saved in the workspace and found again after a reload.
 12. **View → Detail View** (also in the trace's right-click menu) opens a panel under the trace with everything about the selected frame: relative and absolute time, channel, ID, message name and comment, DLC, type and flags (FD, BRS, ESI, remote, error), the log it came from, the data bytes, and a table of its signals with value, raw value (`dec (0xHEX)`), unit and DBC comment. A marker row shows the marker instead. The panel follows the **Display** choices (hex or decimal, symbolic or numeric) and is remembered.
-13. **Statistics** lists counts and cycle times per message. **Log Info** shows the file, start time, DBCs, the engine log of the last export and anything the reader skipped, such as LIN objects.
+13. **Statistics** lists counts and cycle times per message (tab **Messages**) and, in the **Channels** tab, frames, frames per second (average and busiest second), error, remote, CAN FD and BRS frames and the estimated bus load of every channel. The bus load needs the channel's bitrate (see *Bitrates*) and counts every frame of the log, whatever the trace filter says; it is an estimate from the bits of each frame with stuffing, as a log holds no retransmissions or error frames. A channel without a bitrate shows no load, with the reason as a tooltip. **Log Info** shows the file, start time, DBCs, the engine log of the last export and anything the reader skipped, such as LIN objects.
 
 ### Graphics
 
@@ -51,7 +51,9 @@ A group normally gives each of its signals a lane of its own. **Layout → One L
 right-click menu draws the group's ticked signals over each other in a single lane with one shared
 Y axis (the group row shows `≡`): the names in the lane's corner keep their curves' colours, hovering lists
 every signal, **Fit Y** covers all of them, and a cursor drag snaps to the selected signal (else the first).
-A lane holds at most 16 signals, and one that mixes units says so in its axis tooltip. **Separate Lanes**
+A lane holds at most 16 signals, and one that mixes units says so in its axis tooltip. **Bus load** of a channel is a
+signal too: right-click the channel in **Statistics → Channels → Plot Bus Load**, or pick *Bus* in the Signal Browser. It
+needs the channel's bitrate (see *Bitrates*) and shows the estimated load in percent per 100 ms. **Separate Lanes**
 undoes it; the zoom and cursors stay either way, and the layout is saved in the workspace.
 
 **Y Range** (right-click a signal, or a one-lane group, in the list, or right-click its lane in the graph)
@@ -155,6 +157,15 @@ channels as shown and says where they were logged (`CAN 3 (logged as 1)`); a log
 frames of two channels that land on the same number is reported in **Log Info**. The status bar
 reads *Channel mappings active* while an enabled log uses a set that moves a channel. Deleting a
 set that logs use shows them as logged again; renaming it updates them. Workspaces store the sets.
+
+### Bitrates
+
+**Measurement → Bitrates…** (or **Bitrates…** in **Channels…**) lists the channels of the log on screen with a
+**Nominal** and a **Data** bitrate in kbit/s; the data bitrate is the CAN FD data phase. They are what the estimated
+bus load is computed from. A DBC that carries the database attributes `Baudrate` and `BaudrateCANFD` supplies them
+without typing (the **From** column names the DBC); a value you type wins, and an empty cell uses the DBC again.
+A channel without any bitrate gets no bus load, never a guess, and a DBC value outside 10–1000 kbit/s (10–15000
+for data) is ignored and explained in **Log Info**. Workspaces store the bitrates you typed.
 
 ## Export
 
