@@ -29,6 +29,11 @@ Open **View → Signal Browser** — its own window, with a search box and **Cha
 **Add to Graph**. Each signal gets its own plot on a shared time axis and holds its value
 until the next frame.
 
+**View → New Graphics** (or the **+** beside the tabs) opens another Graphics tab with its own signal
+list, groups, layout and Y ranges; double-click a tab, or right-click it, to rename or close it.
+Cursors, markers and the time range are shared by all tabs, and only the tab on screen is drawn.
+A workspace saves every tab.
+
 The list beside the graph is what is plotted. Each row shows the signal in the colour of
 its curve, its **Value** at cursor 1 — the name from the value table where the signal has
 one — the plain number behind it in **y**, its **Value2** at cursor 2, and **Min**, **Max**

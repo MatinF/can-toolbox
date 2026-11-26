@@ -12,6 +12,8 @@ for the procedure.
 
 ### Added
 
+- **Several Graphics tabs.** **View → New Graphics** (or the **+** beside the tabs) adds a tab with its own signal list, groups, layout and Y ranges; double-click a tab or right-click it to rename or close it. Cursors, markers and the time range are shared, and only the tab on screen decodes and draws, so a busy tab does not slow the others. Workspaces save every tab (format 8); older workspaces open as one tab.
+
 - **Sort the trace.** Click a column header to sort by it, click again to reverse, and click **Time** to return to time order (slot order in Fixed position). Equal values keep time order. Fixed position sorts its rows by what they show at cursor 1 and keeps that order while you move the cursor; marker rows show only in time order.
 
 - **Markers.** Double-click the strip above the graph (or press **M**) to flag a moment; drag a flag to move it, right-click to edit, lock, hide or delete it, and manage them in the new **Markers** panel (go to, edit name/colour/group/comment, measure Δt between two). **Alt+←/→** jump to the previous/next marker. CANoe global markers in a BLF show up locked, and your own markers are saved in the workspace.
