@@ -791,15 +791,15 @@ def test_line_width_setting_is_applied_to_the_curves(window, log_files, settings
     assert line_width(settings) == DEFAULT_LINE_WIDTH  # an unknown value falls back
 
 
-def test_lane_is_labelled_inside_the_lane_with_the_full_name_as_tooltip(window, log_files):
+def test_lane_is_named_on_its_axis_with_the_full_name_as_tooltip(window, log_files):
     _load(window, log_files[0])
     tree = window.signal_browser.tree
     window.plot_signal(tree.topLevelItem(0).child(0).data(0, Qt.ItemDataRole.UserRole))
     plot = window.graph._plots[0]
     assert plot.titleLabel.text == ""  # no title row: the lane is short
     axis = plot.getAxis("left")
-    assert axis.labelText == ""  # the axis shows numbers only
-    assert window.graph._order[0].label.shown == "Rpm"
+    assert axis.labelText == ""  # the name is drawn by the axis itself, not by a pyqtgraph label
+    assert axis.name_text == "Rpm [rpm]"
     assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
 
 
