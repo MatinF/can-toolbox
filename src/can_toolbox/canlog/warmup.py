@@ -15,7 +15,7 @@ import struct
 def warm_up() -> None:
     import numpy as np
 
-    from can_toolbox.canlog import blf, decode, measurement, view
+    from can_toolbox.canlog import blf, busstats, decode, measurement, view
 
     # One CAN message object (header version 1, nanosecond timestamps) on channel 1.
     body = struct.pack("<HBBL8s", 1, 0, 8, 0x123, bytes(range(8)))
@@ -25,6 +25,7 @@ def warm_up() -> None:
     buffer = np.frombuffer(data, np.uint8)
     skipped = np.zeros(blf._TYPE_SLOTS, np.int64)
     table, _ = blf._scan_buffer(buffer, 0.0, skipped, "warm-up")
+    busstats.frame_bits(table)
     matrix = table.payload_matrix(np.arange(len(table)), 8)
     decode._extract_raw(matrix, 0, 8, False)
     decode._extract_raw(matrix, 7, 8, True)

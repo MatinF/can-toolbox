@@ -10,6 +10,7 @@ With ``--sources N`` it also splits the frames over N interleaved sources and ti
 ``Measurement.build()`` against a stable argsort of the joined table.
 With ``--expand`` it also times ``signal_counts`` (what Expand All runs) over every frame, with a DBC
 that describes the synthetic IDs, a tenth of them multiplexed.
+With ``--busload`` it also times ``frame_bits``, ``channel_statistics`` and ``bus_load_series``.
 The synthetic BLF lives in a temporary directory that is deleted afterwards.
 """
 
@@ -32,7 +33,8 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 # (label, target in seconds) for the numbers the engine is expected to reach.
-_TARGETS = {"LogView": 0.15, "fixed_index": 0.2, "position_at_time": 0.001, "signal_counts": 2.0}
+_TARGETS = {"LogView": 0.15, "fixed_index": 0.2, "position_at_time": 0.001, "signal_counts": 2.0,
+            "frame_bits": 0.5}
 
 
 def synthetic_table(frames: int, channels: int = 6, ids: int = 400, seconds: float = 1500.0, seed: int = 0):
@@ -163,6 +165,25 @@ def bench_expand(table, folder: Path) -> None:
     print(f"{'':<18} {len(pairs)} messages, {int(counts.sum()):,} signal rows for {len(table):,} frames", flush=True)
 
 
+def bench_busload(table, view) -> None:
+    """Bits per frame, the per-channel statistics and the bus-load lane over every frame."""
+    from can_toolbox.canlog.bitrate import Bitrate
+    from can_toolbox.canlog.busstats import bus_load_series, channel_statistics, frame_bits
+
+    small = table.__class__(table.time_ns[:64], table.arbitration_id[:64], table.channel[:64], table.dlc[:64],
+                            table.flags[:64], table.offsets[:65], table.payload[:int(table.offsets[64])])
+    frame_bits(small)  # compile outside the timing
+    seconds, _ = median_time(lambda: frame_bits(table), 3)
+    report("frame_bits", seconds)
+    bitrates = {channel: Bitrate(500_000) for channel in range(1, 7)}
+    seconds, rows = median_time(lambda: channel_statistics(view, bitrates), 3)
+    report("channel_statistics", seconds)
+    print(f"{'':<18} {len(rows)} channels, first load {rows[0].load_avg:.1f} %", flush=True)
+    seconds, (times, _percent) = median_time(lambda: bus_load_series(view, 1, bitrates[1]), 3)
+    report("bus_load_series", seconds)
+    print(f"{'':<18} {len(times):,} bins", flush=True)
+
+
 def bench_gui(view, fixed) -> None:
     from can_toolbox.ui.logview.trace import TraceModel
 
@@ -206,6 +227,7 @@ def main() -> int:
     parser.add_argument("--gui", action="store_true", help="also time the trace table offscreen")
     parser.add_argument("--sources", type=int, default=0, help="also time merging this many sources")
     parser.add_argument("--expand", action="store_true", help="also time the signal count Expand All runs")
+    parser.add_argument("--busload", action="store_true", help="also time bits per frame, channel statistics, load")
     args = parser.parse_args()
     if args.frames < 1:
         parser.error("--frames must be positive")
@@ -227,6 +249,8 @@ def main() -> int:
             bench_sources(table, args.sources)
         if args.expand:
             bench_expand(table, folder)
+        if args.busload:
+            bench_busload(table, view)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     return 0

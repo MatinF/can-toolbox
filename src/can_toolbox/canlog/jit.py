@@ -16,3 +16,8 @@ _CACHE = not getattr(sys, "frozen", False)
 
 def njit(function):
     return _njit(cache=_CACHE, nogil=True)(function)
+
+
+def njit_parallel(function):
+    """For kernels whose iterations are independent (``prange``); results do not depend on the thread count."""
+    return _njit(cache=_CACHE, nogil=True, parallel=True)(function)
