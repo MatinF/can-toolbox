@@ -10,6 +10,8 @@ for the procedure.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-11-27
+
 ### Added
 
 - **Several Graphics tabs.** **View → New Graphics** (or the **+** beside the tabs) adds a tab with its own signal list, groups, layout and Y ranges; double-click a tab or right-click it to rename or close it. Cursors, markers and the time range are shared, and only the tab on screen decodes and draws, so a busy tab does not slow the others. Workspaces save every tab (format 8); older workspaces open as one tab.
@@ -52,7 +54,7 @@ for the procedure.
 
 - **Expand All counts signals in the background** (one decode per kind of frame, not per frame): a trace of millions of rows expands in about a second without freezing the window and no longer asks first; Collapse All or a new filter cancels it.
 
-- **Workspaces saved by this version use format 7** (markers, pinned events, signal conditions and graph lanes); every older workspace still opens, and 2.5 and older refuse the new ones. See [docs/migration-2.6.md](docs/migration-2.6.md).
+- **Workspaces saved by this version use format 8** (markers, pinned events, signal conditions and graph lanes, several Graphics tabs); every older workspace still opens, and 2.5 and older refuse the new ones. See [docs/migration-2.6.md](docs/migration-2.6.md).
 
 ## [2.5.0] - 2026-11-26
 
