@@ -64,7 +64,8 @@ def test_the_dbc_gives_the_bitrate_of_every_channel_and_the_user_wins(app, setti
         assert 0 not in effective  # "no channel" is never guessed
         viewer.set_bitrates({1: Bitrate(250_000)})
         effective = viewer.effective_bitrates()
-        assert effective[1] == Bitrate(250_000) and effective[2].origin == "bus.dbc"
+        # The empty Data cell keeps the DBC's data rate; the nominal one is the typed one.
+        assert effective[1] == Bitrate(250_000, 2_000_000) and effective[2].origin == "bus.dbc"
         viewer.set_bitrates({})  # the dialog cleared channel 1's cells: the DBC applies again
         assert viewer.effective_bitrates()[1].origin == "bus.dbc"
     finally:
@@ -162,3 +163,52 @@ def test_bitrates_are_saved_in_the_workspace_and_new_workspace_clears_them(app, 
         _close(app, viewer)
         if other is not None:
             _close(app, other)
+
+
+def test_a_bus_load_decoded_under_the_old_bitrates_is_dropped(app, settings, legacy, tmp_path, log_files):
+    from can_toolbox.canlog.refs import bus_load_ref
+
+    viewer = _window(app, settings, legacy, tmp_path, log_files)
+    try:
+        ref = bus_load_ref(1)
+        source = viewer.source
+        generation = source.bitrate_generation
+        stale = source.series(ref)
+        viewer.set_bitrates({1: Bitrate(250_000)})
+        assert source.bitrate_generation == generation + 1
+        # A batch that started before the change lands now: its bus load is not kept.
+        viewer._on_decoded(viewer.logs.current, source, generation, {ref: stale}, {})
+        assert ref not in viewer.logs.current.series
+        viewer._on_decoded(viewer.logs.current, source, source.bitrate_generation, {ref: stale}, {})
+        assert viewer.logs.current.series[ref] is stale
+    finally:
+        _close(app, viewer)
+
+
+def test_a_huge_number_in_the_dialog_is_an_error_not_an_exception(app, settings, legacy, tmp_path, log_files):
+    from can_toolbox.ui.logview.bitrate_dialog import BitrateDialog
+
+    viewer = _window(app, settings, legacy, tmp_path, log_files)
+    try:
+        dialog = BitrateDialog(viewer, viewer._binder, [1], {}, {})
+        dialog.nominal_inputs[1].setText("1e306")
+        dialog._accept()
+        assert dialog.result() == 0 and dialog.error_label.text()
+        dialog.deleteLater()
+    finally:
+        _close(app, viewer)
+
+
+def test_a_data_rate_typed_alone_takes_the_nominal_rate_of_the_dbc(app, settings, legacy, tmp_path, log_files):
+    from can_toolbox.ui.logview.bitrate_dialog import BitrateDialog
+
+    viewer = _window(app, settings, legacy, tmp_path, log_files)
+    try:
+        declared = viewer.effective_bitrates()
+        dialog = BitrateDialog(viewer, viewer._binder, [1], {}, declared)
+        dialog.data_inputs[1].setText("4000")
+        dialog._accept()
+        assert dialog.bitrates() == {1: Bitrate(500_000, 4_000_000)}
+        dialog.deleteLater()
+    finally:
+        _close(app, viewer)

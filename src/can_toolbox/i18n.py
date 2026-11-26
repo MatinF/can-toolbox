@@ -220,6 +220,7 @@ SHELL_VI = {
     "Y Range": "Dải Y",
     "Bitrates…": "Bitrate…",
     "Plot Bus Load": "Vẽ bus load",
+    "Cannot count the channels: {error}": "Không đếm được channel: {error}",
     "No bitrate for CAN {channel}: its bus load is not drawn": "Chưa có bitrate cho CAN {channel}: không vẽ bus load của nó",
     "Frames/s avg": "Frame/s TB",
     "Frames/s max (1 s)": "Frame/s tối đa (1 s)",

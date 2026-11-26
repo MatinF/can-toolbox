@@ -45,19 +45,27 @@ class DbcBitrate:
 def resolve_bitrates(channels: Iterable[int], user: dict[int, Bitrate],
                      dbc: tuple[DbcBitrate, ...]) -> dict[int, Bitrate]:
     """Bitrate per channel: the user's, else a DBC assigned to that channel, else a DBC on every channel
-    (earlier assignment first). A channel with none is left out — never guessed."""
+    (earlier assignment first). A channel with none is left out — never guessed.
+
+    A user bitrate without a data rate takes the data rate of the DBC for that channel (an empty cell means
+    "the DBC's"), as long as it is not below the typed nominal rate.
+    """
     resolved: dict[int, Bitrate] = {}
     for channel in channels:
-        if channel in user:
-            resolved[channel] = user[channel]
-            continue
-        if channel == 0:
-            continue  # "no bus": only the user can name its bitrate, a DBC never does
-        for scope in (channel, 0):
-            found = _from_dbc(scope, dbc)
+        found = None
+        if channel != 0:  # "no bus": only the user can name its bitrate, a DBC never does
+            for scope in (channel, 0):
+                found = _from_dbc(scope, dbc)
+                if found is not None:
+                    break
+        typed = user.get(channel)
+        if typed is None:
             if found is not None:
                 resolved[channel] = found
-                break
+        elif typed.data is None and found is not None and found.data is not None and found.data >= typed.nominal:
+            resolved[channel] = Bitrate(typed.nominal, found.data, typed.origin)
+        else:
+            resolved[channel] = typed
     return resolved
 
 

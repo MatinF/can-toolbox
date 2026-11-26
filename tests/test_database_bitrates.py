@@ -60,3 +60,15 @@ def test_an_unreadable_dbc_declares_nothing_and_is_reported(tmp_path):
     broken.write_text("this is not a dbc", encoding="ascii")
     database = LogDatabase.load([DbcAssignment(broken)])
     assert database.bitrates == () and database.errors
+
+
+def test_an_unset_attribute_takes_its_default_value(tmp_path):
+    only_default = _dbc(tmp_path, "default.dbc", "BA_DEF_DEF_ \"Baudrate\" 500000;")
+    assert LogDatabase.load([DbcAssignment(only_default)]).bitrates == (
+        DbcBitrate(0, "default.dbc", 500_000, None),)
+    # A default of 0 means "not set": no bitrate and no note.
+    unset = _dbc(tmp_path, "zero.dbc", "BA_DEF_DEF_ \"Baudrate\" 0;")
+    assert LogDatabase.load([DbcAssignment(unset)]).bitrates == ()
+    # An explicit value wins over the default.
+    both = _dbc(tmp_path, "both.dbc", "BA_DEF_DEF_ \"Baudrate\" 500000;", 'BA_ "Baudrate" 250000;')
+    assert LogDatabase.load([DbcAssignment(both)]).bitrates[0].nominal == 250_000

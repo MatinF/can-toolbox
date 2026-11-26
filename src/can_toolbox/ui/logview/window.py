@@ -1465,6 +1465,7 @@ class LogViewerWindow(QMainWindow):
             bitrates = self.effective_bitrates(state.view)
             if source.bitrates != bitrates:
                 source.bitrates = bitrates
+                source.bitrate_generation += 1
                 # Only the bus series depend on them; every decoded signal stays.
                 for ref in [ref for ref in state.series if ref.key == BUS_KEY]:
                     del state.series[ref]
@@ -1830,6 +1831,7 @@ class LogViewerWindow(QMainWindow):
         if view is None:
             self._loaded_summary = {}
             self.model.set_rows(None, None)
+            self.channel_statistics.setRowCount(0)
             self.signal_browser.populate([])
             self._refresh_graph()
             self.marker_control.refresh_view()
@@ -2631,6 +2633,7 @@ class LogViewerWindow(QMainWindow):
 
         worker = Task(lambda _task: channel_statistics(view, bitrates))
         worker.succeeded.connect(lambda rows: self._show_channel_statistics(worker, rows))
+        worker.failed.connect(lambda message: self._channel_statistics_failed(worker, message))
         self.channel_worker = worker
         worker.start()
 
@@ -2649,6 +2652,12 @@ class LogViewerWindow(QMainWindow):
         action.triggered.connect(lambda *_: self.plot_signal(ref))
         self._exec_lane_menu(menu, self.channel_statistics.viewport().mapToGlobal(point))
         menu.deleteLater()
+
+    def _channel_statistics_failed(self, worker, message: str) -> None:
+        """The counting failed: no rows of another view are left standing, and the status says why."""
+        if worker is self.channel_worker:
+            self.channel_statistics.setRowCount(0)
+            self._set_status("Cannot count the channels: {error}", error=message)
 
     def _show_channel_statistics(self, worker, rows) -> None:
         if worker is self.channel_worker:
@@ -2711,19 +2720,26 @@ class LogViewerWindow(QMainWindow):
             self._decode_queue.clear()
             return
         refs, self._decode_queue = list(self._decode_queue), []
-        source = entry.signal_source()
+        source = entry.source or entry.signal_source(self.effective_bitrates(entry.view))
+        generation = source.bitrate_generation
         self._decoding = set(refs)
         worker = Task(lambda task: decode_series(source, refs, task))
-        worker.succeeded.connect(lambda result: self._on_decoded(entry, source, *result))
+        worker.succeeded.connect(lambda result: self._on_decoded(entry, source, generation, *result))
         worker.failed.connect(lambda message: self._on_decode_failed(entry, source, refs, message))
         worker.finished.connect(self._decode_finished)
         self.decode_worker = worker
         worker.start()
 
-    def _on_decoded(self, entry, source, decoded: dict, errors: dict) -> None:
+    def _on_decoded(self, entry, source, generation: int, decoded: dict, errors: dict) -> None:
         # A reload or a DBC change replaced the source meanwhile: this result is stale.
         if entry not in self.logs.states() or entry.source is not source:
             return
+        if generation != source.bitrate_generation:
+            # The bitrates changed while this batch ran: a bus load in it used the old ones. It is asked for again.
+            from can_toolbox.canlog.refs import BUS_KEY
+
+            decoded = {ref: series for ref, series in decoded.items() if ref.key != BUS_KEY}
+            errors = {ref: error for ref, error in errors.items() if ref.key != BUS_KEY}
         entry.series.update(decoded)
         if errors:
             ref, error = next(iter(errors.items()))

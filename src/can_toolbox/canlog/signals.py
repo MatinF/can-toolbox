@@ -189,6 +189,8 @@ class SignalSource:
         self.view = view
         # Bus bitrate per channel (``Bitrate``): the channels that have one also offer their bus load.
         self.bitrates: dict = dict(bitrates or {})
+        # Counts the changes of ``bitrates``: a batch decoded under an older count holds stale bus loads.
+        self.bitrate_generation = 0
         self._groups: dict[int, np.ndarray] | None = None
         self._decoded: dict[tuple[int, int], dict[str, tuple[np.ndarray, np.ndarray]]] = {}
 

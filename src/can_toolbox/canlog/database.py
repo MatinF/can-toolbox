@@ -106,15 +106,22 @@ def _declared_bitrate(database, assignment: DbcAssignment) -> DbcBitrate | None:
 
     A value outside the ranges a CAN bus runs at (some tools write kbit/s) is ignored with a note.
     """
-    attributes = getattr(getattr(database, "dbc", None), "attributes", None)
-    if not attributes:
-        return None
+    specifics = getattr(database, "dbc", None)
+    attributes = getattr(specifics, "attributes", None) or {}
+    definitions = getattr(specifics, "attribute_definitions", None) or {}
     notes: list[str] = []
 
     def read(name: str, limits: tuple[int, int]) -> int | None:
         attribute = attributes.get(name)
         if attribute is None:
-            return None
+            # CANdb++ writes no BA_ line for a value equal to the default (BA_DEF_DEF_): that is the value.
+            # A default outside the range (often 0: "not set") says nothing and is not worth a note.
+            default = getattr(definitions.get(name), "default_value", None)
+            try:
+                value = int(default)
+            except (TypeError, ValueError):
+                return None
+            return value if limits[0] <= value <= limits[1] else None
         try:
             value = int(attribute.value)
         except (TypeError, ValueError):

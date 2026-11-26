@@ -316,3 +316,13 @@ def test_resolve_prefers_the_user_then_the_channel_dbc_then_the_dbc_for_all_chan
 def test_a_dbc_value_that_does_not_fit_its_partner_is_skipped():
     dbc = (DbcBitrate(1, "odd.dbc", 500_000, 250_000), DbcBitrate(1, "ok.dbc", 500_000, 2_000_000))
     assert resolve_bitrates([1], {}, dbc)[1].origin == "ok.dbc"
+
+
+def test_a_typed_nominal_rate_keeps_the_dbc_data_rate_unless_it_would_be_below_it():
+    dbc = (DbcBitrate(1, "body.dbc", 500_000, 2_000_000),)
+    assert resolve_bitrates([1], {1: Bitrate(1_000_000)}, dbc)[1] == Bitrate(1_000_000, 2_000_000)
+    assert resolve_bitrates([1], {1: Bitrate(1_000_000, 4_000_000)}, dbc)[1] == Bitrate(1_000_000, 4_000_000)
+    # The DBC's data rate would be below the typed nominal one: not combined.
+    assert resolve_bitrates([1], {1: Bitrate(1_000_000)}, (DbcBitrate(1, "x.dbc", 250_000, 500_000),))[1] == \
+        Bitrate(1_000_000)
+    assert resolve_bitrates([0], {0: Bitrate(250_000)}, dbc)[0] == Bitrate(250_000)  # "no bus": never the DBC's

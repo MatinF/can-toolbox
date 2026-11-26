@@ -29,10 +29,10 @@ def _parse_kbit(text: str) -> int | None:
     text = text.strip().replace(",", ".")
     if not text:
         return None
-    value = float(text)
+    value = float(text) * 1000
     if value != value or value in (float("inf"), float("-inf")):
         raise ValueError(text)
-    return round(value * 1000)
+    return round(value)
 
 
 class BitrateDialog(QDialog):
@@ -111,7 +111,11 @@ class BitrateDialog(QDialog):
                 if nominal is None and data is None:
                     continue
                 if nominal is None:
-                    raise BitrateError("the nominal bitrate is missing")
+                    # Only the data rate typed: the nominal one is the DBC's (what the empty cell shows).
+                    behind = self._declared.get(channel)
+                    if behind is None:
+                        raise BitrateError("the nominal bitrate is missing")
+                    nominal = behind.nominal
                 result[channel] = Bitrate(nominal, data)
             except (ValueError, BitrateError):
                 self.error_label.setText(self._tr(

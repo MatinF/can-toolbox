@@ -238,3 +238,26 @@ def test_a_bus_load_lane_is_saved_in_the_workspace(app, window, legacy, log_file
         other.close()
         other.deleteLater()
         app.processEvents()
+
+
+def test_a_failed_count_clears_the_tab_and_says_why(window, log_files, monkeypatch):
+    from can_toolbox.canlog import busstats
+
+    _load(window, log_files[0])
+    _show_channels(window)
+    assert window.channel_statistics.rowCount() > 0
+
+    def broken(view, bitrates):
+        raise MemoryError("no room")
+
+    monkeypatch.setattr(busstats, "channel_statistics", broken)
+    window.set_bitrates({1: Bitrate(500_000)})
+    wait_until(lambda: window.channel_statistics.rowCount() == 0 and "no room" in window.status_label.text())
+
+
+def test_closing_the_last_log_empties_the_channels_tab(window, log_files):
+    _load(window, log_files[0])
+    _show_channels(window)
+    window.close_logs(list(window.logs))
+    wait_until(lambda: window.view is None and not window.is_busy())
+    assert window.channel_statistics.rowCount() == 0
