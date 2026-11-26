@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from can_toolbox.canlog.decode import MessageCodec, rows_by_message
-from can_toolbox.canlog.refs import SignalRef
+from can_toolbox.canlog.refs import BUS_KEY, BUS_LOAD_SIGNAL, BUS_MESSAGE, SignalRef
 from can_toolbox.canlog.text import clean_comment
 from can_toolbox.canlog.view import LogView
 
@@ -185,8 +185,10 @@ class SignalSource:
     second signal of the same message to a graph costs nothing.
     """
 
-    def __init__(self, view: LogView) -> None:
+    def __init__(self, view: LogView, bitrates: dict | None = None) -> None:
         self.view = view
+        # Bus bitrate per channel (``Bitrate``): the channels that have one also offer their bus load.
+        self.bitrates: dict = dict(bitrates or {})
         self._groups: dict[int, np.ndarray] | None = None
         self._decoded: dict[tuple[int, int], dict[str, tuple[np.ndarray, np.ndarray]]] = {}
 
@@ -209,11 +211,21 @@ class SignalSource:
                 descriptions = tuple(clean_comment(signal.comment) for signal in codec.message.signals)
                 entries.append(CatalogEntry(channel, key, codec.name, count, names,
                                             clean_comment(codec.message.comment), descriptions))
+        for channel in self._bus_channels():
+            frames_on_bus = int(np.count_nonzero(frames.channel == channel))
+            entries.append(CatalogEntry(channel, BUS_KEY, BUS_MESSAGE, frames_on_bus, (BUS_LOAD_SIGNAL,)))
         entries.sort(key=lambda entry: (entry.channel, entry.message.casefold(), entry.key))
         return entries
 
+    def _bus_channels(self) -> list[int]:
+        """Channels with frames and a bitrate: their bus load can be drawn."""
+        present = set(np.unique(self.view.frames.channel).tolist())
+        return sorted(channel for channel in self.bitrates if channel and channel in present)
+
     def has_signal(self, ref: SignalRef) -> bool:
         """Whether the log carries ``ref`` (its message on its channel, in a DBC); decodes nothing."""
+        if ref.key == BUS_KEY:
+            return ref.message == BUS_MESSAGE and ref.signal == BUS_LOAD_SIGNAL and ref.channel in self._bus_channels()
         codec = self.view.database.codec(ref.key, ref.channel)
         if codec is None or codec.name != ref.message:
             return False
@@ -237,6 +249,8 @@ class SignalSource:
         return codec, decoded.get(ref.signal, (np.zeros(0, np.int64), np.zeros(0)))
 
     def series(self, ref: SignalRef) -> SignalSeries:
+        if ref.key == BUS_KEY:
+            return self._bus_load(ref)
         codec, (rows, values) = self._signal(ref)
         frames = self.view.frames
         times = (frames.time_ns[rows] - self.view.origin_ns) / 1e9
@@ -257,6 +271,24 @@ class SignalSource:
             scale=float(signal.scale),
             offset=float(signal.offset),
         )
+
+    def _bus_load(self, ref: SignalRef) -> SignalSeries:
+        """The estimated bus load of ``ref.channel`` in percent, one value per 100 ms from the view origin.
+
+        KeyError when the channel has no bitrate or no frames; BusLoadError when a CAN FD BRS frame has no
+        data bitrate to be timed with.
+        """
+        from can_toolbox.canlog.busstats import bus_load_series
+
+        if ref.message != BUS_MESSAGE or ref.signal != BUS_LOAD_SIGNAL:
+            raise KeyError(f"No bus signal {ref.signal}")
+        bitrate = self.bitrates.get(ref.channel)
+        if bitrate is None:
+            raise KeyError(f"CAN {ref.channel} has no bitrate: enter it in Measurement > Bitrates")
+        if ref.channel not in self._bus_channels():
+            raise KeyError(f"The log has no frames on CAN {ref.channel}")
+        seconds, percent = bus_load_series(self.view, ref.channel, bitrate)
+        return SignalSeries(ref=ref, time=seconds, values=percent, unit="%", minimum=0.0, maximum=100.0, period=None)
 
     def _decode(self, codec: MessageCodec, channel: int) -> dict[str, tuple[np.ndarray, np.ndarray]]:
         cache_key = (codec.key, channel)

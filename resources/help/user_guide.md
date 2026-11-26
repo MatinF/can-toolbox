@@ -51,7 +51,9 @@ A group normally gives each of its signals a lane of its own. **Layout → One L
 right-click menu draws the group's ticked signals over each other in a single lane with one shared
 Y axis (the group row shows `≡`): the names in the lane's corner keep their curves' colours, hovering lists
 every signal, **Fit Y** covers all of them, and a cursor drag snaps to the selected signal (else the first).
-A lane holds at most 16 signals, and one that mixes units says so in its axis tooltip. **Separate Lanes**
+A lane holds at most 16 signals, and one that mixes units says so in its axis tooltip. **Bus load** of a channel is a
+signal too: right-click the channel in **Statistics → Channels → Plot Bus Load**, or pick *Bus* in the Signal Browser. It
+needs the channel's bitrate (see *Bitrates*) and shows the estimated load in percent per 100 ms. **Separate Lanes**
 undoes it; the zoom and cursors stay either way, and the layout is saved in the workspace.
 
 **Y Range** (right-click a signal, or a one-lane group, in the list, or right-click its lane in the graph)

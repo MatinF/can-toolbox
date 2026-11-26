@@ -142,3 +142,99 @@ def test_the_dbc_bitrate_feeds_the_load(app, settings, legacy, tmp_path, log_fil
         assert _cell(viewer, 0, "Bus load avg %") != ""
     finally:
         _close(app, viewer)
+
+
+def _drawn(window):
+    return [series.ref for _entry, series in window.graph.plotted]
+
+
+def test_plot_bus_load_adds_a_percent_lane_and_follows_the_bitrate(window, log_files):
+    from can_toolbox.canlog.refs import bus_load_ref
+
+    _load(window, log_files[0])
+    window.set_bitrates({1: Bitrate(500_000)})
+    ref = bus_load_ref(1)
+    assert any(entry.key == ref.key for entry in window.source.catalog())  # the Signal Browser offers it
+    window.plot_signal(ref)
+    wait_until(lambda: ref in _drawn(window))
+    series = window.series_for(ref)
+    assert series.unit == "%" and float(series.values.max()) > 0
+    before = float(series.values.max())
+
+    window.set_bitrates({1: Bitrate(250_000)})  # half the speed: twice the load
+    wait_until(lambda: ref in _drawn(window) and float(window.series_for(ref).values.max()) != before)
+    assert float(window.series_for(ref).values.max()) == pytest.approx(before * 2, rel=1e-6)
+
+    window.set_bitrates({})  # no bitrate: the lane goes, the entry stays in the list
+    wait_until(lambda: ref not in _drawn(window) and not window.is_decoding())
+    assert window.signals.entry_for(ref) is not None
+    assert "No bitrate for CAN 1" in window.status_label.text()
+    assert not any(entry.key == ref.key for entry in window.source.catalog())
+
+    window.set_bitrates({1: Bitrate(500_000)})  # back: the lane is drawn again
+    wait_until(lambda: ref in _drawn(window))
+
+
+def test_decoded_dbc_signals_survive_a_bitrate_change(window, log_files):
+    from can_toolbox.canlog.refs import SignalRef
+
+    _load(window, log_files[0])
+    rpm = SignalRef(1, 0x100, "Engine", "Rpm")
+    window.plot_signal(rpm)
+    wait_until(lambda: window.series_for(rpm) is not None)
+    series = window.series_for(rpm)
+    window.set_bitrates({1: Bitrate(500_000)})
+    assert window.series_for(rpm) is series
+
+
+def test_the_channels_tab_menu_plots_the_bus_load(window, log_files):
+    from can_toolbox.canlog.refs import bus_load_ref
+
+    _load(window, log_files[0])
+    window.set_bitrates({1: Bitrate(500_000)})
+    _show_channels(window)
+    seen = []
+
+    def run(menu, _point):
+        action = menu.actions()[0]
+        seen.append((action.text(), action.isEnabled()))
+        action.trigger()
+
+    window._exec_lane_menu = run
+    table = window.channel_statistics
+    window._show_channel_menu(table.visualItemRect(table.item(0, 0)).center())
+    assert seen == [("Plot Bus Load", True)]
+    wait_until(lambda: bus_load_ref(1) in _drawn(window))
+    # A channel without a bitrate offers it greyed out.
+    seen.clear()
+    window._show_channel_menu(table.visualItemRect(table.item(1, 0)).center())
+    assert seen == [("Plot Bus Load", False)]
+
+
+def test_a_bus_load_lane_is_saved_in_the_workspace(app, window, legacy, log_files, tmp_path):
+    from PySide6.QtCore import QSettings
+
+    from can_toolbox.canlog.refs import bus_load_ref
+    from can_toolbox.canlog.workspace import load_workspace
+    from tests.test_logview_window import MainWindow
+
+    _load(window, log_files[0])
+    window.set_bitrates({1: Bitrate(500_000)})
+    ref = bus_load_ref(1)
+    window.plot_signal(ref)
+    wait_until(lambda: ref in _drawn(window))
+    path = tmp_path / "bus.cantoolbox.json"
+    window.save_workspace(path)
+    assert [signal.ref for signal in load_workspace(path).signals] == [ref]
+
+    other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
+    try:
+        other.open_workspace(path)
+        wait_until(lambda: other.view is not None and not other.is_busy() and not other.is_decoding()
+                   and ref in _drawn(other))
+        assert other.bitrates == {1: Bitrate(500_000)}
+    finally:
+        other.wait_for_workers()
+        other.close()
+        other.deleteLater()
+        app.processEvents()

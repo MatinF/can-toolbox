@@ -219,6 +219,8 @@ SHELL_VI = {
     "Different units in one lane: {units}": "Đơn vị khác nhau trong một lane: {units}",
     "Y Range": "Dải Y",
     "Bitrates…": "Bitrate…",
+    "Plot Bus Load": "Vẽ bus load",
+    "No bitrate for CAN {channel}: its bus load is not drawn": "Chưa có bitrate cho CAN {channel}: không vẽ bus load của nó",
     "Frames/s avg": "Frame/s TB",
     "Frames/s max (1 s)": "Frame/s tối đa (1 s)",
     "CAN FD": "CAN FD",

@@ -568,6 +568,8 @@ class LogViewerWindow(QMainWindow):
         self.statistics_dock.visibilityChanged.connect(lambda _visible: self._refresh_statistics())
         self.statistics_tabs.currentChanged.connect(lambda _index: self._refresh_channel_statistics())
         self.channel_panel.bitrates_button.clicked.connect(self.edit_bitrates)
+        self.channel_statistics.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.channel_statistics.customContextMenuRequested.connect(self._show_channel_menu)
         self.signal_browser.plot_requested.connect(self.plot_signal)
         self.signal_browser.add_selected.connect(self._plot_selected)
         self.signal_browser_action.triggered.connect(self._open_signal_browser)
@@ -797,7 +799,11 @@ class LogViewerWindow(QMainWindow):
     def source(self):
         """Signal decoder of what is on screen."""
         state = self.logs.current
-        return state.signal_source() if state is not None else None
+        if state is None:
+            return None
+        if state.source is None:
+            state.signal_source(self.effective_bitrates(state.view))
+        return state.source
 
     # -- language ------------------------------------------------------------------
 
@@ -1404,21 +1410,21 @@ class LogViewerWindow(QMainWindow):
         self._rebuild_paths.add(key)
         self.open_logs([entry.path])
 
-    def bus_channels(self) -> list[int]:
-        """The channels (as shown) of the frames on screen, 0 ("no channel") included."""
-        view = self.view
+    def bus_channels(self, view=None) -> list[int]:
+        """The channels (as shown) of the frames of ``view`` (default: on screen), 0 ("no channel") included."""
+        view = self.view if view is None else view
         if view is None:
             return []
         import numpy as np
 
         return np.unique(view.frames.channel).tolist()
 
-    def effective_bitrates(self) -> dict[int, Bitrate]:
-        """The bitrate of every channel that has one: the user's, else the DBC's."""
-        view = self.view
+    def effective_bitrates(self, view=None) -> dict[int, Bitrate]:
+        """The bitrate of every channel of ``view`` (default: on screen) that has one: the user's, else the DBC's."""
+        view = self.view if view is None else view
         if view is None:
             return {}
-        return resolve_bitrates(self.bus_channels(), self.bitrates, view.database.bitrates)
+        return resolve_bitrates(self.bus_channels(view), self.bitrates, view.database.bitrates)
 
     def edit_bitrates(self) -> None:
         """Measurement → Bitrates…: ask for the bus bitrate of every channel on screen."""
@@ -1447,9 +1453,28 @@ class LogViewerWindow(QMainWindow):
             self._bitrates_changed()
 
     def _bitrates_changed(self) -> None:
-        """What depends on the bitrates is shown again with the new ones."""
+        """What depends on the bitrates is shown again with the new ones: the statistics and the bus-load lanes."""
+        from can_toolbox.canlog.refs import BUS_KEY
+
         self._channels_dirty = True
         self._refresh_channel_statistics()
+        for state in self.logs.states():
+            source = state.source
+            if source is None:
+                continue
+            bitrates = self.effective_bitrates(state.view)
+            if source.bitrates != bitrates:
+                source.bitrates = bitrates
+                # Only the bus series depend on them; every decoded signal stays.
+                for ref in [ref for ref in state.series if ref.key == BUS_KEY]:
+                    del state.series[ref]
+        if self.view is not None:
+            lost = [entry.ref for entry in self.signals.entries()
+                    if entry.ref.key == BUS_KEY and not self._in_log(entry.ref)]
+            self._reset_signals()
+            if lost:
+                self._set_status("No bitrate for CAN {channel}: its bus load is not drawn",
+                                 channel=lost[0].channel)
 
     def edit_channel_mappings(self) -> None:
         """Open the Channel Mapping dialog and apply what it returns to the open logs."""
@@ -2608,6 +2633,22 @@ class LogViewerWindow(QMainWindow):
         worker.succeeded.connect(lambda rows: self._show_channel_statistics(worker, rows))
         self.channel_worker = worker
         worker.start()
+
+    def _show_channel_menu(self, point) -> None:
+        """Right-click a channel row: draw its bus load in the graph."""
+        from can_toolbox.canlog.refs import bus_load_ref
+
+        item = self.channel_statistics.itemAt(point)
+        if item is None or self.view is None:
+            return
+        channel = int(self.channel_statistics.item(item.row(), 0).data(Qt.ItemDataRole.DisplayRole))
+        ref = bus_load_ref(channel)
+        menu = QMenu(self)
+        action = menu.addAction(self._tr("Plot Bus Load"))
+        action.setEnabled(self._in_log(ref))
+        action.triggered.connect(lambda *_: self.plot_signal(ref))
+        self._exec_lane_menu(menu, self.channel_statistics.viewport().mapToGlobal(point))
+        menu.deleteLater()
 
     def _show_channel_statistics(self, worker, rows) -> None:
         if worker is self.channel_worker:

@@ -48,7 +48,9 @@ tối đa 16 plot cùng lúc; danh sách thì không giới hạn.
 Thông thường mỗi signal của một nhóm có một lane riêng. **Bố cục → Một lane chung** trong menu chuột phải
 của nhóm vẽ các signal đang tick của nhóm chồng lên nhau trong một lane với một trục Y chung (dòng nhóm hiện `≡`):
 tên ở góc lane giữ màu của từng đường, rê chuột liệt kê mọi signal, **Fit Y** bao hết chúng, và kéo cursor sẽ
-bám vào signal đang chọn (nếu không thì signal đầu). Một lane chứa tối đa 16 signal, lane trộn đơn vị khác nhau
+bám vào signal đang chọn (nếu không thì signal đầu). **Bus load** của một channel cũng là một signal: chuột phải vào channel trong **Thống kê → Channels → Vẽ bus load**, hoặc chọn *Bus*
+trong Danh sách signal; cần bitrate của channel (xem *Bitrate*), hiện tải ước tính theo phần trăm mỗi 100 ms.
+Một lane chứa tối đa 16 signal, lane trộn đơn vị khác nhau
 sẽ báo trong tooltip của trục. **Mỗi signal một lane** hoàn tác; zoom và cursor giữ nguyên, bố cục được lưu trong workspace.
 
 **Dải Y** (chuột phải vào signal, hoặc nhóm một-lane, trong danh sách; hoặc chuột phải vào lane trên đồ thị)

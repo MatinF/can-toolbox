@@ -61,12 +61,13 @@ class SignalTree(QTreeWidget):
             self.description_toggled.emit(action.isChecked())
 
     def populate(self, entries) -> None:
+        from can_toolbox.canlog.refs import BUS_KEY
         from can_toolbox.canlog.view import format_key
 
         self.clear()
         for entry in entries:
-            parent = QTreeWidgetItem([f"{entry.message}  [{format_key(entry.key)}, CAN {entry.channel}]",
-                                      one_line(entry.comment)])
+            where = f"CAN {entry.channel}" if entry.key == BUS_KEY else f"{format_key(entry.key)}, CAN {entry.channel}"
+            parent = QTreeWidgetItem([f"{entry.message}  [{where}]", one_line(entry.comment)])
             parent.setToolTip(SIGNAL_COLUMN, f"{entry.frames:,} frames")
             if entry.comment:
                 parent.setToolTip(DESCRIPTION_COLUMN, entry.comment)
