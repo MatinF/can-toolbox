@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
+from can_toolbox.canlog.markers import Marker, MarkerOrigin, MarkerSet
 from can_toolbox.canlog.refs import SignalRef
 from can_toolbox.canlog.workspace import (
     PlottedSignal,
@@ -37,7 +38,7 @@ def test_round_trip_with_paths_relative_to_the_workspace(tmp_path):
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["measurement"]["sources"][0]["path"] == "logs/drive.blf"
     assert raw["dbcs"][0] == {"path": "pt.dbc", "channel": 0}
-    assert raw["version"] == 6 and raw["trace"]["mode"] == "chronological"
+    assert raw["version"] == 7 and raw["trace"]["mode"] == "chronological"
 
     moved = tmp_path / "moved"
     project.rename(moved)
@@ -133,7 +134,7 @@ def test_the_trace_display_survives_a_round_trip(tmp_path):
     display = TraceDisplay(id_hex=False, data_hex=False, symbolic=False)
     path = save_workspace(tmp_path / "display.cantoolbox.json", Workspace(sources=(SourceEntry("a.blf"),), display=display))
     raw = json.loads(path.read_text(encoding="utf-8"))
-    assert raw["version"] == 6 and raw["trace"]["display"] == {"id": "dec", "data": "dec", "values": "numeric"}
+    assert raw["version"] == 7 and raw["trace"]["display"] == {"id": "dec", "data": "dec", "values": "numeric"}
     assert load_workspace(path).display == display
 
 
@@ -234,7 +235,7 @@ def test_a_measurement_that_cannot_be_used_is_rejected(tmp_path, measurement):
 
 def test_a_newer_file_is_refused(tmp_path):
     path = tmp_path / "future.cantoolbox.json"
-    path.write_text('{"format": "can-toolbox-workspace", "version": 7}', encoding="utf-8")
+    path.write_text('{"format": "can-toolbox-workspace", "version": 8}', encoding="utf-8")
     with pytest.raises(WorkspaceError, match="newer"):
         load_workspace(path)
 
@@ -256,4 +257,59 @@ def test_an_offset_the_time_axis_cannot_hold_is_refused(tmp_path):
     data["measurement"]["sources"][0]["offset_ns"] = "soon"
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(WorkspaceError, match="not a number"):
+        load_workspace(path)
+
+
+def test_user_markers_round_trip_and_log_markers_are_not_saved(tmp_path):
+    markers = MarkerSet((
+        Marker(1, 1_500_000_000, "Gear change", "#112233", "line one\nline two", "Shift"),
+        Marker(2, 2_000_000_000, "Hidden", locked=True, visible=False),
+        Marker(3, 10, "From log", origin=MarkerOrigin.LOG, locked=True),
+    ), 1_700_000_000.0)
+    path = save_workspace(tmp_path / "m.cantoolbox.json", Workspace(markers=markers))
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    assert raw["markers"]["start_time"] == 1_700_000_000.0
+    assert [item["name"] for item in raw["markers"]["items"]] == ["Gear change", "Hidden"]
+    loaded = load_workspace(path).markers
+    assert loaded.start_time == 1_700_000_000.0
+    assert [m.id for m in loaded.markers] == [1, 2]
+    assert loaded.get(1).comment == "line one\nline two" and loaded.get(1).color == "#112233"
+    assert loaded.get(2).locked and not loaded.get(2).visible
+    assert loaded == MarkerSet(markers.user(), 1_700_000_000.0)
+
+
+def test_a_version_6_file_has_no_markers(tmp_path):
+    path = _v6(tmp_path / "old.cantoolbox.json", {})
+    assert load_workspace(path).markers == MarkerSet()
+
+
+@pytest.mark.parametrize("block", [
+    {"items": [{"time_ns": 1.5, "name": "x"}]},
+    {"items": [{"time_ns": True, "name": "x"}]},
+    {"items": [{"time_ns": "5", "name": "x"}]},
+    {"items": [{"time_ns": 5, "name": "x", "color": "red"}]},
+    {"items": [{"name": "x"}]},
+    {"items": "nope"},
+    {"start_time": -1.0, "items": []},
+    {"start_time": "now", "items": []},
+    {"start_time": float("inf"), "items": []},
+])
+def test_markers_that_cannot_be_read_are_rejected(tmp_path, block):
+    path = tmp_path / "bad.cantoolbox.json"
+    text = json.dumps({"format": "can-toolbox-workspace", "version": 7, "markers": block})
+    path.write_text(text, encoding="utf-8")
+    with pytest.raises(WorkspaceError, match="invalid entry"):
+        load_workspace(path)
+
+
+def test_too_many_markers_are_rejected(tmp_path, monkeypatch):
+    from can_toolbox.canlog import markers as markers_module
+    from can_toolbox.canlog import workspace as workspace_module
+
+    monkeypatch.setattr(markers_module, "MAX_MARKERS", 2)
+    monkeypatch.setattr(workspace_module, "MAX_MARKERS", 2)
+    block = {"items": [{"time_ns": i, "name": str(i)} for i in range(3)]}
+    path = tmp_path / "many.cantoolbox.json"
+    path.write_text(json.dumps({"format": "can-toolbox-workspace", "version": 7, "markers": block}), encoding="utf-8")
+    with pytest.raises(WorkspaceError, match="invalid entry"):
         load_workspace(path)

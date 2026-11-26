@@ -10,6 +10,10 @@ for the procedure.
 
 ## [Unreleased]
 
+### Changed
+
+- **Workspaces saved by this version use format 7** (markers, pinned events, signal conditions and graph lanes); every older workspace still opens, and 2.5 and older refuse the new ones. See [docs/migration-2.6.md](docs/migration-2.6.md).
+
 ## [2.5.0] - 2026-11-26
 
 ### Added

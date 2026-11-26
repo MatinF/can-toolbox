@@ -931,7 +931,7 @@ def test_workspace_restores_every_log(window, log_files, tmp_path, legacy, app):
 
     data = json.loads(saved.read_text(encoding="utf-8"))
     sources = data["measurement"]["sources"]
-    assert data["version"] == 6 and [source["enabled"] for source in sources] == [True, False]
+    assert data["version"] == 7 and [source["enabled"] for source in sources] == [True, False]
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1603,7 +1603,7 @@ def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path
     window.save_workspace(tmp_path / "chrono.json")
     saved = tmp_path / "chrono.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 6 and data["trace"]["mode"] == "chronological"
+    assert data["version"] == 7 and data["trace"]["mode"] == "chronological"
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
