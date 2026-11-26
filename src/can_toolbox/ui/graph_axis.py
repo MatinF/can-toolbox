@@ -1,0 +1,188 @@
+"""A lane's Y axis in CANoe's style: the signal name running up the left edge, ticks and numbers in the signal's colour,
+value-table texts in place of numbers, and short minor ticks between the labelled ones."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+import pyqtgraph as pg
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtGui import QColor, QFontMetrics, QPen
+from PySide6.QtWidgets import QApplication
+
+from can_toolbox.ui.axis_ticks import enum_ticks, minor_ticks
+
+# Width of the strip the vertical name runs in (text height plus a margin) and the room the tick marks and the
+# gap before the labels take; the numbers or texts get the rest of the axis.
+NAME_PAD_PX = 6
+TICK_ROOM_PX = 14
+MINOR_LENGTH_PX = 3
+
+
+class SignalAxis(pg.AxisItem):
+    """The left axis of one lane (see the module docstring); ``configure`` says what it names and how it looks."""
+
+    def __init__(self) -> None:
+        super().__init__("left")
+        self._parts: tuple[tuple[str, QColor], ...] = ()
+        self._text_color = QColor()
+        self._line_color = QColor()
+        self._enum: tuple[dict[int, str], float, float] | None = None
+        self._texts: dict[float, str] = {}
+        self._minor: list[float] = []
+        self.setStyle(tickTextOffset=4)
+
+    # -- what the axis shows ----------------------------------------------------------
+
+    def configure(self, parts: Sequence[tuple[str, str]], text_color: str, line_color: str,
+                  enum: tuple[dict[int, str], float, float] | None) -> None:
+        """``parts``: (name, colour) of every signal of the lane; the numbers use ``text_color``, the axis line and
+        the minor ticks ``line_color``; ``enum`` = (value table, scale, offset) when texts replace the numbers."""
+        self._parts = tuple((text, QColor(color)) for text, color in parts)
+        self._text_color, self._line_color = QColor(text_color), QColor(line_color)
+        self._enum = enum if enum and enum[0] else None
+        self._texts = {}
+        if self._enum is not None:
+            choices, scale, offset = self._enum
+            self._texts = {round(raw * scale + offset, 9): str(text) for raw, text in choices.items()}
+        self.setTextPen(self._text_color)
+        self.setPen(QPen(self._line_color))
+        self.update()
+
+    @property
+    def name_text(self) -> str:
+        """The whole name strip: the names of the lane's signals joined by commas."""
+        return ", ".join(text for text, _color in self._parts)
+
+    @property
+    def name_shown(self) -> str:
+        """The name strip elided to the lane's height."""
+        return QFontMetrics(self._font()).elidedText(self.name_text, Qt.TextElideMode.ElideRight, self._room())
+
+    @property
+    def name_parts(self) -> tuple[tuple[str, QColor], ...]:
+        return self._parts
+
+    @property
+    def text_color(self) -> QColor:
+        return self._text_color
+
+    @property
+    def line_color(self) -> QColor:
+        return self._line_color
+
+    @property
+    def is_enum(self) -> bool:
+        return self._enum is not None
+
+    @property
+    def minor_values(self) -> list[float]:
+        """The minor ticks of the last layout (empty for a value-table lane)."""
+        return list(self._minor)
+
+    def required_width(self) -> int:
+        """The width this axis wants: the name strip, the tick marks and the widest value-table text (or a number)."""
+        metrics = QFontMetrics(self._font())
+        widest = max((metrics.horizontalAdvance(text) for text in self._texts.values()), default=0)
+        return self._strip() + TICK_ROOM_PX + widest
+
+    # -- layout ---------------------------------------------------------------------------
+
+    def _font(self):
+        font = self.style.get("tickFont")
+        return font if font is not None else QApplication.font()
+
+    def _strip(self) -> int:
+        return QFontMetrics(self._font()).height() + NAME_PAD_PX
+
+    def _room(self) -> int:
+        return max(int(self.geometry().height()) - 2 * NAME_PAD_PX, 0)
+
+    def tickValues(self, minVal, maxVal, size):
+        """Only the labelled (major) levels; the minor ticks are drawn by ``generateDrawSpecs``.
+
+        A value-table lane puts its ticks on the table's values that are in view (thinned to the text height);
+        with none in view the lane falls back to numbers.
+        """
+        levels = super().tickValues(minVal, maxVal, size)[:1]
+        if self._enum is not None and maxVal > minVal and size > 0:
+            choices, scale, offset = self._enum
+            height = QFontMetrics(self._font()).height()
+            shown = enum_ticks(choices, scale, offset, minVal, maxVal, size / (maxVal - minVal), height + 2)
+            if shown:
+                return [(1.0, [value for value, _text in shown])]
+        return levels
+
+    def tickStrings(self, values, scale, spacing):
+        if self._texts:
+            texts = [self._texts.get(round(float(value), 9)) for value in values]
+            if values and all(text is not None for text in texts):
+                room = max(int(self.width()) - self._strip() - TICK_ROOM_PX, 0)
+                metrics = QFontMetrics(self._font())
+                return [metrics.elidedText(text, Qt.TextElideMode.ElideRight, room) if room else text
+                        for text in texts]
+        return super().tickStrings(values, scale, spacing)
+
+    def generateDrawSpecs(self, painter):
+        specs = super().generateDrawSpecs(painter)
+        self._minor = []
+        if specs is None:
+            return specs
+        axis_spec, ticks, texts = specs
+        if self._enum is not None or self.range[1] <= self.range[0]:
+            return specs
+        major = self.tickValues(self.range[0], self.range[1], max(self.height(), 1.0))
+        if not major or len(major[0][1]) < 1:
+            return specs
+        step = major[0][0] or 0.0
+        if step <= 0:
+            return specs
+        self._minor = [float(value) for value in minor_ticks(self.range[0], self.range[1], step)]
+        bounds = self.mapRectFromParent(self.geometry())
+        scale = -bounds.height() / (self.range[1] - self.range[0])
+        offset = self.range[0] * scale - bounds.height()
+        pen = QPen(self._line_color)
+        right = bounds.right()
+        extra = [(pen, QPointF(right, value * scale - offset), QPointF(right - MINOR_LENGTH_PX, value * scale - offset))
+                 for value in self._minor]
+        return axis_spec, [*ticks, *extra], texts
+
+    # -- drawing --------------------------------------------------------------------------
+
+    def paint(self, painter, option, widget=None) -> None:
+        super().paint(painter, option, widget)
+        text = self.name_shown
+        if not text:
+            return
+        painter.save()
+        font = self._font()
+        painter.setFont(font)
+        metrics = QFontMetrics(font)
+        rect = self.boundingRect()
+        # Run the text up the left edge: rotate −90° about the strip's bottom-left, so it reads from the bottom.
+        painter.translate(rect.left(), rect.bottom() - NAME_PAD_PX)
+        painter.rotate(-90)
+        x = max((self._room() - metrics.horizontalAdvance(text)) / 2.0, 0.0)
+        baseline = metrics.ascent() + 1
+        colors = self._char_colors()
+        start = 0
+        while start < len(text):
+            color = colors[min(start, len(colors) - 1)]
+            stop = start + 1
+            while stop < len(text) and colors[min(stop, len(colors) - 1)] == color:
+                stop += 1
+            run = text[start:stop]
+            painter.setPen(color)
+            painter.drawText(QPointF(x, baseline), run)
+            x += metrics.horizontalAdvance(run)
+            start = stop
+        painter.restore()
+
+    def _char_colors(self) -> list[QColor]:
+        """The colour of every character of the full name (a separator takes the colour before it)."""
+        colors: list[QColor] = []
+        for number, (text, color) in enumerate(self._parts):
+            colors.extend([color] * len(text))
+            if number < len(self._parts) - 1:
+                colors.extend([color] * 2)
+        return colors
