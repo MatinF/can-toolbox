@@ -103,6 +103,8 @@ class Workspace:
     markers: MarkerSet = MarkerSet()
     # Frames pinned above the trace, in the order they were pinned (at most MAX_PINS).
     pins: tuple[EventKey, ...] = ()
+    # The frame the trace compares Time and Data with (``time == "reference"`` shows Δt to it).
+    reference: EventKey | None = None
     # Remarks made while reading the file (not part of the workspace itself); the window shows them.
     notes: tuple[str, ...] = field(default=(), compare=False)
 
@@ -263,6 +265,7 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
             "mode": workspace.mode,
             "time": workspace.time,
             "pins": _pins_data(workspace.pins, base),
+            "reference": _pins_data((workspace.reference,), base)[0] if workspace.reference else None,
             "display": {
                 "id": "hex" if workspace.display.id_hex else "dec",
                 "data": "hex" if workspace.display.data_hex else "dec",
@@ -412,6 +415,7 @@ def load_workspace(path: Path) -> Workspace:
             markers=_read_markers(data["markers"]) if int(data.get("version", 0)) >= 7 and "markers" in data
             else MarkerSet(),
             pins=_read_pins(trace["pins"], base) if "pins" in trace else (),
+            reference=_read_pins([trace["reference"]], base)[0] if trace.get("reference") is not None else None,
             notes=notes,
         )
     except (KeyError, TypeError, ValueError) as exc:

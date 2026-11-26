@@ -216,6 +216,7 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel = LogsPanel(self.logs, self._binder)
         self.markers_panel = MarkersPanel(self._binder)
         self.pins: list[EventKey] = []
+        self.reference: EventKey | None = None
         self.pinned_panel = PinnedPanel(self._binder)
         self.marker_control = MarkerController(self)
         self.logs_panel.notes = self.merge_entry_notes
@@ -581,6 +582,45 @@ class LogViewerWindow(QMainWindow):
         panel.jump_requested.connect(self.jump_to_pinned)
         panel.unpin_requested.connect(self.unpin)
         panel.unpin_all_requested.connect(self.unpin_all)
+        self.trace.reference_clear_requested.connect(self.clear_reference)
+        panel.trace.reference_clear_requested.connect(self.clear_reference)
+
+    # -- the reference frame -------------------------------------------------------
+
+    def set_reference_at(self, index) -> None:
+        """Make the frame of a trace row the reference: Time can read Δt to it, Data shows what changed."""
+        from can_toolbox.canlog.events import event_key
+
+        if self.view is None or not index.isValid():
+            return
+        position = self.model.frame_position(index)
+        if position is None or not self.model.is_present(position):
+            return
+        self.reference = event_key(self.view, self.model.frame_row(position))
+        self._refresh_reference()
+
+    def clear_reference(self) -> None:
+        if self.reference is not None:
+            self.reference = None
+            self._refresh_reference()
+
+    def _refresh_reference(self, restoring: bool = False) -> None:
+        """Find the reference frame in the view on screen. Without it Δt is unavailable, and times go back to relative."""
+        from can_toolbox.canlog.events import find_event
+
+        view = self.view
+        row = find_event(view, self.reference) if view is not None and self.reference is not None else None
+        self.model.set_reference(row)
+        self.pinned_panel.model.set_reference(row)
+        self.filters.set_reference_available(row is not None)
+        # While a workspace loads, the frame may sit in a log that is not read yet: judge it once all are.
+        waiting = self._pending_workspace is not None and not restoring
+        if view is not None and row is None and not waiting and self.filters.time_mode() == "reference":
+            self.filters.restore_display_modes(self.filters.mode(), "relative")
+            self._apply_time_mode()
+            message = "The reference frame is not in this view; times are relative again."
+            self._add_session_note("[!] " + self._tr(message))  # the status line is soon replaced by the load status
+            self._set_status(message)
 
     # -- pinned events -------------------------------------------------------------
 
@@ -649,7 +689,8 @@ class LogViewerWindow(QMainWindow):
         model.headers = self.model.headers
         model.set_time_digits(self.model.time_digits)
         model.set_display(self.model.display)
-        model.set_absolute_time(self.model.absolute_time)
+        model.set_time_mode(self.model.time_mode)
+        model.set_reference(self.model.reference_row)
 
     def jump_to_pinned(self, row: int) -> None:
         """A pinned frame was chosen: cursor 1 and the graph go there, and the trace selects it if it shows it."""
@@ -914,7 +955,7 @@ class LogViewerWindow(QMainWindow):
         menu = QMenu(self)
         tr = self._tr
         marker = self.model.marker_at(index)
-        pin_action = unpin_action = None
+        pin_action = unpin_action = reference_action = clear_reference_action = None
         if self.view is not None and index.isValid() and marker is None:
             from can_toolbox.canlog.events import event_key
 
@@ -926,6 +967,11 @@ class LogViewerWindow(QMainWindow):
                 unpin_action = menu.addAction(tr("Unpin"))
             if pin_action or unpin_action:
                 menu.addSeparator()
+            reference_action = menu.addAction(tr("Set as Reference"))
+            reference_action.setEnabled(frames.size > 0)
+            if self.reference is not None:
+                clear_reference_action = menu.addAction(tr("Clear Reference"))
+            menu.addSeparator()
         edit_marker_action = menu.addAction(tr("Edit Marker…")) if marker is not None else None
         if edit_marker_action is not None:
             edit_marker_action.setEnabled(not marker.locked)
@@ -950,7 +996,11 @@ class LogViewerWindow(QMainWindow):
         for action in (self.statistics_action, self.info_action, self.signal_search_action):
             menu.addAction(action)
         chosen = menu.exec(self.trace.viewport().mapToGlobal(point))
-        if chosen is not None and chosen is pin_action:
+        if chosen is not None and chosen is reference_action:
+            self.set_reference_at(index)
+        elif chosen is not None and chosen is clear_reference_action:
+            self.clear_reference()
+        elif chosen is not None and chosen is pin_action:
             self.pin_selection()
         elif chosen is not None and chosen is unpin_action:
             self.unpin_selection()
@@ -1568,6 +1618,7 @@ class LogViewerWindow(QMainWindow):
             self._refresh_graph()
             self.marker_control.refresh_view()
             self._refresh_pins()
+            self._refresh_reference()
             self._update_file_label()
             self._update_merge_notice()
             self._set_controls_enabled()
@@ -1582,7 +1633,6 @@ class LogViewerWindow(QMainWindow):
             state.graph_state, self._inherited = self._inherited, None
         self._show_graph_state(state)
         self.marker_control.refresh_view()
-        self._refresh_pins()
         self._loaded_summary = {"count": f"{len(view.frames):,}", "duration": f"{self.duration():.3f}"}
         if active is not None and active.is_channel_subset():
             self._loaded_summary["channels"] = active.channel_summary()
@@ -1593,6 +1643,9 @@ class LogViewerWindow(QMainWindow):
         self._reset_signals()
         self._update_file_label()
         self._update_merge_notice()
+        # Last, so what they report (a reference that is gone) is not overwritten by the load status.
+        self._refresh_pins()
+        self._refresh_reference()
 
     def _show_graph_state(self, entry) -> None:
         """Bounds of the log on the time axis, then what the graph showed for it last, or its end.
@@ -2007,6 +2060,7 @@ class LogViewerWindow(QMainWindow):
             filter_regex=self.filters.filter_regex(),
             markers=MarkerSet(self.markers.user(), self.markers.start_time),
             pins=tuple(self.pins),
+            reference=self.reference,
         )
 
     @staticmethod
@@ -2094,6 +2148,7 @@ class LogViewerWindow(QMainWindow):
         self.graph.restore_cursors(0.0, 0.0, False)
         self.marker_control.clear()
         self.pins = []
+        self.reference = None
         self.log_path = ""
         self._session_notes = []
         self.info.clear()
@@ -2170,6 +2225,8 @@ class LogViewerWindow(QMainWindow):
         missing = [source for source in workspace.sources if source not in present]
         self._pending_workspace = workspace
         self._pending_workspace_path = path
+        # Known before the logs load, so a view shown on the way does not drop the Δt mode.
+        self.reference = workspace.reference
         self.logs.clear()
         self._missing_sources = missing
         for source in missing:
@@ -2207,6 +2264,8 @@ class LogViewerWindow(QMainWindow):
                                      workspace.filter_regex)
         self.pins = list(workspace.pins)
         self._refresh_pins()
+        self.reference = workspace.reference
+        self._refresh_reference(restoring=True)
         self._apply_filter()
         self.signals.clear()
         missing: list[str] = []
@@ -2271,8 +2330,9 @@ class LogViewerWindow(QMainWindow):
                              **self._loaded_summary)
 
     def _apply_time_mode(self, *_args) -> None:
-        self.model.set_absolute_time(self.filters.time_mode() == "absolute")
-        self.pinned_panel.model.set_absolute_time(self.filters.time_mode() == "absolute")
+        mode = self.filters.time_mode()
+        self.model.set_time_mode(mode)
+        self.pinned_panel.model.set_time_mode(mode)
 
     def _find(self, forward: bool) -> None:
         from can_toolbox.canlog.view import FrameQuery

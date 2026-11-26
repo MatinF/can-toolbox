@@ -353,3 +353,16 @@ def test_too_many_pins_are_rejected(tmp_path, monkeypatch):
     with pytest.raises(WorkspaceError, match="invalid entry"):
         load_workspace(path)
 
+
+def test_the_reference_round_trips_and_may_be_absent(tmp_path):
+    reference = EventKey(str(tmp_path / "a.blf"), 1, 0x100, 42)
+    path = save_workspace(tmp_path / "r.cantoolbox.json", Workspace(reference=reference, time="reference"))
+    raw = json.loads(path.read_text(encoding="utf-8"))["trace"]
+    assert raw["time"] == "reference" and raw["reference"]["source"] == "a.blf"
+    loaded = load_workspace(path)
+    assert loaded.reference == EventKey(str((tmp_path / "a.blf").resolve()), 1, 0x100, 42) and loaded.time == "reference"
+    bare = save_workspace(tmp_path / "n.cantoolbox.json", Workspace())
+    assert json.loads(bare.read_text(encoding="utf-8"))["trace"]["reference"] is None
+    assert load_workspace(bare).reference is None
+    assert load_workspace(_v6(tmp_path / "old.cantoolbox.json", {})).reference is None
+

@@ -99,6 +99,12 @@ def test_marker_rows_keep_the_trace_text_readable(theme):
 
 
 @pytest.mark.parametrize("theme", [app_theme.LIGHT, app_theme.DARK], ids=lambda t: t.name)
+def test_changed_bytes_keep_the_trace_text_readable(theme):
+    ratio = contrast(theme.text, theme.diff_bg)
+    assert ratio >= 4.5, f"{theme.name}: text is {ratio:.2f}:1 on a changed byte"
+
+
+@pytest.mark.parametrize("theme", [app_theme.LIGHT, app_theme.DARK], ids=lambda t: t.name)
 def test_tree_views_are_styled_like_the_other_item_views(theme):
     """The signal panel is a QTreeView; without these rules it falls back to the
     native check indicator and loses its banding."""

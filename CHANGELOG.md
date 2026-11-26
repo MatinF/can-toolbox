@@ -18,6 +18,8 @@ for the procedure.
 
 - **Pinned events.** Right-click a trace row → **Pin** keeps the frame in a strip above the trace; click it to jump there. Pins survive filters, offsets and reopening the workspace.
 
+- **Reference event.** Right-click a trace row → **Set as Reference**: **Time → Δt to reference** shows signed times from it, and frames of the same message highlight the data bytes that differ. **Esc** clears it.
+
 ### Changed
 
 - **Workspaces saved by this version use format 7** (markers, pinned events, signal conditions and graph lanes); every older workspace still opens, and 2.5 and older refuse the new ones. See [docs/migration-2.6.md](docs/migration-2.6.md).

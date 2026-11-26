@@ -479,6 +479,10 @@ SHELL_VI = {
     "Unpin All": "Bỏ ghim tất cả",
     "At most {limit} events can be pinned.": "Chỉ ghim được tối đa {limit} sự kiện.",
     "The pinned frame is hidden by the trace filter.": "Frame đã ghim đang bị bộ lọc trace ẩn.",
+    "Set as Reference": "Đặt làm tham chiếu",
+    "Clear Reference": "Bỏ tham chiếu",
+    "Δt to reference": "Δt so với tham chiếu",
+    "The reference frame is not in this view; times are relative again.": "Frame tham chiếu không có trong chế độ xem này; thời gian trở về tương đối.",
 }
 
 VI = {**COMPARE_VI, **SHELL_VI}

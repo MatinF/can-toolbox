@@ -25,6 +25,11 @@ SOURCE_COLUMN = 8
 # Column 0 of a top-level row answers this role for the delegate: None for a frame without signals,
 # False for one that can be expanded, True for one that is.
 EXPAND_ROLE = Qt.ItemDataRole.UserRole + 1
+# Column 0 of the reference frame's row answers True; the delegate marks it.
+REFERENCE_ROLE = Qt.ItemDataRole.UserRole + 2
+# The Data cell of a frame of the reference's message answers the indexes of the bytes that differ from
+# the reference (None when it is the reference, another message or identical).
+DIFF_ROLE = Qt.ItemDataRole.UserRole + 3
 # Copy refuses a selection larger than this: formatting every cell happens on the GUI thread.
 COPY_LIMIT = 1_000_000
 
@@ -62,7 +67,10 @@ class TraceModel(QAbstractTableModel):
         super().__init__(parent)
         self.view = None
         self.rows = None
-        self.absolute_time = False
+        # How the Time column reads: "relative", "absolute" or "reference" (Δt to the reference frame).
+        self.time_mode = "relative"
+        # Row of ``view.frames`` that Time and Data are compared with; None without a reference.
+        self.reference_row: int | None = None
         self.time_digits = 6
         self.display = TraceDisplay()
         self.headers = list(COLUMNS)
@@ -86,6 +94,23 @@ class TraceModel(QAbstractTableModel):
         if display != self.display:
             self.display = display
             self._repaint_all()
+
+    @property
+    def absolute_time(self) -> bool:
+        return self.time_mode == "absolute"
+
+    def set_time_mode(self, mode: str) -> None:
+        if mode != self.time_mode:
+            self.time_mode = mode
+            if self.rowCount():
+                self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, 0))
+
+    def set_reference(self, row: int | None) -> None:
+        """Compare with frame ``row`` of the view's frame table (``None`` clears the reference)."""
+        if row == self.reference_row:
+            return
+        self.reference_row = row
+        self._repaint_all()
 
     def set_time_digits(self, digits: int) -> None:
         if digits != self.time_digits:
@@ -431,9 +456,7 @@ class TraceModel(QAbstractTableModel):
         return bool(self.view.message_name(self.frame_row(position)))
 
     def set_absolute_time(self, absolute: bool) -> None:
-        self.absolute_time = absolute
-        if self.rowCount():
-            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, 0))
+        self.set_time_mode("absolute" if absolute else "relative")
 
     # -- Qt model --------------------------------------------------------------------
 
@@ -470,6 +493,10 @@ class TraceModel(QAbstractTableModel):
             if column or not self.has_signals(position):
                 return None
             return self._layout.is_expanded(position)
+        if role == REFERENCE_ROLE:
+            return column == 0 and row == self.reference_row
+        if role == DIFF_ROLE:
+            return self._changed_bytes(row) if column == DATA_COLUMN else None
         if not present and role == Qt.ItemDataRole.DisplayRole and column in (0, 4, 5, 6, 7, SOURCE_COLUMN):
             return ""  # the message has not appeared yet at the cursor
         if not present and role == Qt.ItemDataRole.ForegroundRole:
@@ -508,6 +535,27 @@ class TraceModel(QAbstractTableModel):
         elif role == Qt.ItemDataRole.ToolTipRole and column == NAME_COLUMN and not flags & FLAG_ERROR:
             return self.message_comment(position) or None
         return None
+
+    def _changed_bytes(self, row: int) -> tuple[int, ...] | None:
+        """Indexes of the data bytes of frame ``row`` that differ from the reference's; ``None`` when none do.
+
+        Only a frame of the reference's own message (channel, ID and its extended flag) is compared; a byte
+        past the end of the shorter frame counts as different.
+        """
+        reference = self.reference_row
+        if reference is None or row == reference or not 0 <= reference < len(self.view.frames):
+            return None
+        from can_toolbox.canlog.table import FLAG_EXTENDED
+
+        frames = self.view.frames
+        if (frames.channel[row] != frames.channel[reference]
+                or frames.arbitration_id[row] != frames.arbitration_id[reference]
+                or (int(frames.flags[row]) ^ int(frames.flags[reference])) & FLAG_EXTENDED):
+            return None
+        mine, theirs = frames.data(row), frames.data(reference)
+        differing = tuple(index for index in range(max(len(mine), len(theirs)))
+                          if index >= len(mine) or index >= len(theirs) or mine[index] != theirs[index])
+        return differing or None
 
     def _marker_data(self, marker, column: int, role):
         """A marker row: its time, name and comment, on the theme's marker background."""
@@ -568,6 +616,9 @@ class TraceModel(QAbstractTableModel):
     def _time_text(self, time_ns: int) -> str:
         view = self.view
         digits = self.time_digits
+        reference = self.reference_row
+        if self.time_mode == "reference" and reference is not None and 0 <= reference < len(view.frames):
+            return f"{(time_ns - int(view.frames.time_ns[reference])) / 1e9:+.{digits}f}"
         if not self.absolute_time:
             return f"{(time_ns - view.origin_ns) / 1e9:.{digits}f}"
         if view.frames.start_time > 0:

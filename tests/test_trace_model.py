@@ -21,7 +21,15 @@ from can_toolbox.canlog.reader import LogFile  # noqa: E402
 from can_toolbox.canlog.table import FLAG_ERROR, FLAG_RX, FrameTable  # noqa: E402
 from can_toolbox.canlog.view import FrameFilter, LogView  # noqa: E402
 from can_toolbox.ui.logview.panels import ARROW_WIDTH, TraceView, build_trace_view  # noqa: E402
-from can_toolbox.ui.logview.trace import DATA_COLUMN, EXPAND_ROLE, NAME_COLUMN, SOURCE_COLUMN, TraceModel  # noqa: E402
+from can_toolbox.ui.logview.trace import (  # noqa: E402
+    DATA_COLUMN,
+    DIFF_ROLE,
+    EXPAND_ROLE,
+    NAME_COLUMN,
+    REFERENCE_ROLE,
+    SOURCE_COLUMN,
+    TraceModel,
+)
 
 pytestmark = pytest.mark.gui
 
@@ -662,3 +670,95 @@ def test_a_log_marker_row_names_its_file_and_a_fixed_position_trace_has_none(app
     model.set_rows(view, view.rows)  # what fixed position does
     assert model.rowCount() == 3 and all(model.marker_at(model.index(r, 0)) is None for r in range(3))
     assert replace(log, source=None).source is None
+
+
+# -- reference frame ------------------------------------------------------------------
+
+
+def table_of(frames) -> FrameTable:
+    """Frames 1 ms apart from ``(arbitration_id, channel, data)``; IDs above 0x7FF are extended."""
+    from can_toolbox.canlog.table import FLAG_EXTENDED
+
+    count = len(frames)
+    flags = np.array([FLAG_RX | (FLAG_EXTENDED if ident > 0x7FF else 0) for ident, _, _ in frames], np.uint8)
+    sizes = [len(data) for _, _, data in frames]
+    return FrameTable(
+        time_ns=np.arange(count, dtype=np.int64) * 1_000_000,
+        arbitration_id=np.array([ident for ident, _, _ in frames], np.uint32),
+        channel=np.array([channel for _, channel, _ in frames], np.uint16),
+        dlc=np.array(sizes, np.uint8), flags=flags,
+        offsets=np.concatenate(([0], np.cumsum(sizes))).astype(np.int64),
+        payload=np.frombuffer(b"".join(data for _, _, data in frames), np.uint8).copy(),
+        start_time=1_700_000_000.0,
+    )
+
+
+def reference_model(frames, database):
+    view = LogView(LogFile(Path("ref.blf"), table_of(frames), "BLF"), database)
+    view.apply(FrameFilter())
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    return model
+
+
+def test_time_reads_signed_delta_to_the_reference_in_the_configured_digits(app, database):
+    model = reference_model([(0x100, 1, b"\x00")] * 4, database)
+    model.set_time_mode("reference")
+    assert model.index(2, 0).data() == "0.002000"  # no reference yet: as relative
+    model.set_reference(1)
+    assert [model.index(row, 0).data() for row in range(4)] == ["-0.001000", "+0.000000", "+0.001000", "+0.002000"]
+    model.set_time_digits(3)
+    assert model.index(3, 0).data() == "+0.002"
+    model.set_time_mode("relative")
+    assert model.index(3, 0).data() == "0.003"
+    model.set_reference(None)
+    model.set_time_mode("reference")
+    assert model.index(3, 0).data() == "0.003"
+
+
+def test_changed_bytes_are_those_that_differ_from_the_reference_of_the_same_message(app, database):
+    model = reference_model([
+        (0x100, 1, bytes([1, 2, 3, 4])),       # 0: the reference
+        (0x100, 1, bytes([1, 9, 3, 7])),       # 1: bytes 1 and 3 changed
+        (0x100, 1, bytes([1, 2, 3, 4])),       # 2: identical
+        (0x100, 2, bytes([9, 9, 9, 9])),       # 3: another channel
+        (0x100, 1, bytes([1, 2, 3, 4, 5, 6])),  # 4: longer (CAN FD): the extra bytes differ
+        (0x100, 1, bytes([1, 2])),             # 5: shorter: the missing bytes differ
+        (0x80000100, 1, bytes([9, 9, 9, 9])),  # 6: the extended ID with the same number
+    ], database)
+    assert all(model.index(row, DATA_COLUMN).data(DIFF_ROLE) is None for row in range(7))
+    model.set_reference(0)
+    changed = [model.index(row, DATA_COLUMN).data(DIFF_ROLE) for row in range(7)]
+    assert changed == [None, (1, 3), None, None, (4, 5), (2, 3), None]
+    assert model.index(1, 0).data(DIFF_ROLE) is None  # only the Data column answers
+    assert [model.index(row, 0).data(REFERENCE_ROLE) for row in range(3)] == [True, False, False]
+    assert model.index(0, DATA_COLUMN).data(REFERENCE_ROLE) is False
+
+
+def test_the_changed_bytes_do_not_depend_on_how_the_data_is_written(app, database):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    model = reference_model([(0x100, 1, bytes([10, 20])), (0x100, 1, bytes([10, 99]))], database)
+    model.set_reference(0)
+    model.set_display(TraceDisplay(data_hex=False))
+    assert model.index(1, DATA_COLUMN).data() == "10 99" and model.index(1, DATA_COLUMN).data(DIFF_ROLE) == (1,)
+    model.set_display(TraceDisplay(data_hex=True))
+    assert model.index(1, DATA_COLUMN).data() == "0A 63"
+
+
+def test_the_trace_paints_changed_bytes_on_the_highlight_in_both_themes(app, database):
+    from can_toolbox.ui import theme as app_theme
+
+    model = reference_model([(0x100, 1, bytes([1, 2, 3, 4])), (0x100, 1, bytes([1, 2, 3, 9]))], database)
+    model.set_reference(0)
+    trace = shown_trace(app, model)
+    trace.setCurrentIndex(model.index(0, 0))  # the second row is not selected
+    for name in ("light", "dark"):
+        app_theme.manager.apply(app, name)
+        theme = app_theme.current_theme()
+        rect = trace.visualRect(model.index(1, DATA_COLUMN))
+        image = trace.viewport().grab().toImage()
+        highlight = QColor(theme.diff_bg).rgb()
+        found = {image.pixelColor(x, rect.center().y()).rgb() for x in range(rect.left(), rect.right())}
+        assert highlight in found, name
+

@@ -7,7 +7,7 @@ import re
 from functools import partial
 
 import numpy as np
-from PySide6.QtCore import QPointF, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QKeySequence, QPainter, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -32,7 +32,14 @@ from PySide6.QtWidgets import (
 
 from can_toolbox.ui import theme as app_theme
 from can_toolbox.ui.logview.signal_tree import SignalTree
-from can_toolbox.ui.logview.trace import DATA_COLUMN, EXPAND_ROLE, NAME_COLUMN, SOURCE_COLUMN
+from can_toolbox.ui.logview.trace import (
+    DATA_COLUMN,
+    DIFF_ROLE,
+    EXPAND_ROLE,
+    NAME_COLUMN,
+    REFERENCE_ROLE,
+    SOURCE_COLUMN,
+)
 from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, mark_invalid, regex_toggle
 
 TRACE_REGEX_KEY = "logview/trace/filter_regex"
@@ -61,11 +68,44 @@ class TraceDelegate(QStyledItemDelegate):
         if index.column() == NAME_COLUMN and model.locate(index)[1] >= 0:
             self._paint_signal_name(painter, option, index)
             return
+        if index.column() == DATA_COLUMN and index.data(DIFF_ROLE):
+            self._paint_changed_bytes(painter, option, index, index.data(DIFF_ROLE))
+            return
         super().paint(painter, option, index)
         if index.column() == 0:
             expanded = index.data(EXPAND_ROLE)
             if expanded is not None:
                 self._paint_arrow(painter, option.rect, bool(expanded))
+            if index.data(REFERENCE_ROLE):
+                size = max(option.rect.height() - 6, 8)
+                top = option.rect.top() + (option.rect.height() - size) // 2
+                app_theme.icon("reference").paint(painter, QRect(option.rect.left() + ARROW_WIDTH, top, size, size))
+
+    def _paint_changed_bytes(self, painter, option, index, changed) -> None:
+        """The row as usual, then the data byte by byte, the ones that differ from the reference on a highlight."""
+        options = QStyleOptionViewItem(option)
+        self.initStyleOption(options, index)
+        text, options.text = options.text, ""
+        style = options.widget.style() if options.widget is not None else QApplication.style()
+        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, options, painter, options.widget)
+        theme = app_theme.current_theme()
+        metrics = options.fontMetrics
+        rect = options.rect.adjusted(4, 0, -4, 0)
+        gap = metrics.horizontalAdvance(" ")
+        x = rect.left()
+        painter.save()
+        painter.setFont(options.font)
+        painter.setClipRect(options.rect)
+        painter.setPen(QColor(theme.text))
+        changed = set(changed)
+        for number, token in enumerate(text.split(" ")):
+            width = metrics.horizontalAdvance(token)
+            if number in changed:
+                painter.fillRect(QRect(x - 1, rect.top() + 1, width + 2, rect.height() - 2), QColor(theme.diff_bg))
+            painter.drawText(QRect(x, rect.top(), width + 2, rect.height()),
+                             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), token)
+            x += width + gap
+        painter.restore()
 
     def _paint_arrow(self, painter, rect, expanded: bool) -> None:
         centre_x = rect.left() + ARROW_WIDTH / 2
@@ -107,6 +147,8 @@ class TraceView(QTableView):
     selection_is_automatic = False
     # Ctrl+C: the window owns the clipboard and the status line.
     copy_requested = Signal()
+    # Esc: drop the reference frame.
+    reference_clear_requested = Signal()
 
     def selected_rows(self) -> np.ndarray:
         """Table rows of the selection, sorted, without building an index per row."""
@@ -155,6 +197,10 @@ class TraceView(QTableView):
     def keyPressEvent(self, event) -> None:
         if event.matches(QKeySequence.StandardKey.Copy):
             self.copy_requested.emit()
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Escape and not event.modifiers():
+            self.reference_clear_requested.emit()
             event.accept()
             return
         model = self.model()
@@ -220,6 +266,7 @@ def build_trace_view(model) -> TraceView:
     trace.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
     trace.setItemDelegateForColumn(0, TraceDelegate(trace))
     trace.setItemDelegateForColumn(NAME_COLUMN, TraceDelegate(trace))
+    trace.setItemDelegateForColumn(DATA_COLUMN, TraceDelegate(trace))
     vertical = trace.verticalHeader()
     vertical.hide()
     vertical.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)  # millions of rows: never measure them
@@ -320,6 +367,8 @@ class FilterBar(QWidget):
         self.time_input.setMinimumWidth(110)
         self.time_input.addItem("Relative", "relative")
         self.time_input.addItem("Absolute", "absolute")
+        self.time_input.addItem("Δt to reference", "reference")
+        self.set_reference_available(False)
         self.find_input = QLineEdit()
         self.find_input.setClearButtonEnabled(True)
         self.find_input.setMinimumWidth(110)
@@ -489,6 +538,12 @@ class FilterBar(QWidget):
     def filter_regex(self) -> bool:
         return self.regex_button.isChecked()
 
+    def set_reference_available(self, available: bool) -> None:
+        """Δt to reference can be chosen only while there is a reference frame."""
+        item = self.time_input.model().item(self.time_input.findData("reference"))
+        if item is not None:
+            item.setEnabled(available)
+
     def restore_filters(self, text: str, channel: int, direction: str, errors: bool, regex: bool = False) -> None:
         """Set the filter controls without filtering; ``regex`` is part of what the text means.
 
@@ -520,6 +575,7 @@ class FilterBar(QWidget):
         self.mode_input.setItemText(1, tr("Fixed position"))
         self.time_input.setItemText(0, tr("Relative"))
         self.time_input.setItemText(1, tr("Absolute"))
+        self.time_input.setItemText(2, tr("Δt to reference"))
         if self.channel_input.count():
             self.channel_input.setItemText(0, tr("All"))
         if self.source_input.count():
