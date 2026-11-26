@@ -42,6 +42,7 @@ from can_toolbox.ui.logview.dialogs import (
     GoToTimeDialog,
 )
 from can_toolbox.ui.logview.export_dialog import ExportDialog
+from can_toolbox.ui.logview.graph_pages import GraphPage, GraphPages
 from can_toolbox.ui.logview.log_set import LogEntry, LogSet, MissingSource
 from can_toolbox.ui.logview.logs_panel import LogsPanel
 from can_toolbox.ui.logview.marker_control import MarkerController
@@ -199,9 +200,6 @@ class LogViewerWindow(QMainWindow):
     # -- construction --------------------------------------------------------------
 
     def _build_widgets(self) -> None:
-        from can_toolbox.ui.graphics import GraphPanel
-
-        self.signals = SignalSet(self)
         self.model = TraceModel(self)
         self.trace = build_trace_view(self.model)
         self._restore_trace_columns()
@@ -209,22 +207,9 @@ class LogViewerWindow(QMainWindow):
         self.channel_panel = ChannelStatisticsPanel()
         self.channel_statistics = self.channel_panel.table
         self.info = build_info_view()
-        from can_toolbox.ui.settings_dialog import (
-            SHOW_SAMPLES_KEY,
-            cursor_width,
-            line_width,
-            show_samples,
-            time_digits,
-        )
+        from can_toolbox.ui.settings_dialog import time_digits
 
-        self.graph = GraphPanel(self._binder, actions=self.graph_actions)
         self.model.set_time_digits(time_digits(self._settings))
-        self.graph.set_line_width(line_width(self._settings))
-        self.graph.set_cursor_width(cursor_width(self._settings))
-        self.graph.set_show_samples(show_samples(self._settings))
-        self.graph.samples_toggled.connect(lambda shown: self._settings.setValue(SHOW_SAMPLES_KEY, shown))
-        self.signal_panel = SignalPanel(self.signals, self._binder, self._settings)
-        self.signal_panel.graph = self.graph
         self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
         self.markers_panel = MarkersPanel(self._binder)
@@ -241,14 +226,10 @@ class LogViewerWindow(QMainWindow):
         # real central widget Qt hands the leftover width to the dock areas, which
         # leaves dead space beside the panels. The signal list shares it, as in a
         # CANoe Graphics window.
-        self.graph_splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.graph_splitter.setObjectName("graphSplitter")
-        self.graph_splitter.addWidget(self.signal_panel)
-        self.graph_splitter.addWidget(self.graph)
-        self.graph_splitter.setStretchFactor(0, 1)
-        self.graph_splitter.setStretchFactor(1, 3)
-        self.graph_splitter.setSizes([360, 900])
-        self.setCentralWidget(self.graph_splitter)
+        self.graph_tabs = QTabWidget()
+        self.graph_tabs.setObjectName("graphTabs")
+        self.pages = GraphPages(self.graph_tabs, self._make_page, self._binder)
+        self.setCentralWidget(self.graph_tabs)
 
         # The filter bar belongs to the trace it filters, not to the window.
         self.trace_panel = QWidget()
@@ -304,6 +285,7 @@ class LogViewerWindow(QMainWindow):
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
         self.signal_browser_action = self._action("Signal Browser")
+        self.new_graphics_action = self._action("New Graphics")
         self.detail_action = self._action("Detail View", checkable=True)
         self.new_marker_action = self._action("New Marker…", icon="marker")
         # M works while the graph has the focus, so typing an m in a text field adds nothing.
@@ -326,6 +308,106 @@ class LogViewerWindow(QMainWindow):
             action.setIcon(themed_icon(icon))
         action.setCheckable(checkable)
         return action
+
+    # -- Graphics pages --------------------------------------------------------------
+
+    @property
+    def graph(self):
+        """The plot of the Graphics tab on screen."""
+        return self.pages.current.graph
+
+    @property
+    def signals(self):
+        """The signal list of the Graphics tab on screen."""
+        return self.pages.current.signals
+
+    @property
+    def signal_panel(self):
+        return self.pages.current.panel
+
+    @property
+    def graph_splitter(self):
+        return self.pages.current.splitter
+
+    def _make_page(self) -> GraphPage:
+        from can_toolbox.ui.graphics import GraphPanel
+        from can_toolbox.ui.settings_dialog import cursor_width, line_width, show_samples
+
+        signals = SignalSet(self)
+        graph = GraphPanel(self._binder, actions=self.graph_actions)
+        graph.set_line_width(line_width(self._settings))
+        graph.set_cursor_width(cursor_width(self._settings))
+        graph.set_show_samples(show_samples(self._settings))
+        panel = SignalPanel(signals, self._binder, self._settings)
+        panel.graph = graph
+        # The signal list shares the tab with the graph, as in a CANoe Graphics window.
+        splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setObjectName("graphSplitter")
+        splitter.addWidget(panel)
+        splitter.addWidget(graph)
+        splitter.setStretchFactor(0, 1)
+        splitter.setStretchFactor(1, 3)
+        splitter.setSizes([360, 900])
+        page = GraphPage(signals, panel, graph, splitter)
+        self._wire_page(page)
+        return page
+
+    def _wire_page(self, page: GraphPage) -> None:
+        """Connect one page to the window. Handlers read the page on screen through the properties above, so
+        nothing here binds a method of a particular page except where the page owns the signal."""
+        graph = page.graph
+        graph.samples_toggled.connect(self._samples_toggled)
+        page.signals.changed.connect(lambda: self._signals_changed(page))
+        # A selection change redraws the graph but must never rebuild the panel.
+        page.signals.selection_changed.connect(lambda: self._signals_changed(page))
+        page.panel.add_requested.connect(self._open_signal_browser)
+        page.panel.focus_changed.connect(graph.set_focus_ref)
+        graph.remove_requested.connect(self._remove_selected_signals)
+        graph.clear_requested.connect(page.signals.clear)
+        graph.range_changed.connect(page.panel.set_range)
+        graph.signal_dropped.connect(self._plot_refs)
+        graph.messages_dropped.connect(self._plot_messages)
+        graph.cursor_moved.connect(self._cursor_moved)
+        graph.cursors_changed.connect(self._update_signal_values)
+        graph.measuring_changed.connect(self._measuring_changed)
+        graph.lane_menu_requested.connect(self._show_lane_menu)
+        graph.addAction(self.add_marker_action)
+        graph.marker_add_requested.connect(lambda *args: self.marker_control.add_at(*args))
+        graph.marker_moved.connect(lambda *args: self.marker_control.moved(*args))
+        graph.marker_move_refused.connect(lambda *args: self.marker_control.refused(*args))
+        graph.marker_menu_requested.connect(lambda *args: self.marker_control.show_menu(*args))
+        control = getattr(self, "marker_control", None)
+        if control is not None:
+            graph.set_markers(control._marks())
+
+    def _samples_toggled(self, shown: bool) -> None:
+        from can_toolbox.ui.settings_dialog import SHOW_SAMPLES_KEY
+
+        self._settings.setValue(SHOW_SAMPLES_KEY, shown)
+        for page in self.pages.pages:
+            page.graph.set_show_samples(shown)
+
+    def _page_shown(self, previous, page: GraphPage) -> None:
+        """Another Graphics tab came to the front: it takes over the time range, the cursors and the markers."""
+        from can_toolbox.ui.settings_dialog import fit_limit_s
+
+        graph = page.graph
+        graph.set_time_bounds(self.duration(), fit_limit_s(self._settings))
+        if previous is not None:
+            old = previous.graph
+            graph.set_x_range(*old.x_range())
+            first_shown = old.cursor_mode() in ("one", "two")
+            if (graph.cursor_mode() in ("one", "two")) != first_shown:
+                graph.set_cursor_visible(0, first_shown)
+            graph.restore_cursors(*old.cursor_time, old.measuring)
+            self.cursor1_action.blockSignals(True)
+            self.cursor1_action.setChecked(first_shown)
+            self.cursor1_action.blockSignals(False)
+        control = getattr(self, "marker_control", None)
+        if control is not None:
+            graph.set_markers(control._marks())
+        page.stale = False
+        self._refresh_graph()
 
     def _theme_changed(self, _theme=None) -> None:
         self._update_icons()
@@ -451,6 +533,7 @@ class LogViewerWindow(QMainWindow):
             self._binder.bind(action.setText, key)
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.signal_browser_action)
+        self.view_menu.addAction(self.new_graphics_action)
         self.view_menu.addAction(self.detail_action)
         self.view_menu.addSeparator()
         for action in self.graph_actions:
@@ -572,28 +655,16 @@ class LogViewerWindow(QMainWindow):
         self.signal_browser.plot_requested.connect(self.plot_signal)
         self.signal_browser.add_selected.connect(self._plot_selected)
         self.signal_browser_action.triggered.connect(self._open_signal_browser)
-        self.signals.changed.connect(self._signals_changed)
-        # A selection change redraws the graph but must never rebuild the panel.
-        self.signals.selection_changed.connect(self._refresh_graph)
-        self.signal_panel.add_requested.connect(self._open_signal_browser)
-        self.signal_panel.focus_changed.connect(self.graph.set_focus_ref)
-        self.graph.remove_requested.connect(self._remove_selected_signals)
-        self.graph.clear_requested.connect(self.signals.clear)
-        self.graph.range_changed.connect(self.signal_panel.set_range)
-        self.graph.signal_dropped.connect(self._plot_refs)
-        self.graph.messages_dropped.connect(self._plot_messages)
-        self.graph.cursor_moved.connect(self._cursor_moved)
-        self.graph.cursors_changed.connect(self._update_signal_values)
-        self.graph.measuring_changed.connect(self._measuring_changed)
-        self.fit_action.triggered.connect(self.graph.fit)
-        self.fit_x_action.triggered.connect(self.graph.fit_x)
-        self.fit_y_action.triggered.connect(self.graph.fit_y)
-        self.default_all_y_action.triggered.connect(self.signals.default_all_y)
-        self.graph.lane_menu_requested.connect(self._show_lane_menu)
+        self.pages.current_changed.connect(self._page_shown)
+        self.new_graphics_action.triggered.connect(lambda: self.pages.add())
+        self.fit_action.triggered.connect(lambda: self.graph.fit())
+        self.fit_x_action.triggered.connect(lambda: self.graph.fit_x())
+        self.fit_y_action.triggered.connect(lambda: self.graph.fit_y())
+        self.default_all_y_action.triggered.connect(lambda: self.signals.default_all_y())
         self.zoom_in_action.triggered.connect(lambda: self.graph.zoom(ZOOM_STEP))
         self.zoom_out_action.triggered.connect(lambda: self.graph.zoom(1 / ZOOM_STEP))
         self.cursor1_action.toggled.connect(lambda shown: self.graph.set_cursor_visible(0, shown))
-        self.cursor2_action.toggled.connect(self.graph.set_measuring)
+        self.cursor2_action.toggled.connect(lambda shown: self.graph.set_measuring(shown))
         self.cursor_mode_one_action.triggered.connect(lambda: self.set_cursor_mode("one"))
         self.cursor_mode_two_action.triggered.connect(lambda: self.set_cursor_mode("two"))
         self.go_to_time_action.triggered.connect(self._choose_go_to_time)
@@ -606,15 +677,10 @@ class LogViewerWindow(QMainWindow):
 
     def _wire_markers(self) -> None:
         control, panel = self.marker_control, self.markers_panel
-        self.graph.addAction(self.add_marker_action)
         self.new_marker_action.triggered.connect(lambda: control.new_dialog())
         self.add_marker_action.triggered.connect(control.add_at_cursor)
         self.next_marker_action.triggered.connect(lambda: control.step(True))
         self.previous_marker_action.triggered.connect(lambda: control.step(False))
-        self.graph.marker_add_requested.connect(control.add_at)
-        self.graph.marker_moved.connect(control.moved)
-        self.graph.marker_move_refused.connect(control.refused)
-        self.graph.marker_menu_requested.connect(control.show_menu)
         panel.go_to_requested.connect(control.go_to)
         panel.edit_requested.connect(control.edit_dialog)
         panel.delete_requested.connect(control.delete)
@@ -832,8 +898,10 @@ class LogViewerWindow(QMainWindow):
         self._channels_dirty = True
         self._refresh_channel_statistics()
         self._update_file_label()
-        self.graph.set_languages()
-        self.signal_panel.update_language()
+        for page in self.pages.pages:
+            page.graph.set_languages()
+            page.panel.update_language()
+        self.pages.retitle()
         self.signal_browser.update_language()
         self.markers_panel.update_language()
         self.marker_control.set_markers(self.marker_control.markers)
@@ -1906,8 +1974,11 @@ class LogViewerWindow(QMainWindow):
 
     def apply_graph_settings(self) -> None:
         """The fit limit changed in Settings: bound the time axis again."""
-        from can_toolbox.ui.settings_dialog import fit_limit_s, time_digits
+        from can_toolbox.ui.settings_dialog import cursor_width, fit_limit_s, line_width, time_digits
 
+        for page in self.pages.pages:
+            page.graph.set_line_width(line_width(self._settings))
+            page.graph.set_cursor_width(cursor_width(self._settings))
         self.graph.set_time_bounds(self.duration(), fit_limit_s(self._settings))
         self.model.set_time_digits(time_digits(self._settings))
 
@@ -2301,10 +2372,25 @@ class LogViewerWindow(QMainWindow):
         sources += [item.source for item in self.logs.missing if self.logs.find(item.path) is None]
         return tuple(sorted(sources, key=lambda source: self.logs.rank(source.path)))
 
+    @staticmethod
+    def _graphics_page(page):
+        from can_toolbox.canlog.workspace import GraphicsPage
+
+        drawn = set(page.signals.visible_entries())
+        return GraphicsPage(
+            name=page.name,
+            signals=tuple(_plotted(entry, drawn) for entry in page.signals.root),
+            groups=tuple(
+                SignalGroup(group.name, tuple(_plotted(entry, drawn) for entry in group.entries), group.expanded,
+                            group.layout, group.y_range)
+                for group in page.signals.groups
+            ),
+            plot_mode=page.panel.plot_mode,
+        )
+
     def current_workspace(self):
         from can_toolbox.canlog.workspace import Workspace
 
-        drawn = set(self.signals.visible_entries())
         return Workspace(
             sources=self._ordered_sources(),
             merge_mode=self.logs.merge_mode,
@@ -2317,15 +2403,10 @@ class LogViewerWindow(QMainWindow):
             errors=self.filters.errors_input.isChecked(),
             mode=self.filters.mode(),
             time=self.filters.time_mode(),
-            signals=tuple(_plotted(entry, drawn) for entry in self.signals.root),
-            groups=tuple(
-                SignalGroup(group.name, tuple(_plotted(entry, drawn) for entry in group.entries), group.expanded,
-                            group.layout, group.y_range)
-                for group in self.signals.groups
-            ),
+            graphics=tuple(self._graphics_page(page) for page in self.pages.pages),
+            active_graphics=self.pages.pages.index(self.pages.current),
             cursors=tuple(self.graph.cursor_time),
             measure=self.graph.measuring,
-            plot_mode=self.signal_panel.plot_mode,
             display=self.model.display,
             filter_regex=self.filters.filter_regex(),
             condition=self.condition.text,
@@ -2336,8 +2417,8 @@ class LogViewerWindow(QMainWindow):
 
     @staticmethod
     def _comparable(workspace):
-        """A workspace without its cursors: moving or adding a cursor is not a change worth saving."""
-        return dataclasses.replace(workspace, cursors=(0.0, 0.0), measure=False)
+        """A workspace without its cursors and active tab: moving a cursor or changing tab is not a change to save."""
+        return dataclasses.replace(workspace, cursors=(0.0, 0.0), measure=False, active_graphics=0)
 
     def _mark_clean(self) -> None:
         """Take the current state as the saved one."""
@@ -2397,6 +2478,7 @@ class LogViewerWindow(QMainWindow):
         self._pending_workspace = None
         self._pending_workspace_path = None
         self.sort_control.reset()
+        self.pages.reset()
         self.signals.clear()
         self.signal_panel.set_plot_mode(False, [])
         self.logs.clear()
@@ -2533,6 +2615,33 @@ class LogViewerWindow(QMainWindow):
             return
         self._restore_view_settings(workspace)
 
+    def _restore_page(self, page: GraphPage, stored_page, missing: list[str]) -> None:
+        signals = page.signals
+        signals.clear()
+
+        def restore(plotted, group) -> None:
+            signals.add(plotted.ref, group, visible=plotted.visible, color_index=plotted.color,
+                        y_range=plotted.y_range)
+            if not self._in_log(plotted.ref) and plotted.ref.signal not in missing:
+                missing.append(plotted.ref.signal)
+
+        for stored in stored_page.groups:
+            group = signals.new_group(stored.name)
+            group.expanded = stored.expanded
+            signals.set_layout(group, stored.layout)
+            signals.set_y_range(group, stored.y_range)
+            for plotted in stored.signals:
+                restore(plotted, group)
+        for plotted in stored_page.signals:
+            restore(plotted, None)
+        if stored_page.plot_mode:
+            # The checkboxes mean nothing in plot mode, so hand the panel the
+            # rows that were drawn; a rebuild must not be able to lose them.
+            drawn = [entry for entry in signals.entries() if entry.visible]
+            page.panel.set_plot_mode(True, drawn)
+        else:
+            page.panel.set_plot_mode(False, [])
+
     def _restore_view_settings(self, workspace) -> None:
         """The trace settings, signal list and cursors of a workspace, for the view that is on screen."""
         self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors,
@@ -2544,31 +2653,14 @@ class LogViewerWindow(QMainWindow):
         self.reference = workspace.reference
         self._refresh_reference(restoring=True)
         self._apply_filter()
-        self.signals.clear()
         missing: list[str] = []
-
-        def restore(plotted, group) -> None:
-            self.signals.add(plotted.ref, group, visible=plotted.visible, color_index=plotted.color,
-                             y_range=plotted.y_range)
-            if not self._in_log(plotted.ref):
-                missing.append(plotted.ref.signal)
-
-        for stored in workspace.groups:
-            group = self.signals.new_group(stored.name)
-            group.expanded = stored.expanded
-            self.signals.set_layout(group, stored.layout)
-            self.signals.set_y_range(group, stored.y_range)
-            for plotted in stored.signals:
-                restore(plotted, group)
-        for plotted in workspace.signals:
-            restore(plotted, None)
-        if workspace.plot_mode:
-            # The checkboxes mean nothing in plot mode, so hand the panel the
-            # rows that were drawn; a rebuild must not be able to lose them.
-            drawn = [entry for entry in self.signals.entries() if entry.visible]
-            self.signal_panel.set_plot_mode(True, drawn)
-        else:
-            self.signal_panel.set_plot_mode(False, [])
+        self.pages.reset()
+        # Every page is filled while the first one is on screen, so nothing decodes for a page before it is shown.
+        for number, stored_page in enumerate(workspace.graphics):
+            page = self.pages.pages[0] if number == 0 else self.pages.add(activate=False)
+            self.pages.rename(page, stored_page.name)
+            self._restore_page(page, stored_page, missing)
+        self.pages.set_current(self.pages.pages[workspace.active_graphics])
         self._refresh_graph()
         self.graph.restore_cursors(*workspace.cursors, workspace.measure)
         self.marker_control.restore(workspace.markers)
@@ -2808,8 +2900,12 @@ class LogViewerWindow(QMainWindow):
         # Whatever the stale result left undecoded is asked for again.
         self._request_decode()
 
-    def _signals_changed(self) -> None:
-        self._refresh_graph()
+    def _signals_changed(self, page: GraphPage | None = None) -> None:
+        """A signal list changed: the page on screen redraws, a hidden one only notes that it must."""
+        if page is None or page is self.pages.current:
+            self._refresh_graph()
+        else:
+            page.stale = True
 
     def _refresh_graph(self) -> None:
         """Draw the visible entries that this log has decoded, in list order; decode the rest.
