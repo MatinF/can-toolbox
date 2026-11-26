@@ -280,3 +280,74 @@ def test_the_mouse_on_the_strip_adds_and_drags_markers(window, log_files):
     QTest.mouseRelease(viewport, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier, end)
     assert _seconds(window, window.markers.get(marker.id)) == pytest.approx(0.3, abs=0.02)
     assert window.graph._grab is None
+
+
+def _chronological(window):
+    window.filters.mode_input.setCurrentIndex(window.filters.mode_input.findData("chronological"))
+    wait_until(lambda: window.filters.mode() == "chronological" and window.model.rows is not None)
+
+
+def test_markers_are_rows_of_the_chronological_trace_only(window, log_files):
+    _plotted(window, log_files)
+    control = window.marker_control
+    marker_id = control.add_at(0.0105)
+    assert window.model.rowCount() == window.model.top_count()  # fixed position: no marker rows
+    _chronological(window)
+    row = window.model.marker_row(marker_id)
+    assert row > 0 and window.model.index(row, 3).data() == "Marker 1"
+    window.graph.set_cursor(0.0)
+    window.add_marker_action.trigger()  # the second marker appears at once
+    assert window.model.rowCount() == window.model.top_count() + 2
+    control.set_visible([marker_id], False)
+    assert window.model.rowCount() == window.model.top_count() + 1
+    control.delete([marker_id])
+    window.filters.mode_input.setCurrentIndex(window.filters.mode_input.findData("fixed"))
+    assert window.model.rowCount() == window.model.top_count()
+
+
+def test_choosing_a_marker_row_puts_cursor_1_on_the_marker_and_back(window, log_files):
+    _plotted(window, log_files)
+    marker_id = window.marker_control.add_at(0.0105)
+    _chronological(window)
+    row = window.model.marker_row(marker_id)
+    window.trace.setCurrentIndex(window.model.index(row, 0))
+    assert window.graph.cursor_time[0] == pytest.approx(0.0105)
+    window.graph.set_cursor(0.002)
+    window._cursor_moved(0.002)
+    assert window.model.marker_at(window.trace.currentIndex()) is None  # the frame at the cursor again
+    window.cursor_to_frame(window.model.index(row, 0))
+    assert window.graph.cursor_time[0] == pytest.approx(0.0105)
+    assert window.model.marker_at(window.trace.currentIndex()).id == marker_id
+
+
+def test_plot_and_find_cope_with_a_selected_marker_row(window, log_files):
+    _plotted(window, log_files)
+    marker_id = window.marker_control.add_at(0.0105)
+    _chronological(window)
+    index = window.model.index(window.model.marker_row(marker_id), 0)
+    window.trace.setCurrentIndex(index)
+    count = len(window.plotted_refs()) if hasattr(window, "plotted_refs") else len(window.graph.series)
+    window._plot_message(index)  # nothing to plot for a marker
+    assert len(window.graph.series) == count
+    window.filters.find_input.setText("100")
+    window._find(True)
+    found = window.trace.currentIndex()
+    assert window.model.marker_at(found) is None and found.row() > index.row()
+    window.trace.setCurrentIndex(index)
+    window._find(False)
+    assert window.model.marker_at(window.trace.currentIndex()) is None
+    assert window.trace.currentIndex().row() < index.row()
+
+
+def test_arrow_keys_and_enter_leave_the_neighbours_of_a_marker_row_alone(window, log_files):
+    _plotted(window, log_files)
+    marker_id = window.marker_control.add_at(0.0105)
+    _chronological(window)
+    window.show()
+    window.trace.setFocus()
+    before = window.model.rowCount()
+    window.trace.setCurrentIndex(window.model.index(window.model.marker_row(marker_id), 0))
+    for key in (Qt.Key.Key_Right, Qt.Key.Key_Left, Qt.Key.Key_Return):
+        QTest.keyClick(window.trace, key)
+    assert window.model.rowCount() == before
+    assert window.model.marker_at(window.trace.currentIndex()) is not None

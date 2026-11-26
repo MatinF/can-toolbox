@@ -255,4 +255,3 @@ class MarkersPanel(QWidget):
             self._delete()
             return
         super().keyPressEvent(event)
-

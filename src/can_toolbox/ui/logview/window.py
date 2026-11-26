@@ -58,6 +58,7 @@ from can_toolbox.ui.logview.signal_panel import SignalPanel
 from can_toolbox.ui.logview.signal_set import SignalSet
 from can_toolbox.ui.logview.tasks import Task, build_merged_view, decode_series, load_view, rebuild_view
 from can_toolbox.ui.logview.trace import COLUMNS, TraceModel
+from can_toolbox.ui.logview.trace_layout import MARKER_ROW
 from can_toolbox.ui.theme import icon as themed_icon
 from can_toolbox.ui.theme import manager as theme_manager
 from can_toolbox.ui.tool_windows import ToolWindow
@@ -567,7 +568,9 @@ class LogViewerWindow(QMainWindow):
         return self.marker_control.markers
 
     def markers_changed(self) -> None:
-        """Hook: the marker set changed; what shows markers besides the graph and the panel follows."""
+        """The marker set changed: the trace shows the visible ones as rows in chronological mode."""
+        if self.view is not None and self.filters.mode() == "chronological":
+            self.model.set_markers(self.markers.visible())
 
     # -- the open logs -------------------------------------------------------------
 
@@ -788,9 +791,14 @@ class LogViewerWindow(QMainWindow):
         index = self.trace.indexAt(point)
         menu = QMenu(self)
         tr = self._tr
+        marker = self.model.marker_at(index)
+        edit_marker_action = menu.addAction(tr("Edit Marker…")) if marker is not None else None
+        if edit_marker_action is not None:
+            edit_marker_action.setEnabled(not marker.locked)
+            menu.addSeparator()
         plot_action = menu.addAction(tr("Plot signals of this message"))
         cursor_action = menu.addAction(tr("Set cursor here"))
-        plot_action.setEnabled(index.isValid() and self.source is not None)
+        plot_action.setEnabled(index.isValid() and self.source is not None and marker is None)
         cursor_action.setEnabled(index.isValid())
         menu.addSeparator()
         # Ctrl+C is the trace's own key: a window-wide shortcut would also take it from the text fields.
@@ -808,7 +816,9 @@ class LogViewerWindow(QMainWindow):
         for action in (self.statistics_action, self.info_action, self.signal_search_action):
             menu.addAction(action)
         chosen = menu.exec(self.trace.viewport().mapToGlobal(point))
-        if chosen is plot_action:
+        if chosen is edit_marker_action and chosen is not None:
+            self.marker_control.edit_dialog(marker.id)
+        elif chosen is plot_action:
             self._plot_message(index)
         elif chosen is cursor_action:
             self.cursor_to_frame(index)
@@ -881,7 +891,10 @@ class LogViewerWindow(QMainWindow):
 
         if self.source is None or not index.isValid():
             return
-        row = self.model.frame_row(self.model.locate(index)[0])
+        position = self.model.frame_position(index)
+        if position is None:
+            return
+        row = self.model.frame_row(position)
         frames = self.view.frames
         key = int(frame_keys(frames.take([row]))[0])
         channel = int(frames.channel[row])
@@ -2100,7 +2113,7 @@ class LogViewerWindow(QMainWindow):
         else:
             # Every filtered frame, in time order. Nothing here depends on how many there are.
             self._fixed = None
-            self.model.set_rows(self.view, self.view.rows)
+            self.model.set_rows(self.view, self.view.rows, markers=self.markers.visible())
             self._select_trace_at_cursor()
         self._stats_dirty = True
         self._refresh_statistics()
@@ -2122,7 +2135,11 @@ class LogViewerWindow(QMainWindow):
             return
         query = FrameQuery.parse(self.filters.find_input.text())
         selected = self.trace.currentIndex()
-        current = self.model.locate(selected)[0] if selected.isValid() else -1
+        current = -1
+        if selected.isValid():
+            current, child = self.model.locate(selected)
+            if child == MARKER_ROW:  # from a marker: on to the frame after it, or back to the one before
+                current = current - 1 if forward else current
         # Fixed position skips the rows that show no frame at the cursor yet.
         where = self.model.present if self.filters.mode() == "fixed" else None
         position = self.view.find(query, current, forward, rows=self.model.rows, where=where)
@@ -2313,7 +2330,7 @@ class LogViewerWindow(QMainWindow):
         position = self.view.position_at_time(self._cursor_ns(seconds))
         current = self.trace.currentIndex()
         # A signal row of that frame stays selected: it already stands for the frame.
-        keep = current.isValid() and self.model.locate(current)[0] == position
+        keep = current.isValid() and self.model.frame_position(current) == position
         index = current if keep else self.model.top_index(position)
         self._syncing_trace = True
         try:
@@ -2327,6 +2344,10 @@ class LogViewerWindow(QMainWindow):
         if (self.view is None or not current.isValid() or self._syncing_trace
                 or self.trace.selection_is_automatic or self.filters.mode() != "chronological"):
             return
+        marker = self.model.marker_at(current)
+        if marker is not None:
+            self.graph.set_cursor(self.marker_control.seconds_of(marker.time_ns))
+            return
         row = self.model.frame_row(self.model.locate(current)[0])
         # set_cursor does not echo cursor_moved, so the trace is not asked to follow again.
         self.graph.set_cursor((int(self.view.frames.time_ns[row]) - self.view.origin_ns) / 1e9)
@@ -2335,11 +2356,15 @@ class LogViewerWindow(QMainWindow):
         """Put cursor 1 on the frame a trace row shows."""
         if self.view is None or not index.isValid():
             return
-        position = self.model.locate(index)[0]
-        if not self.model.is_present(position):
-            return
-        row = self.model.frame_row(position)
-        seconds = (int(self.view.frames.time_ns[row]) - self.view.origin_ns) / 1e9
+        marker = self.model.marker_at(index)
+        if marker is not None:
+            seconds = self.marker_control.seconds_of(marker.time_ns)
+        else:
+            position = self.model.locate(index)[0]
+            if not self.model.is_present(position):
+                return
+            row = self.model.frame_row(position)
+            seconds = (int(self.view.frames.time_ns[row]) - self.view.origin_ns) / 1e9
         self.graph.set_cursor(seconds)
         if self.filters.mode() == "fixed":
             self._cursor_moved(seconds)

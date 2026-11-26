@@ -1,7 +1,7 @@
 """Flat trace table: a :class:`LogView` painted one cell at a time, expandable into signals.
 
 The trace is a list of rows, not a tree: every frame is a top-level row and the signal rows of an
-expanded frame follow it. :class:`TraceLayout` maps flat rows to (frame position, child index), so
+expanded frame follow it; in chronological mode a marker is a row of its own between two frames. :class:`TraceLayout` maps flat rows to (frame position, child index), so
 a view that asks only for the rows on screen costs the same for a thousand frames or for millions.
 """
 
@@ -15,7 +15,7 @@ from PySide6.QtGui import QColor, QFontDatabase
 
 from can_toolbox.canlog.workspace import TraceDisplay
 from can_toolbox.ui import theme as app_theme
-from can_toolbox.ui.logview.trace_layout import TraceLayout
+from can_toolbox.ui.logview.trace_layout import MARKER_ROW, TraceLayout
 
 COLUMNS = ("Time", "Chn", "ID", "Name", "Dir", "Type", "DLC", "Data", "Source")
 NAME_COLUMN = 3
@@ -76,6 +76,8 @@ class TraceModel(QAbstractTableModel):
         # Frames the user expanded that have no signals right now (the cursor is before their first
         # frame, or a multiplexed message has none); they open again when signals come back.
         self._dormant: set[int] = set()
+        # The markers shown as rows (chronological mode), in time order; see TraceLayout.set_markers.
+        self._markers: list = []
 
     # -- display ---------------------------------------------------------------------
 
@@ -140,22 +142,64 @@ class TraceModel(QAbstractTableModel):
             positions = flat
         else:
             positions = np.unique(self._layout.positions_of(flat))
+            positions = positions[positions >= 0]  # a marker row stands for no frame
         if self.present is not None:
             positions = positions[np.asarray(self.present, np.bool_)[positions]]
         return np.asarray(self.rows)[positions].astype(np.int64)
 
     # -- rows ------------------------------------------------------------------------
 
-    def set_rows(self, view, rows, present=None) -> None:
-        """Show ``rows`` of ``view``; everything is collapsed."""
+    def set_rows(self, view, rows, present=None, markers=()) -> None:
+        """Show ``rows`` of ``view``; everything is collapsed. ``markers`` (time order) become marker rows."""
         self.beginResetModel()
         self.view = view
         self.rows = rows
         self.present = present
         self._layout.reset(0 if rows is None else len(rows))
+        self._markers = list(markers) if rows is not None else []
+        self._layout.set_markers(self._anchors_of(self._markers))
         self._decoded = {}
         self._dormant = set()
         self.endResetModel()
+
+    def _anchors_of(self, markers) -> np.ndarray:
+        """Per marker, the position of the first frame after it (after the frames at its own time)."""
+        if not markers or self.rows is None:
+            return np.empty(0, np.int64)
+        times = np.asarray(self.view.frames.time_ns)[np.asarray(self.rows, np.int64)]
+        return np.searchsorted(times, np.array([marker.time_ns for marker in markers], np.int64), side="right")
+
+    def set_markers(self, markers) -> None:
+        """Other marker rows (chronological mode); expansion and the selection stay."""
+        if self.rows is None:
+            self._markers = []
+            return
+        markers = list(markers)
+        if [(m.id, m.time_ns, m.name, m.comment, m.group) for m in markers] == [
+                (m.id, m.time_ns, m.name, m.comment, m.group) for m in self._markers]:
+            self._markers = markers  # same rows; a colour or a flag changed
+            return
+        anchors = self._anchors_of(markers)
+
+        def change() -> None:
+            self._markers = markers
+            self._layout.set_markers(anchors)
+
+        self._relayout(change)
+
+    def marker_at(self, index: QModelIndex):
+        """The marker shown in a row, or ``None`` for a frame or signal row."""
+        if not index.isValid() or self.rows is None:
+            return None
+        found = self._layout.marker_index(index.row())
+        return self._markers[found] if found >= 0 else None
+
+    def marker_row(self, marker_id: int) -> int:
+        """The row showing marker ``marker_id``; -1 when it is not shown."""
+        for found, marker in enumerate(self._markers):
+            if marker.id == marker_id:
+                return self._layout.marker_row(found)
+        return -1
 
     def update_rows(self, rows, present=None) -> None:
         """Show other frames under the same rows (the cursor moved); keeps expansion and selection."""
@@ -226,8 +270,16 @@ class TraceModel(QAbstractTableModel):
         return int(self.rows[position])
 
     def locate(self, index: QModelIndex) -> tuple[int, int]:
-        """``(top-level position, child index)`` of a row; the child index is -1 for a frame row."""
+        """``(top-level position, child index)`` of a row; the child index is -1 for a frame row.
+
+        A marker row gives ``(the position of the frame after it, MARKER_ROW)``.
+        """
         return self._layout.locate(index.row())
+
+    def frame_position(self, index: QModelIndex) -> int | None:
+        """The frame a row stands for (a signal row stands for its frame); ``None`` for a marker row."""
+        position, child = self._layout.locate(index.row())
+        return None if child == MARKER_ROW else position
 
     def top_index(self, position: int, column: int = 0) -> QModelIndex:
         """Index of the frame row at a top-level position."""
@@ -293,7 +345,7 @@ class TraceModel(QAbstractTableModel):
         if self.rows is None:
             return
         self._dormant = set()
-        self._relayout(lambda: self._layout.reset(self._layout.top_count))
+        self._relayout(self._layout.collapse_all)
         self._decoded = {}
 
     def _relayout(self, change) -> None:
@@ -304,9 +356,20 @@ class TraceModel(QAbstractTableModel):
         self.layoutAboutToBeChanged.emit()
         old = self.persistentIndexList()
         located = [(self._layout.locate(index.row()), index.column()) for index in old]
+        # A marker row is followed by its marker, not by its row number: markers may be replaced.
+        ids = {index.row(): self._markers[self._layout.marker_index(index.row())].id
+               for index in old if self._layout.marker_index(index.row()) >= 0}
+        old_rows = [index.row() for index in old]
         change()
+        last = self._layout.top_count - 1
         new = []
-        for (position, child), column in located:
+        for ((position, child), column), old_row in zip(located, old_rows):
+            if child == MARKER_ROW:
+                row = self.marker_row(ids[old_row])
+                if row < 0 and last >= 0:  # the marker went: its neighbour frame takes the selection
+                    row = self._layout.row_of(min(position, last))
+                new.append(self.index(row, column) if row >= 0 else QModelIndex())
+                continue
             if child >= self._layout.child_count(position):
                 child = -1
             new.append(self.index(self._layout.row_of(position) + child + 1, column))
@@ -391,6 +454,8 @@ class TraceModel(QAbstractTableModel):
         if not index.isValid() or self.rows is None:
             return None
         position, child = self._position_of(index.row())
+        if child == MARKER_ROW:
+            return self._marker_data(self._markers[self._layout.marker_index(index.row())], index.column(), role)
         if child >= 0:
             return self._signal_data(position, child, index.column(), role)
         from can_toolbox.canlog.table import FLAG_ERROR, FLAG_EXTENDED, FLAG_REMOTE, FLAG_RX
@@ -442,6 +507,32 @@ class TraceModel(QAbstractTableModel):
             return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         elif role == Qt.ItemDataRole.ToolTipRole and column == NAME_COLUMN and not flags & FLAG_ERROR:
             return self.message_comment(position) or None
+        return None
+
+    def _marker_data(self, marker, column: int, role):
+        """A marker row: its time, name and comment, on the theme's marker background."""
+        if role == Qt.ItemDataRole.BackgroundRole:
+            return QColor(app_theme.current_theme().marker_row)
+        if role == Qt.ItemDataRole.DisplayRole:
+            if column == 0:
+                return self._time_text(marker.time_ns)
+            if column == NAME_COLUMN:
+                return marker.name
+            if column == 5:
+                return "Marker"
+            if column == DATA_COLUMN:
+                return " ".join(marker.comment.split())
+            if column == SOURCE_COLUMN:
+                return self.source_names[marker.source] if (
+                    marker.source is not None and 0 <= marker.source < len(self.source_names)) else ""
+            return ""
+        if role == Qt.ItemDataRole.FontRole and column in (0, DATA_COLUMN):
+            return self._mono
+        if role == Qt.ItemDataRole.TextAlignmentRole and column == 0:
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if role == Qt.ItemDataRole.ToolTipRole and column in (0, NAME_COLUMN, 5, DATA_COLUMN):
+            lines = [marker.name] + ([marker.group] if marker.group else []) + ([marker.comment] if marker.comment else [])
+            return "\n".join(lines)
         return None
 
     def _source_text(self, row: int) -> str:

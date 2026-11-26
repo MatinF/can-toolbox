@@ -84,7 +84,8 @@ lists them all: go to one, edit its name, colour, group and comment, hide it, or
 **Measure Δt**. **Alt+←** / **Alt+→** jump cursor 1 to the previous or next marker. Markers
 stored in the log (CANoe global markers) show up locked: hide them, but they cannot be moved
 or deleted. Your own markers are saved in the workspace and keep their wall-clock time when
-the merged logs change.
+the merged logs change. In the chronological trace markers are rows at their time;
+choosing one puts cursor 1 on it.
 
 ### Workspaces
 

@@ -148,7 +148,7 @@ class TraceView(QTableView):
             return
         if not self._arrow_hit(event):  # a click on the arrow was a toggle already
             index = self.indexAt(event.position().toPoint())
-            if index.isValid():
+            if index.isValid() and self.model().marker_at(index) is None:
                 self.model().toggle(self.model().locate(index)[0])
         event.accept()
 
@@ -159,7 +159,8 @@ class TraceView(QTableView):
             return
         model = self.model()
         index = self.currentIndex()
-        if index.isValid() and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier:
+        if (index.isValid() and not event.modifiers() & ~Qt.KeyboardModifier.KeypadModifier
+                and model.marker_at(index) is None):
             position, child = model.locate(index)
             key = event.key()
             if key == Qt.Key.Key_Right and child < 0:

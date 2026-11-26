@@ -14,6 +14,8 @@ for the procedure.
 
 - **Markers.** Double-click the strip above the graph (or press **M**) to flag a moment; drag a flag to move it, right-click to edit, lock, hide or delete it, and manage them in the new **Markers** panel (go to, edit name/colour/group/comment, measure Δt between two). **Alt+←/→** jump to the previous/next marker. CANoe global markers in a BLF show up locked, and your own markers are saved in the workspace.
 
+- **Markers in the trace.** In the chronological trace a marker is a row at its time (shaded, with its name and comment); choosing it moves cursor 1 to the marker, and its right-click menu edits it.
+
 ### Changed
 
 - **Workspaces saved by this version use format 7** (markers, pinned events, signal conditions and graph lanes); every older workspace still opens, and 2.5 and older refuse the new ones. See [docs/migration-2.6.md](docs/migration-2.6.md).

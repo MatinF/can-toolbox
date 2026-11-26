@@ -82,7 +82,8 @@ kéo cờ để di chuyển, nhấp phải để sửa, khóa, ẩn hoặc xóa.
 cả: đi tới marker, sửa tên, màu, nhóm và ghi chú, ẩn, hoặc chọn hai marker rồi **Đo Δt**.
 **Alt+←** / **Alt+→** đưa cursor 1 tới marker trước hoặc kế tiếp. Marker lưu trong log (global
 marker của CANoe) hiện ở dạng bị khóa: chỉ ẩn được, không di chuyển hoặc xóa được. Marker của
-bạn được lưu trong workspace và giữ nguyên thời gian thực khi các log gộp thay đổi.
+bạn được lưu trong workspace và giữ nguyên thời gian thực khi các log gộp thay đổi. Trong
+trace chronological, marker là một dòng tại thời điểm của nó; chọn dòng đó sẽ đặt cursor 1 tại marker.
 
 ### Workspace
 

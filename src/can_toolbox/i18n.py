@@ -450,6 +450,7 @@ SHELL_VI = {
     "Measure Δt": "Đo Δt",
     "New Marker": "Marker mới",
     "Edit Marker": "Sửa marker",
+    "Edit Marker…": "Sửa marker…",
     "Marker": "Marker",
     "Theme colour": "Màu theo giao diện",
     "Colour": "Màu",
