@@ -172,7 +172,7 @@ def stage_gui(_workdir: Path) -> None:
         titles = [dock.windowTitle() for dock in docks]
         if not all(titles):
             raise AssertionError(f"log viewer dock without a title: {titles}")
-        if window.centralWidget() is not window.graph_splitter:
+        if window.centralWidget() is not window.graph_tabs:
             raise AssertionError("Graphics is not the central widget")
         if window.graph_splitter.widget(0) is not window.signal_panel:
             raise AssertionError("the signal panel is not beside the graph")

@@ -200,7 +200,7 @@ def test_the_workspace_keeps_the_mode_and_the_range(window, tmp_path):
     path = tmp_path / "w.cantoolbox.json"
     window.save_workspace(path)
     loaded = load_workspace(path)
-    assert [signal.y_range for signal in loaded.signals] == [YRange("fixed", 1.0, 3.0), YRange("auto", 0.0, 7.0)]
+    assert [signal.y_range for signal in loaded.graphics[0].signals] == [YRange("fixed", 1.0, 3.0), YRange("auto", 0.0, 7.0)]
 
 
 class _FakeClick:

@@ -480,7 +480,8 @@ def test_default_screen_is_graphics_and_trace(window):
     """Everything else starts hidden and comes back from the View menu."""
     window.show()
     # Graphics is the work surface; the signal list shares the splitter with it
-    assert window.centralWidget() is window.graph_splitter
+    assert window.centralWidget() is window.graph_tabs
+    assert window.graph_tabs.currentWidget() is window.graph_splitter
     assert window.graph_splitter.widget(0) is window.signal_panel
     assert window.graph_splitter.widget(1) is window.graph
     assert not window.browser_window.isVisible()
@@ -931,7 +932,7 @@ def test_workspace_restores_every_log(window, log_files, tmp_path, legacy, app):
 
     data = json.loads(saved.read_text(encoding="utf-8"))
     sources = data["measurement"]["sources"]
-    assert data["version"] == 7 and [source["enabled"] for source in sources] == [True, False]
+    assert data["version"] == 8 and [source["enabled"] for source in sources] == [True, False]
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1577,7 +1578,7 @@ def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path
     window.save_workspace(tmp_path / "chrono.json")
     saved = tmp_path / "chrono.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 7 and data["trace"]["mode"] == "chronological"
+    assert data["version"] == 8 and data["trace"]["mode"] == "chronological"
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:

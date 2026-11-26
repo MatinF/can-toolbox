@@ -25,7 +25,11 @@ Sáng hoặc Tối), độ dày đường đồ thị, độ dày cursor và đ�
 
 Mở **Hiển thị → Danh sách signal**: đây là cửa sổ riêng, có ô tìm kiếm và bộ lọc
 **Channel**, **Message**. Nhấp đúp một signal, kéo thả cả nhóm đã chọn vào đồ thị, hoặc bấm
-**Thêm vào đồ thị**. Mỗi signal có một plot riêng trên cùng trục thời gian và giữ giá trị
+**Thêm vào đồ thị**. **Hiển thị → Đồ thị mới** (hoặc nút **+** cạnh các tab) mở thêm một tab đồ thị với danh sách signal, group,
+layout và Y range riêng; nhấp đúp vào tab, hoặc nhấp chuột phải, để đổi tên hay đóng. Cursor, marker và khoảng
+thời gian dùng chung cho mọi tab, và chỉ tab đang hiện mới được vẽ. Workspace lưu đủ các tab.
+
+Mỗi signal có một plot riêng trên cùng trục thời gian và giữ giá trị
 cho tới frame kế tiếp.
 
 Bảng bên trái đồ thị là danh sách đang vẽ. Mỗi dòng hiện tên signal theo màu đường vẽ, cột

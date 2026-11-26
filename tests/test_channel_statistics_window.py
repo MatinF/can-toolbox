@@ -225,7 +225,7 @@ def test_a_bus_load_lane_is_saved_in_the_workspace(app, window, legacy, log_file
     wait_until(lambda: ref in _drawn(window))
     path = tmp_path / "bus.cantoolbox.json"
     window.save_workspace(path)
-    assert [signal.ref for signal in load_workspace(path).signals] == [ref]
+    assert [signal.ref for signal in load_workspace(path).graphics[0].signals] == [ref]
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:

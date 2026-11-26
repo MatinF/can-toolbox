@@ -21,8 +21,6 @@ from can_toolbox.i18n import LANGUAGES
 from can_toolbox.release_notes import published_release_notes
 from can_toolbox.ui.logview.window import LogViewerWindow
 from can_toolbox.ui.settings_dialog import (
-    cursor_width,
-    line_width,
     migrate_tool_settings,
     open_settings,
     theme_mode,
@@ -206,8 +204,6 @@ class MainWindow(LogViewerWindow):
             apply=self._set_languages,
         )
         if saved:
-            self.graph.set_line_width(line_width(self._settings))
-            self.graph.set_cursor_width(cursor_width(self._settings))
             self.apply_graph_settings()
 
     # -- shutdown ------------------------------------------------------------------

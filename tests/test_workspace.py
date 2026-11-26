@@ -13,6 +13,7 @@ from can_toolbox.canlog.events import EventKey
 from can_toolbox.canlog.markers import Marker, MarkerOrigin, MarkerSet
 from can_toolbox.canlog.refs import SignalRef
 from can_toolbox.canlog.workspace import (
+    GraphicsPage,
     PlottedSignal,
     SignalGroup,
     SourceEntry,
@@ -31,16 +32,18 @@ def test_round_trip_with_paths_relative_to_the_workspace(tmp_path):
     workspace = Workspace(
         sources=(SourceEntry(str(log)),), dbcs=((str(dbc), 0), (str(project / "body.dbc"), 2)), filter="100-1FF engine",
         channel=2, direction="tx", errors=False, mode="chronological", time="absolute",
-        signals=(PlottedSignal(SignalRef(2, 0x98FF0001, "Diag", "Code"), visible=False, color=3),),
-        groups=(SignalGroup("Powertrain", (PlottedSignal(SignalRef(1, 0x100, "Engine", "Rpm"), color=0),),
-                            expanded=False),),
-        cursors=(1.25, 3.5), measure=True, plot_mode=True,
+        graphics=(GraphicsPage(
+            signals=(PlottedSignal(SignalRef(2, 0x98FF0001, "Diag", "Code"), visible=False, color=3),),
+            groups=(SignalGroup("Powertrain", (PlottedSignal(SignalRef(1, 0x100, "Engine", "Rpm"), color=0),),
+                                expanded=False),),
+            plot_mode=True),),
+        cursors=(1.25, 3.5), measure=True,
     )
     path = save_workspace(project / "drive.cantoolbox.json", workspace)
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["measurement"]["sources"][0]["path"] == "logs/drive.blf"
     assert raw["dbcs"][0] == {"path": "pt.dbc", "channel": 0}
-    assert raw["version"] == 7 and raw["trace"]["mode"] == "chronological"
+    assert raw["version"] == 8 and raw["trace"]["mode"] == "chronological"
 
     moved = tmp_path / "moved"
     project.rename(moved)
@@ -49,8 +52,8 @@ def test_round_trip_with_paths_relative_to_the_workspace(tmp_path):
     assert loaded.dbcs[1] == (str((moved / "body.dbc").resolve()), 2)
     assert (loaded.filter, loaded.channel, loaded.direction, loaded.errors, loaded.mode, loaded.time) == (
         "100-1FF engine", 2, "tx", False, "chronological", "absolute")
-    assert loaded.signals == workspace.signals and loaded.groups == workspace.groups
-    assert loaded.cursors == (1.25, 3.5) and loaded.measure and loaded.plot_mode
+    assert loaded.graphics == workspace.graphics
+    assert loaded.cursors == (1.25, 3.5) and loaded.measure and loaded.graphics[0].plot_mode
 
 
 @pytest.mark.parametrize(("content", "message"), [
@@ -82,9 +85,11 @@ def test_version_1_signals_load_as_visible_root_entries(tmp_path):
         },
     }), encoding="utf-8")
     loaded = load_workspace(path)
-    assert loaded.groups == ()
-    assert loaded.signals == (PlottedSignal(SignalRef(1, 256, "Engine", "Rpm"), visible=True, color=None),)
-    assert loaded.cursors == (0.5, 1.5) and loaded.measure and not loaded.plot_mode
+    page = loaded.graphics[0]
+    assert len(loaded.graphics) == 1 and loaded.active_graphics == 0 and page.name == ""
+    assert page.groups == ()
+    assert page.signals == (PlottedSignal(SignalRef(1, 256, "Engine", "Rpm"), visible=True, color=None),)
+    assert loaded.cursors == (0.5, 1.5) and loaded.measure and not page.plot_mode
 
 
 def _write(path, version, trace):
@@ -122,12 +127,12 @@ def test_a_saved_mode_survives_a_round_trip(tmp_path):
 def test_the_order_of_the_groups_survives_a_round_trip(tmp_path):
     names = ("Chassis", "Powertrain", "Body")
     workspace = Workspace(
-        dbcs=(), groups=tuple(
+        dbcs=(), graphics=(GraphicsPage(groups=tuple(
             SignalGroup(name, (PlottedSignal(SignalRef(1, 0x100 + index, "Msg", "Sig"), color=index),))
-            for index, name in enumerate(names)),
+            for index, name in enumerate(names))),),
     )
     path = save_workspace(tmp_path / "order.cantoolbox.json", workspace)
-    assert tuple(group.name for group in load_workspace(path).groups) == names
+    assert tuple(group.name for group in load_workspace(path).graphics[0].groups) == names
 
 
 def test_the_trace_display_survives_a_round_trip(tmp_path):
@@ -136,7 +141,7 @@ def test_the_trace_display_survives_a_round_trip(tmp_path):
     display = TraceDisplay(id_hex=False, data_hex=False, symbolic=False)
     path = save_workspace(tmp_path / "display.cantoolbox.json", Workspace(sources=(SourceEntry("a.blf"),), display=display))
     raw = json.loads(path.read_text(encoding="utf-8"))
-    assert raw["version"] == 7 and raw["trace"]["display"] == {"id": "dec", "data": "dec", "values": "numeric"}
+    assert raw["version"] == 8 and raw["trace"]["display"] == {"id": "dec", "data": "dec", "values": "numeric"}
     assert load_workspace(path).display == display
 
 
@@ -269,7 +274,7 @@ def test_a_measurement_that_cannot_be_used_is_rejected(tmp_path, measurement):
 
 def test_a_newer_file_is_refused(tmp_path):
     path = tmp_path / "future.cantoolbox.json"
-    path.write_text('{"format": "can-toolbox-workspace", "version": 8}', encoding="utf-8")
+    path.write_text('{"format": "can-toolbox-workspace", "version": 9}', encoding="utf-8")
     with pytest.raises(WorkspaceError, match="newer"):
         load_workspace(path)
 
@@ -414,21 +419,22 @@ def test_group_layouts_and_y_ranges_round_trip_and_older_files_get_the_defaults(
     ref = SignalRef(1, 0x100, "Engine", "Rpm")
     path = tmp_path / "w.cantoolbox.json"
     stored = Workspace(
-        groups=(SignalGroup("Engine", (PlottedSignal(ref, True, 2, YRange("fixed", 0.0, 8000.0)),), True,
-                            LAYOUT_ONE_LANE, YRange("auto", -5.0, 5.0)),),
-        signals=(PlottedSignal(ref),),
+        graphics=(GraphicsPage(
+            groups=(SignalGroup("Engine", (PlottedSignal(ref, True, 2, YRange("fixed", 0.0, 8000.0)),), True,
+                                LAYOUT_ONE_LANE, YRange("auto", -5.0, 5.0)),),
+            signals=(PlottedSignal(ref),)),),
     )
     save_workspace(path, stored)
     loaded = load_workspace(path)
-    assert loaded.groups == stored.groups and loaded.signals == stored.signals
+    assert loaded.graphics == stored.graphics
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["graph"]["groups"][0]["layout"] == "one_lane"
-    assert data["graph"]["groups"][0]["y_range"] == {"mode": "auto", "low": -5.0, "high": 5.0}
+    group = data["graph"]["pages"][0]["groups"][0]
+    assert group["layout"] == "one_lane"
+    assert group["y_range"] == {"mode": "auto", "low": -5.0, "high": 5.0}
     # A file without the new keys (format 6 and older) opens with separate lanes and automatic ranges.
-    del data["graph"]["groups"][0]["layout"], data["graph"]["groups"][0]["y_range"]
-    del data["graph"]["groups"][0]["signals"][0]["y_range"]
+    del group["layout"], group["y_range"], group["signals"][0]["y_range"]
     path.write_text(json.dumps(data), encoding="utf-8")
-    older = load_workspace(path).groups[0]
+    older = load_workspace(path).graphics[0].groups[0]
     assert older.layout == LAYOUT_SEPARATE and older.y_range == YRange() and older.signals[0].y_range == YRange()
 
 
@@ -437,7 +443,7 @@ def test_a_bad_layout_or_y_range_is_a_workspace_error(tmp_path):
     from can_toolbox.canlog.workspace import PlottedSignal, SignalGroup
 
     path = tmp_path / "w.cantoolbox.json"
-    save_workspace(path, Workspace(groups=(SignalGroup("G", (PlottedSignal(SignalRef(1, 1, "M", "S")),)),)))
+    save_workspace(path, Workspace(graphics=(GraphicsPage(groups=(SignalGroup("G", (PlottedSignal(SignalRef(1, 1, "M", "S")),)),)),)))
     good = json.loads(path.read_text(encoding="utf-8"))
     for change in (
         lambda g: g.update(layout="stacked"),
@@ -448,7 +454,7 @@ def test_a_bad_layout_or_y_range_is_a_workspace_error(tmp_path):
         lambda g: g["signals"][0].update(y_range={"mode": "fixed", "low": 0, "high": float("inf")}),
     ):
         data = json.loads(json.dumps(good))
-        change(data["graph"]["groups"][0])
+        change(data["graph"]["pages"][0]["groups"][0])
         path.write_text(json.dumps(data), encoding="utf-8")
         with pytest.raises(WorkspaceError):
             load_workspace(path)
@@ -469,9 +475,9 @@ def test_a_y_range_that_is_not_an_object_is_a_workspace_error(tmp_path):
     from can_toolbox.canlog.workspace import PlottedSignal
 
     path = tmp_path / "w.cantoolbox.json"
-    save_workspace(path, Workspace(signals=(PlottedSignal(SignalRef(1, 1, "M", "S")),)))
+    save_workspace(path, Workspace(graphics=(GraphicsPage(signals=(PlottedSignal(SignalRef(1, 1, "M", "S")),)),)))
     data = json.loads(path.read_text(encoding="utf-8"))
-    data["graph"]["signals"][0]["y_range"] = "auto"
+    data["graph"]["pages"][0]["signals"][0]["y_range"] = "auto"
     path.write_text(json.dumps(data), encoding="utf-8")
     with pytest.raises(WorkspaceError):
         load_workspace(path)
@@ -503,3 +509,42 @@ def test_bitrates_round_trip_and_bad_ones_are_workspace_errors(tmp_path):
         path.write_text(json.dumps(good), encoding="utf-8")
         with pytest.raises(WorkspaceError):
             load_workspace(path)
+
+
+def test_several_graphics_pages_round_trip(tmp_path):
+    ref = SignalRef(1, 0x100, "Engine", "Rpm")
+    pages = (
+        GraphicsPage("", (PlottedSignal(ref),)),
+        GraphicsPage("Chassis", groups=(SignalGroup("G", (PlottedSignal(ref, True, 1),), True, "one_lane"),)),
+        GraphicsPage("Plot", plot_mode=True),
+    )
+    path = save_workspace(tmp_path / "w.cantoolbox.json", Workspace(graphics=pages, active_graphics=2))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["graph"]["active"] == 2 and len(data["graph"]["pages"]) == 3
+    assert not {"groups", "signals", "plot_mode"} & set(data["graph"])
+    loaded = load_workspace(path)
+    assert loaded.graphics == pages and loaded.active_graphics == 2
+
+
+@pytest.mark.parametrize("graph", [
+    {"pages": []},
+    {"pages": [{}], "active": 5},
+    {"pages": [{}], "active": -1},
+    {"pages": ["x"]},
+    {"pages": {}},
+])
+def test_a_bad_graphics_page_list_is_a_workspace_error(tmp_path, graph):
+    path = tmp_path / "bad.cantoolbox.json"
+    path.write_text(json.dumps({"format": "can-toolbox-workspace", "version": 8, "graph": graph}), encoding="utf-8")
+    with pytest.raises(WorkspaceError):
+        load_workspace(path)
+
+
+def test_a_flat_graph_of_format_7_opens_as_one_page(tmp_path):
+    path = tmp_path / "old.cantoolbox.json"
+    path.write_text(json.dumps({
+        "format": "can-toolbox-workspace", "version": 7,
+        "graph": {"signals": [{"channel": 1, "id": 256, "message": "Engine", "signal": "Rpm"}], "plot_mode": True},
+    }), encoding="utf-8")
+    loaded = load_workspace(path)
+    assert len(loaded.graphics) == 1 and loaded.graphics[0].plot_mode and len(loaded.graphics[0].signals) == 1

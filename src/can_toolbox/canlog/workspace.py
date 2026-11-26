@@ -28,7 +28,8 @@ FORMAT = "can-toolbox-workspace"
 # 7: markers, pinned events and the trace reference (phase A); signal condition, lane layout and Y
 #    ranges (phase B); bus bitrates (phase C). Files without these blocks open with none.
 #    7 (2.6): sources no longer store channels; older choices are reported and ignored.
-VERSION = 7
+# 8: several Graphics pages (graph.pages, graph.active); files up to 7 read as one page.
+VERSION = 8
 TRACE_MODES = ("chronological", "fixed")
 # The values of ``measurement.MergeMode`` (that module needs the engine stack, this one must not).
 MERGE_MODES = ("date_time", "timestamp_only")
@@ -124,6 +125,16 @@ class SourceEntry:
 
 
 @dataclass(frozen=True)
+class GraphicsPage:
+    """One Graphics tab: its signal list, groups (with layout and Y ranges) and plot mode. ``name`` "" is the default."""
+
+    name: str = ""
+    signals: tuple[PlottedSignal, ...] = ()
+    groups: tuple[SignalGroup, ...] = ()
+    plot_mode: bool = False
+
+
+@dataclass(frozen=True)
 class Workspace:
     sources: tuple[SourceEntry, ...] = ()
     merge_mode: str = "date_time"
@@ -137,11 +148,10 @@ class Workspace:
     errors: bool = True
     mode: str = "fixed"
     time: str = "relative"
-    signals: tuple[PlottedSignal, ...] = ()
-    groups: tuple[SignalGroup, ...] = ()
+    graphics: tuple[GraphicsPage, ...] = (GraphicsPage(),)
+    active_graphics: int = 0
     cursors: tuple[float, float] = (0.0, 0.0)
     measure: bool = False
-    plot_mode: bool = False
     display: TraceDisplay = TraceDisplay()
     # Whether the trace filter text is a regular expression (files before this had none: plain text).
     filter_regex: bool = False
@@ -303,6 +313,57 @@ def _read_pins(items, base: Path) -> tuple[EventKey, ...]:
     return tuple(pins)
 
 
+def _page_data(page: GraphicsPage) -> dict:
+    return {
+        "name": page.name,
+        "groups": [
+            {
+                "name": group.name,
+                "expanded": group.expanded,
+                "layout": group.layout,
+                "y_range": _y_range_data(group.y_range),
+                "signals": [_signal_data(plotted) for plotted in group.signals],
+            }
+            for group in page.groups
+        ],
+        "signals": [_signal_data(plotted) for plotted in page.signals],
+        "plot_mode": page.plot_mode,
+    }
+
+
+def _read_page(item: dict) -> GraphicsPage:
+    if not isinstance(item, dict):
+        raise TypeError("a Graphics page must be an object")
+    return GraphicsPage(
+        name=str(item.get("name", "")),
+        signals=tuple(_read_signal(entry) for entry in item.get("signals", [])),
+        groups=tuple(
+            SignalGroup(
+                name=str(group.get("name", "")),
+                signals=tuple(_read_signal(entry) for entry in group.get("signals", [])),
+                expanded=bool(group.get("expanded", True)),
+                layout=str(group.get("layout", LAYOUT_SEPARATE)),
+                y_range=_read_y_range(group.get("y_range")),
+            )
+            for group in item.get("groups", [])
+        ),
+        plot_mode=bool(item.get("plot_mode", False)),
+    )
+
+
+def _read_graphics(graph: dict, version: int) -> tuple[tuple[GraphicsPage, ...], int]:
+    """The Graphics pages and the active one; files before format 8 hold one page directly under ``graph``."""
+    if version < 8:
+        return (_read_page(graph),), 0
+    pages = graph.get("pages")
+    if not isinstance(pages, list) or not pages:
+        raise ValueError("the graph needs at least one page")
+    active = int(graph.get("active", 0))
+    if not 0 <= active < len(pages):
+        raise ValueError(f"the active Graphics page {active} does not exist")
+    return tuple(_read_page(item) for item in pages), active
+
+
 def save_workspace(path: Path, workspace: Workspace) -> Path:
     path = Path(path)
     base = path.resolve().parent
@@ -348,20 +409,10 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
         },
         "markers": _markers_data(workspace.markers),
         "graph": {
-            "groups": [
-                {
-                    "name": group.name,
-                    "expanded": group.expanded,
-                    "layout": group.layout,
-                    "y_range": _y_range_data(group.y_range),
-                    "signals": [_signal_data(plotted) for plotted in group.signals],
-                }
-                for group in workspace.groups
-            ],
-            "signals": [_signal_data(plotted) for plotted in workspace.signals],
+            "pages": [_page_data(page) for page in workspace.graphics],
+            "active": workspace.active_graphics,
             "cursors": list(workspace.cursors),
             "measure": workspace.measure,
-            "plot_mode": workspace.plot_mode,
         },
     }
     temporary = path.with_name(path.name + ".tmp")
@@ -500,6 +551,7 @@ def load_workspace(path: Path) -> Workspace:
             data_hex=shown.get("data", "hex") != "dec",
             symbolic=shown.get("values", "symbolic") != "numeric",
         )
+        graphics, active_graphics = _read_graphics(graph, int(data.get("version", 0)))
         return Workspace(
             sources=sources,
             merge_mode=merge_mode,
@@ -514,20 +566,10 @@ def load_workspace(path: Path) -> Workspace:
             errors=bool(trace.get("errors", True)),
             mode=mode,
             time=str(trace.get("time", "relative")),
-            signals=tuple(_read_signal(item) for item in graph.get("signals", [])),
-            groups=tuple(
-                SignalGroup(
-                    name=str(item.get("name", "")),
-                    signals=tuple(_read_signal(entry) for entry in item.get("signals", [])),
-                    expanded=bool(item.get("expanded", True)),
-                    layout=str(item.get("layout", LAYOUT_SEPARATE)),
-                    y_range=_read_y_range(item.get("y_range")),
-                )
-                for item in graph.get("groups", [])
-            ),
+            graphics=graphics,
+            active_graphics=active_graphics,
             cursors=tuple((cursors + [0.0, 0.0])[:2]),
             measure=bool(graph.get("measure", False)),
-            plot_mode=bool(graph.get("plot_mode", False)),
             display=display,
             markers=_read_markers(data["markers"]) if int(data.get("version", 0)) >= 7 and "markers" in data
             else MarkerSet(),
