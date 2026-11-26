@@ -6,7 +6,8 @@ per frame. The float arithmetic of the time stamps is the same on purpose: the s
 nanoseconds.
 
 Frames of different channel groups are merged by time with a stable sort in group order (python-can merges the
-groups with ``heapq.merge``, which agrees whenever every group's time stamps do not decrease). Bus objects that
+groups with ``heapq.merge``, which agrees whenever every group's time stamps do not decrease; a group that does not is
+sorted here, while python-can leaves it as it is). Bus objects that
 are not CAN frames are counted and reported, never dropped silently.
 """
 
@@ -30,7 +31,7 @@ from can_toolbox.canlog.table import (
 )
 
 # Records asked of asammdf per call; a chunk is turned into columns before the next is read.
-CHUNK_RECORDS = 1_000_000
+CHUNK_RECORDS = 200_000
 
 _KINDS = ("CAN_DataFrame", "CAN_ErrorFrame", "CAN_RemoteFrame")
 
@@ -60,6 +61,8 @@ def read_mf4(
                 continue
             source = channel_group.acq_source
             if source is None or not source.source_type & Source.SOURCE_BUS:
+                label = "bus events without a bus source"
+                skipped[label] = skipped.get(label, 0) + records
                 continue
             names = [channel.name for channel in group.channels]
             kind = next((name for name in _KINDS if name in names), None)
@@ -133,6 +136,14 @@ def _field(samples: np.ndarray, kind: str, name: str) -> np.ndarray | None:
     return samples[full] if full in (samples.dtype.names or ()) else None
 
 
+def _required(samples: np.ndarray, kind: str, name: str) -> np.ndarray:
+    """A column python-can cannot do without: a file lacking it is an error, never frames of zeros."""
+    column = _field(samples, kind, name)
+    if column is None:
+        raise ValueError(f"The MF4 {kind} group has no {name} column")
+    return column
+
+
 def _chunk(kind: str, signal, start: float) -> dict:
     """The columns of one chunk of a CAN_DataFrame, CAN_ErrorFrame or CAN_RemoteFrame group."""
     samples = signal.samples
@@ -143,7 +154,7 @@ def _chunk(kind: str, signal, start: float) -> dict:
         column = _field(samples, kind, name)
         return np.full(count, default, bool) if column is None else column.astype(bool)
 
-    ids = _field(samples, kind, "ID")
+    ids = _required(samples, kind, "ID") if kind != "CAN_ErrorFrame" else _field(samples, kind, "ID")
     ident = np.zeros(count, np.uint32) if ids is None else (ids.astype(np.int64) & 0x1FFFFFFF).astype(np.uint32)
     bus = _field(samples, kind, "BusChannel")
     channel = np.zeros(count, np.int64) if bus is None else bus.astype(np.int64) + 1
@@ -158,8 +169,7 @@ def _chunk(kind: str, signal, start: float) -> dict:
     flags |= np.where(rx, FLAG_RX, 0).astype(np.uint8)
     if kind == "CAN_RemoteFrame":
         flags |= FLAG_REMOTE
-        dlc_column = _field(samples, kind, "DLC")
-        dlc = np.zeros(count, np.int64) if dlc_column is None else dlc_column.astype(np.int64)
+        dlc = _required(samples, kind, "DLC").astype(np.int64)
         return _columns(seconds, ident, channel, dlc, flags, np.zeros(count, np.int64), np.empty(0, np.uint8))
     fd = flag("EDL", False)
     flags |= np.where(fd, FLAG_FD, 0).astype(np.uint8)
@@ -167,13 +177,21 @@ def _chunk(kind: str, signal, start: float) -> dict:
     flags |= np.where(flag("ESI", False), FLAG_ESI, 0).astype(np.uint8)
     if kind == "CAN_ErrorFrame":
         flags |= FLAG_ERROR
-        flags |= np.where(flag("RTR", False), FLAG_REMOTE, 0).astype(np.uint8)
-    lengths_column = _field(samples, kind, "DataLength")
-    data_column = _field(samples, kind, "DataBytes")
+        remote = flag("RTR", False)
+        flags |= np.where(remote, FLAG_REMOTE, 0).astype(np.uint8)
+    if kind == "CAN_DataFrame":
+        lengths_column = _required(samples, kind, "DataLength")
+        data_column = _required(samples, kind, "DataBytes")
+    else:  # an error frame has data only when it has both columns
+        lengths_column = _field(samples, kind, "DataLength")
+        data_column = _field(samples, kind, "DataBytes")
     if lengths_column is None or data_column is None:
         length = np.zeros(count, np.int64)
         payload = np.empty(0, np.uint8)
     else:
+        if kind == "CAN_ErrorFrame":
+            # python-can's Message drops the data of a remote frame, an error frame flagged RTR included.
+            lengths_column = np.where(remote, 0, lengths_column)
         length, payload = _payload(data_column, lengths_column)
     dlc = np.where(fd, _dlc_of_length()[np.minimum(length, 64)], length)
     return _columns(seconds, ident, channel, dlc, flags, length, payload)
@@ -220,43 +238,21 @@ def _payload(data: np.ndarray, lengths: np.ndarray) -> tuple[np.ndarray, np.ndar
 def _table(parts: list[dict]) -> FrameTable:
     """The table of every group, merged by time (stable, in group order)."""
     if not parts:
-        return FrameTable(
-            time_ns=np.zeros(0, np.int64),
-            arbitration_id=np.zeros(0, np.uint32),
-            channel=np.zeros(0, np.uint16),
-            dlc=np.zeros(0, np.uint8),
-            flags=np.zeros(0, np.uint8),
-            offsets=np.zeros(1, np.int64),
-            payload=np.zeros(0, np.uint8),
-            start_time=0.0,
-        )
+        return FrameTable.empty()
     keys = ("seconds", "id", "channel", "dlc", "flags", "length")
     merged = {key: np.concatenate([part[key] for part in parts]) for key in keys}
-    payload = np.concatenate([part["payload"] for part in parts])
     seconds = merged["seconds"]
-    order = None if len(parts) == 1 else np.argsort(seconds, kind="stable")
-    lengths = merged["length"]
-    old_offsets = np.zeros(len(lengths) + 1, np.int64)
-    np.cumsum(lengths, out=old_offsets[1:])
-    if order is not None:
-        seconds = seconds[order]
-        lengths = lengths[order]
-        offsets = np.zeros(len(lengths) + 1, np.int64)
-        np.cumsum(lengths, out=offsets[1:])
-        if len(payload):
-            index = np.repeat(old_offsets[:-1][order] - offsets[:-1], lengths) + np.arange(offsets[-1])
-            payload = payload[index]
-        merged = {key: (merged[key][order] if key not in ("seconds", "length") else merged[key]) for key in keys}
-    else:
-        offsets = old_offsets
+    offsets = np.zeros(len(seconds) + 1, np.int64)
+    np.cumsum(merged["length"], out=offsets[1:])
     origin = float(seconds.min()) if len(seconds) else 0.0
-    return FrameTable(
+    table = FrameTable(
         time_ns=np.rint((seconds - origin) * 1e9).astype(np.int64),
         arbitration_id=merged["id"].astype(np.uint32),
         channel=merged["channel"].astype(np.uint16),
         dlc=merged["dlc"].astype(np.uint8),
         flags=merged["flags"].astype(np.uint8),
         offsets=offsets,
-        payload=np.ascontiguousarray(payload, np.uint8),
+        payload=np.ascontiguousarray(np.concatenate([part["payload"] for part in parts]), np.uint8),
         start_time=origin,
     )
+    return table if len(parts) == 1 else table.take(np.argsort(seconds, kind="stable"))

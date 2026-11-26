@@ -162,3 +162,77 @@ def test_cancel_stops_the_read_and_progress_ends_at_the_total(mf4_file, monkeypa
 def test_importing_the_module_loads_no_asammdf():
     code = "import sys, can_toolbox.canlog.mf4; assert 'asammdf' not in sys.modules"
     subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def _custom_file(path, dtype, rows, kind="CAN_DataFrame"):
+    """A bus logging file whose frame group has exactly the columns of ``dtype`` (python-can always writes all)."""
+    from asammdf import MDF, Signal
+    from asammdf.blocks.v4_blocks import SourceInformation
+    from asammdf.blocks.v4_constants import BUS_TYPE_CAN, SOURCE_BUS
+
+    mdf = MDF(version="4.10")
+    mdf.append(
+        Signal(
+            name=kind,
+            samples=np.array(rows, dtype=dtype),
+            timestamps=np.arange(len(rows), dtype=np.float64) * 0.5,
+            source=SourceInformation(source_type=SOURCE_BUS, bus_type=BUS_TYPE_CAN),
+        )
+    )
+    mdf.save(str(path), overwrite=True)
+    mdf.close()
+
+
+def test_optional_columns_default_like_python_can(tmp_path):
+    dtype = [
+        ("CAN_DataFrame.ID", "<u4"),
+        ("CAN_DataFrame.DataLength", "u1"),
+        ("CAN_DataFrame.DataBytes", "u1", (8,)),
+    ]
+    rows = [(0x123, 3, list(range(8))), (0x80000456, 8, list(range(8, 16)))]
+    path = tmp_path / "bare.mf4"
+    _custom_file(path, dtype, rows)
+    table, warnings = read_mf4(path)
+    want = _reference(path)
+    _assert_same(table, want)
+    assert warnings == ()
+    assert table.channel.tolist() == [0, 0]  # no BusChannel column: channel unknown
+    assert (table.flags & 0x01).all() and (table.flags != 0).all()  # extended and Rx by default
+
+
+def test_a_text_direction_reads_like_python_can(tmp_path):
+    dtype = [
+        ("CAN_DataFrame.BusChannel", "u1"),
+        ("CAN_DataFrame.ID", "<u4"),
+        ("CAN_DataFrame.Dir", "S2"),
+        ("CAN_DataFrame.DataLength", "u1"),
+        ("CAN_DataFrame.DataBytes", "u1", (8,)),
+    ]
+    rows = [(0, 0x10, b"Rx", 2, [1] * 8), (1, 0x11, b"Tx", 4, [2] * 8)]
+    path = tmp_path / "text_dir.mf4"
+    _custom_file(path, dtype, rows)
+    table, _ = read_mf4(path)
+    _assert_same(table, _reference(path))
+
+
+def test_an_error_frame_with_rtr_and_data_reads_like_python_can(tmp_path):
+    dtype = [
+        ("CAN_ErrorFrame.BusChannel", "u1"),
+        ("CAN_ErrorFrame.RTR", "u1"),
+        ("CAN_ErrorFrame.DataLength", "u1"),
+        ("CAN_ErrorFrame.DataBytes", "u1", (8,)),
+    ]
+    rows = [(0, 1, 2, [5] * 8), (1, 0, 0, [0] * 8)]
+    path = tmp_path / "error.mf4"
+    _custom_file(path, dtype, rows, kind="CAN_ErrorFrame")
+    table, _ = read_mf4(path)
+    _assert_same(table, _reference(path))
+    assert table.flags[0] & 0x20 or table.flags[0] != table.flags[1]
+
+
+def test_a_frame_group_without_a_required_column_is_an_error(tmp_path):
+    dtype = [("CAN_DataFrame.BusChannel", "u1"), ("CAN_DataFrame.ID", "<u4")]
+    path = tmp_path / "no_data.mf4"
+    _custom_file(path, dtype, [(0, 0x10)])
+    with pytest.raises(ValueError, match="DataLength"):
+        read_mf4(path)
