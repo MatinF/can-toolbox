@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -118,3 +119,115 @@ def test_closing_the_workspace_forgets_the_missing_logs(window, log_files, tmp_p
     assert window.logs.missing
     window._reset_workspace()
     assert not window.logs.missing
+
+
+# -- the Logs panel and Locate… ---------------------------------------------------------------------------------
+
+
+def _open_with_log_gone(window, log_files, tmp_path):  # noqa: F811
+    """A saved workspace whose log was moved to ``moved.blf``; the window has opened it with the log missing."""
+    saved = _saved_workspace(window, log_files, tmp_path)
+    document = json.loads(saved.read_text(encoding="utf-8"))
+    source = document["measurement"]["sources"][0]
+    source["offset_ns"] = 2_000_000
+    saved.write_text(json.dumps(document), encoding="utf-8")
+    moved = tmp_path / "moved.blf"
+    shutil.move(log_files[0], moved)
+    window._reset_workspace()
+    window.open_workspace(saved)
+    _settled(window)
+    assert window.logs.missing
+    return saved, moved
+
+
+def test_the_logs_panel_lists_a_missing_log_that_cannot_be_ticked(window, log_files, tmp_path):  # noqa: F811
+    from PySide6.QtCore import Qt
+
+    from can_toolbox.ui.logview import logs_panel
+
+    _open_with_log_gone(window, log_files, tmp_path)
+    panel = window.logs_panel
+    assert panel.table.rowCount() == 1
+    assert panel.table.item(0, logs_panel.SOURCE_COLUMN).text() == log_files[0].name
+    assert panel.table.item(0, 2).text() == "Not found"
+    assert not panel.table.item(0, logs_panel.ACTIVE_COLUMN).flags() & Qt.ItemFlag.ItemIsUserCheckable
+    assert not panel.mapping_combo(0).isEnabled()
+    panel.table.selectRow(0)
+    assert [item.name for item in panel.selected_missing()] == [log_files[0].name] and not panel.selected_entries()
+
+
+def test_locate_reads_the_file_with_what_the_workspace_stored(window, log_files, tmp_path):  # noqa: F811
+    saved, moved = _open_with_log_gone(window, log_files, tmp_path)
+    window.pins = []
+    assert window.locate_source(window.logs.missing[0], str(moved)) is True
+    wait_until(lambda: window.logs.entries and not window.is_busy())
+    _settled(window)
+    entry = window.logs.entries[0]
+    assert entry.name == "moved.blf" and entry.offset_ns == 2_000_000 and entry.enabled
+    assert not window.logs.missing and window.view is not None
+    assert [series.ref.signal for series in window.graph.series] == ["Gear"]  # the stored signal list draws
+    assert window.is_dirty()  # the workspace now names another file
+    window.save_workspace(tmp_path / "relocated.cantoolbox.json")
+    assert [Path(source["path"]).name for source in _sources(tmp_path / "relocated.cantoolbox.json")] == ["moved.blf"]
+
+
+def test_pins_of_the_missing_log_follow_it(window, log_files, tmp_path):  # noqa: F811
+    from can_toolbox.canlog.events import EventKey
+
+    _load(window, log_files[0])
+    window.pins = [EventKey(str(log_files[0]), 1, 0x100, 0)]
+    window.reference = EventKey(str(log_files[0]), 1, 0x100, 0)
+    saved = tmp_path / "pins.cantoolbox.json"
+    window.save_workspace(saved)
+    moved = tmp_path / "moved.blf"
+    shutil.move(log_files[0], moved)
+    window._reset_workspace()
+    window.open_workspace(saved)
+    _settled(window)
+    assert [pin.source for pin in window.pins] == [str(log_files[0])]  # kept while the log is missing
+    window.locate_source(window.logs.missing[0], str(moved))
+    wait_until(lambda: window.logs.entries and not window.is_busy())
+    _settled(window)
+    assert [pin.source for pin in window.pins] == [str(moved)]
+    assert window.reference.source == str(moved)
+
+
+def test_locate_refuses_an_open_log_and_an_unsupported_file(window, log_files, tmp_path):  # noqa: F811
+    saved, moved = _open_with_log_gone(window, log_files, tmp_path)
+    missing = window.logs.missing[0]
+    text = tmp_path / "notes.txt"
+    text.write_text("x", encoding="utf-8")
+    assert window.locate_source(missing, str(text)) is False
+    assert window.locate_source(missing, str(tmp_path / "nothing.blf")) is False
+    assert window.logs.missing == [missing] and not window.logs.entries
+    # A log that is open already cannot be the target.
+    _load(window, moved)
+    assert window.locate_source(missing, str(moved)) is False
+    assert "already open" in window.status_label.text()
+
+
+def test_a_missing_log_that_was_off_is_located_switched_off(window, log_files, tmp_path):  # noqa: F811
+    from can_toolbox.canlog.workspace import SourceEntry
+
+    _load(window, log_files[0])
+    other = tmp_path / "other.blf"
+    shutil.copy(log_files[0], other)
+    from can_toolbox.ui.logview.log_set import MissingSource
+
+    missing = MissingSource(SourceEntry(str(tmp_path / "gone.blf"), enabled=False, offset_ns=5))
+    window.logs.add_missing(missing)
+    assert window.locate_source(missing, str(other)) is True
+    wait_until(lambda: window.logs.find(str(other)) is not None and not window.is_busy())
+    _settled(window)
+    located = window.logs.find(str(other))
+    assert not located.enabled and located.offset_ns == 5
+    assert window.logs.active is not None and window.logs.active.name == log_files[0].name  # still shown alone
+
+
+def test_closing_a_missing_log_removes_it_from_the_saved_workspace(window, log_files, tmp_path):  # noqa: F811
+    _open_with_log_gone(window, log_files, tmp_path)
+    window.close_logs(list(window.logs.missing))
+    assert not window.logs.missing
+    out = tmp_path / "closed.cantoolbox.json"
+    window.save_workspace(out)
+    assert _sources(out) == []

@@ -156,6 +156,8 @@ class LogViewerWindow(QMainWindow):
         self._requested_offset: dict[str, int] = {}
         # Logs read for Add Logs / Add Folder: enabled beside the others instead of alone.
         self._add_also: set[str] = set()
+        # Missing logs being pointed at a file: ``{new path: MissingSource}`` until that file is read.
+        self._locating: dict[str, MissingSource] = {}
         # The merged view is built on the one worker, after loads; a change asks for another build and
         # a result older than the last request is dropped.
         self._build_pending = False
@@ -553,6 +555,7 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.reload_requested.connect(self.reload_log)
         self.logs_panel.mapping_requested.connect(self.set_source_mapping)
         self.logs_panel.close_requested.connect(self.close_logs)
+        self.logs_panel.locate_requested.connect(self._locate_dialog)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
         self.trace.selectionModel().currentRowChanged.connect(self._trace_moved)
         self.detail_action.setChecked(not self.detail_panel.isHidden())
@@ -1334,6 +1337,9 @@ class LogViewerWindow(QMainWindow):
         if known is not None:
             return (self._requested_offset.get(key, known.offset_ns),
                     self._requested_mapping.get(key, known.mapping))
+        located = self._locating.get(key)
+        if located is not None:
+            return located.source.offset_ns, located.source.mapping
         pending = self._pending_workspace
         for source in pending.sources if pending is not None else ():
             if str(Path(source.path)) == key:
@@ -1752,7 +1758,13 @@ class LogViewerWindow(QMainWindow):
         self._requested_offset.pop(self.log_path, None)
         also = self.log_path in self._add_also
         self._add_also.discard(self.log_path)
-        entry = self.logs.add(self.log_path, loaded, offset_ns=offset_ns, mapping=mapping_name, exclusive=not also)
+        located = self._locating.pop(self.log_path, None)
+        # A located log keeps what the workspace stored: enabled beside the others, or off when it was off.
+        enabled = None if located is None else bool(located.source.enabled or not self.logs.enabled_entries())
+        entry = self.logs.add(self.log_path, loaded, offset_ns=offset_ns, mapping=mapping_name, exclusive=not also,
+                              enabled=enabled)
+        if located is not None:
+            self._relocated(located, self.log_path)
         self._settings.setValue(SETTINGS_PREFIX + "last_logs", json.dumps(self.logs.paths()))
         # A reload of the log already shown changes no current state, so bind again here.
         self._show_current_view()
@@ -1762,6 +1774,48 @@ class LogViewerWindow(QMainWindow):
             self._finish_pending_workspace()
         if view.log.warnings or view.database.errors:
             self.open_panel(self.info_dock)
+
+    def _relocated(self, missing: MissingSource, path: str) -> None:
+        """A missing log was read from ``path``: it is no longer missing, and pins and the reference follow it."""
+        old = str(Path(missing.path))
+        self.logs.forget_missing([old])
+        self.pins = [dataclasses.replace(key, source=path) if str(Path(key.source)) == old else key
+                     for key in self.pins]
+        if self.reference is not None and str(Path(self.reference.source)) == old:
+            self.reference = dataclasses.replace(self.reference, source=path)
+        self._refresh_pins()
+        self._refresh_reference()
+        self._set_status("Located {name}", name=Path(path).name)
+
+    def locate_source(self, missing: MissingSource, path: str) -> bool:
+        """Read ``path`` in place of a log of the workspace that is missing, with the offset, channel mapping and
+        enabled state the workspace stored. False (with the reason in the status) when it cannot be used."""
+        from can_toolbox.canlog.reader import SUPPORTED_SUFFIXES
+
+        key = str(Path(path))
+        if self.is_busy():
+            self._set_status("Wait for the running task to finish.")
+            return False
+        if not Path(path).is_file():
+            self._set_status("Not found: {paths}", paths=key)
+            return False
+        if Path(path).suffix.lower() not in SUPPORTED_SUFFIXES:
+            self._set_status("Unsupported log format: {name}", name=Path(path).name)
+            return False
+        if self.logs.find(key) is not None:
+            self._set_status("{name} is already open.", name=Path(path).name)
+            return False
+        self._locating[key] = missing
+        self.open_logs([key])
+        return True
+
+    def _locate_dialog(self, missing: MissingSource) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        start = str(Path(missing.path).parent) if Path(missing.path).parent.is_dir() else ""
+        path, _ = QFileDialog.getOpenFileName(self, self._tr("Locate {name}", name=missing.name), start, LOG_FILTER)
+        if path:
+            self.locate_source(missing, path)
 
     def _finish_pending_workspace(self) -> None:
         """The last log of a workspace being opened was read (or failed): restore everything else."""
@@ -1897,6 +1951,9 @@ class LogViewerWindow(QMainWindow):
         self._update_signal_values()
 
     def _on_failed(self, message: str) -> None:
+        located = self._locating.pop(self.log_path, None)
+        if located is not None:
+            self.logs.add_missing(MissingSource(located.source, "unreadable", message))
         pending = self._pending_workspace
         if pending is not None:
             # A log of a workspace that cannot be read is a missing log: the workspace still opens.
@@ -1977,6 +2034,7 @@ class LogViewerWindow(QMainWindow):
         self._requested_mapping.clear()
         self._requested_offset.clear()
         self._add_also.clear()
+        self._locating.clear()
         self._rebuild_paths.clear()
         self._batch_paths.clear()
         self._batch_failed = []
@@ -2212,8 +2270,10 @@ class LogViewerWindow(QMainWindow):
             self.reload_log(self.logs.active)
 
     def close_logs(self, entries) -> None:
-        """Close logs; the newest of the rest becomes active, or nothing is shown."""
-        self.logs.close(list(entries))
+        """Close logs; the newest of the rest becomes active, or nothing is shown. Missing logs are forgotten."""
+        entries = list(entries)
+        self.logs.forget_missing([item.path for item in entries if isinstance(item, MissingSource)])
+        self.logs.close([item for item in entries if not isinstance(item, MissingSource)])
         self._settings.setValue(SETTINGS_PREFIX + "last_logs", json.dumps(self.logs.paths()))
         if self.logs.current is None:
             self._show_current_view()
@@ -2332,6 +2392,7 @@ class LogViewerWindow(QMainWindow):
         self._requested_mapping.clear()
         self._requested_offset.clear()
         self._add_also.clear()
+        self._locating.clear()
         self._rebuild_paths.clear()
         self._build_pending = False
         self._deferred_workspace = None

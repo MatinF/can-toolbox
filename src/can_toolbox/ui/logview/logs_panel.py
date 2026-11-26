@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from can_toolbox.ui import theme as app_theme
-from can_toolbox.ui.logview.log_set import LogEntry, LogSet
+from can_toolbox.ui.logview.log_set import LogEntry, LogSet, MissingSource
 from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder
 
 COLUMNS = ("Active", "Source", "Start", "End", "Offset", "Channel Mapping", "Frames", "Channels", "Path")
@@ -55,6 +55,9 @@ class LogsPanel(QWidget):
     reload_requested = Signal(object)
     # (entry, name of the channel mapping set or None)
     mapping_requested = Signal(object, object)
+    # A missing log (``MissingSource``) the user wants to point at a file.
+    locate_requested = Signal(object)
+    # Logs and missing logs to close.
     close_requested = Signal(list)
 
     def __init__(self, logs: LogSet, binder: TextBinder, parent: QWidget | None = None) -> None:
@@ -108,7 +111,7 @@ class LogsPanel(QWidget):
         active = self.logs.active
         notes = self.notes()
         warning = QBrush(QColor(app_theme.manager.theme.warning))
-        self.table.setRowCount(len(self.logs))
+        self.table.setRowCount(len(self.logs) + len(self.logs.missing))
         for row, entry in enumerate(self.logs):
             first, last = entry.time_span()
             texts = {
@@ -146,7 +149,50 @@ class LogsPanel(QWidget):
                 else:
                     item.setToolTip(entry.path if column != ACTIVE_COLUMN else "")
             self._set_mapping_combo(row, entry)
+        for row, missing in enumerate(self.logs.missing, len(self.logs)):
+            self._fill_missing(row, missing)
         self.table.resizeColumnsToContents()
+
+    def _fill_missing(self, row: int, missing: MissingSource) -> None:
+        """A workspace source that is not open: what the workspace stored, greyed out, and why it is not open."""
+        tr = self._binder.tr
+        source = missing.source
+        reason = tr("Cannot read") if missing.reason == "unreadable" else tr("Not found")
+        texts = {
+            "Source": missing.name,
+            "Start": reason,
+            "Offset": format_offset(source.offset_ns),
+            "Path": source.path,
+        }
+        grey = QBrush(QColor(app_theme.manager.theme.disabled_text))
+        tooltip = source.path if not missing.error else f"{source.path}\n{missing.error}"
+        for column, name in enumerate(COLUMNS):
+            item = self.table.item(row, column)
+            if item is None:
+                item = QTableWidgetItem()
+                self.table.setItem(row, column, item)
+            item.setData(Qt.ItemDataRole.UserRole, missing)
+            flags = Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
+            if column == ACTIVE_COLUMN:
+                item.setCheckState(Qt.CheckState.Checked if source.enabled else Qt.CheckState.Unchecked)
+            else:
+                item.setText(texts.get(name, ""))
+            item.setFlags(flags)
+            font = item.font()
+            font.setBold(False)
+            item.setFont(font)
+            item.setForeground(grey)
+            item.setToolTip(tooltip)
+        combo = self.table.cellWidget(row, MAPPING_COLUMN)
+        if combo is None:
+            combo = NoWheelComboBox()
+            self.table.setCellWidget(row, MAPPING_COLUMN, combo)
+        combo.setProperty("entry", None)
+        combo.blockSignals(True)
+        combo.clear()
+        combo.addItem(source.mapping or tr("None"), source.mapping)
+        combo.blockSignals(False)
+        combo.setEnabled(False)
 
     def mapping_combo(self, row: int) -> NoWheelComboBox:
         return self.table.cellWidget(row, MAPPING_COLUMN)
@@ -162,6 +208,7 @@ class LogsPanel(QWidget):
                 box.property("entry"), box.currentData()))
         # A new entry may sit in this row: the handler reads it from the combo, not from a closure.
         combo.setProperty("entry", entry)
+        combo.setEnabled(True)
         combo.blockSignals(True)
         combo.clear()
         combo.addItem(self._binder.tr("None"), None)
@@ -170,15 +217,21 @@ class LogsPanel(QWidget):
         combo.setCurrentIndex(names.index(entry.mapping) + 1 if entry.mapping in names else 0)
         combo.blockSignals(False)
 
-    def selected_entries(self) -> list[LogEntry]:
+    def _selected(self) -> list:
         rows = sorted({index.row() for index in self.table.selectedIndexes()})
-        entries = []
+        chosen = []
         for row in rows:
             item = self.table.item(row, SOURCE_COLUMN)
             entry = item.data(Qt.ItemDataRole.UserRole) if item else None
             if entry is not None:
-                entries.append(entry)
-        return entries
+                chosen.append(entry)
+        return chosen
+
+    def selected_entries(self) -> list[LogEntry]:
+        return [entry for entry in self._selected() if isinstance(entry, LogEntry)]
+
+    def selected_missing(self) -> list[MissingSource]:
+        return [entry for entry in self._selected() if isinstance(entry, MissingSource)]
 
     # -- actions -------------------------------------------------------------------
 
@@ -186,7 +239,7 @@ class LogsPanel(QWidget):
         if self._refreshing:
             return
         entry = item.data(Qt.ItemDataRole.UserRole)
-        if entry is None:
+        if not isinstance(entry, LogEntry):
             return
         if item.column() == ACTIVE_COLUMN:
             self.enabled_requested.emit(entry, item.checkState() == Qt.CheckState.Checked)
@@ -195,6 +248,9 @@ class LogsPanel(QWidget):
 
     def _activate_item(self, item) -> None:
         entry = item.data(Qt.ItemDataRole.UserRole)
+        if isinstance(entry, MissingSource):
+            self.locate_requested.emit(entry)
+            return
         if entry is None or item.column() == ACTIVE_COLUMN:
             return
         if item.column() == OFFSET_COLUMN:
@@ -204,8 +260,14 @@ class LogsPanel(QWidget):
 
     def _show_menu(self, point) -> None:
         entries = self.selected_entries()
+        missing = self.selected_missing()
         tr = self._binder.tr
         menu = QMenu(self)
+        locate_action = None
+        if missing and not entries:
+            locate_action = menu.addAction(tr("Locate…"))
+            locate_action.setEnabled(len(missing) == 1)
+            menu.addSeparator()
         activate_action = menu.addAction(tr("Enable only this"))
         activate_action.setEnabled(len(entries) == 1)
         enable_all_action = menu.addAction(tr("Enable All"))
@@ -218,12 +280,14 @@ class LogsPanel(QWidget):
         reload_action = menu.addAction(tr("Reload"))
         reload_action.setEnabled(len(entries) == 1)
         close_action = menu.addAction(tr("Close"))
-        close_action.setEnabled(bool(entries))
+        close_action.setEnabled(bool(entries or missing))
 
         chosen = menu.exec(self.table.viewport().mapToGlobal(point))
         if chosen is None:
             return
-        if chosen is activate_action:
+        if chosen is locate_action and locate_action is not None:
+            self.locate_requested.emit(missing[0])
+        elif chosen is activate_action:
             self.activate_requested.emit(entries[0])
         elif chosen is enable_all_action:
             self.enable_all_requested.emit()
@@ -234,4 +298,4 @@ class LogsPanel(QWidget):
         elif chosen is reload_action:
             self.reload_requested.emit(entries[0])
         elif chosen is close_action:
-            self.close_requested.emit(entries)
+            self.close_requested.emit(entries + missing)
