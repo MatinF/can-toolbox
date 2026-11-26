@@ -62,6 +62,7 @@ from can_toolbox.ui.logview.panels import (
 from can_toolbox.ui.logview.pins import PinnedPanel
 from can_toolbox.ui.logview.signal_panel import SignalPanel, build_y_range_menu
 from can_toolbox.ui.logview.signal_set import SignalSet
+from can_toolbox.ui.logview.sort_control import TraceSortController
 from can_toolbox.ui.logview.tasks import Task, build_merged_view, decode_series, load_view, rebuild_view
 from can_toolbox.ui.logview.trace import COLUMNS, TraceModel
 from can_toolbox.ui.logview.trace_layout import MARKER_ROW
@@ -234,6 +235,7 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.notes = self.merge_entry_notes
         self.filters = FilterBar(self._binder, settings=self._settings)
         self.condition = ConditionController(self)
+        self.sort_control = TraceSortController(self)
         # Graphics is the work surface every dock arranges itself around. Without a
         # real central widget Qt hands the leftover width to the dock areas, which
         # leaves dead space beside the panels. The signal list shares it, as in a
@@ -761,7 +763,7 @@ class LogViewerWindow(QMainWindow):
         position = int(np.searchsorted(view.row_times, time_ns, side="left"))
         while position < len(view.rows) and int(view.row_times[position]) == time_ns:
             if int(view.rows[position]) == row:
-                index = self.model.top_index(position)
+                index = self.model.top_index(self.sort_control.trace_position(position))
                 self._syncing_trace = True
                 try:
                     self.trace.setCurrentIndex(index)
@@ -779,7 +781,7 @@ class LogViewerWindow(QMainWindow):
 
     def markers_changed(self) -> None:
         """The marker set changed: the trace shows the visible ones as rows in chronological mode."""
-        if self.view is not None and self.filters.mode() == "chronological":
+        if self.view is not None and self.filters.mode() == "chronological" and self.sort_control.sort.natural:
             self.model.set_markers(self.markers.visible())
 
     # -- the open logs -------------------------------------------------------------
@@ -844,14 +846,16 @@ class LogViewerWindow(QMainWindow):
 
     def stop_workers(self) -> None:
         for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, self.expand_worker, self.condition.worker, *self._retired):
+                       self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker,
+                       *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
         for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, self.expand_worker, self.condition.worker, *self._retired):
+                       self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker,
+                       *self._retired):
             if worker:
                 worker.wait(timeout_ms)
 
@@ -1769,6 +1773,7 @@ class LogViewerWindow(QMainWindow):
         view = self.view
         if view is None:
             self._loaded_summary = {}
+            self.sort_control.request(None, ())
             self.model.set_rows(None, None)
             self.channel_statistics.setRowCount(0)
             self.signal_browser.populate([])
@@ -2302,6 +2307,7 @@ class LogViewerWindow(QMainWindow):
         self._queue.clear()
         self._pending_workspace = None
         self._pending_workspace_path = None
+        self.sort_control.reset()
         self.signals.clear()
         self.signal_panel.set_plot_mode(False, [])
         self.logs.clear()
@@ -2388,6 +2394,7 @@ class LogViewerWindow(QMainWindow):
         # From here the window no longer matches the file it came from: if this workspace does not
         # open, a later Save must ask where to write instead of overwriting that file.
         self._workspace_path = None
+        self.sort_control.reset()
         self.dbc_assignments = list(workspace.dbcs)
         self._save_assignments()
         self.filters.restore_display_modes(workspace.mode, workspace.time)
@@ -2491,19 +2498,29 @@ class LogViewerWindow(QMainWindow):
         if self.view is None:
             return
         self._cancel_expand()
+        self.sort_control.invalidate()
         self.view.apply(self.current_filter())
         if self.filters.mode() == "fixed":
             # One row per channel and ID, showing its newest frame at cursor 1, as CANoe's
             # fixed-position trace: a long log costs one row per message, not per frame.
             self._fixed = self.view.fixed_index()
-            self.model.set_rows(self.view, *self._fixed.rows_at(self._cursor_ns()))
+            rows, present = self._fixed.rows_at(self._cursor_ns())
+            self.model.set_rows(self.view, rows, present)
+            sort_rows = rows
         else:
-            # Every filtered frame, in time order. Nothing here depends on how many there are.
+            # Every filtered frame, in time order (a sort lists them in its order once it is done, without the
+            # marker rows). Nothing here depends on how many there are.
             self._fixed = None
-            self.model.set_rows(self.view, self.view.rows, markers=self.markers.visible())
+            sort_rows = self.view.rows
+            natural = self.sort_control.sort.natural
+            self.model.set_rows(self.view, sort_rows, markers=self.markers.visible() if natural else ())
             self._select_trace_at_cursor()
         self._stats_dirty = True
         self._refresh_statistics()
+        self._show_filter_status()
+        self.sort_control.request(self.view, sort_rows)
+
+    def _show_filter_status(self) -> None:
         shown = self.model.top_count()
         if self._loaded_summary:
             self._set_status("{count} frames, {duration} s  ·  {shown} shown", shown=f"{shown:,}",
@@ -2512,6 +2529,19 @@ class LogViewerWindow(QMainWindow):
         if note is not None:
             # The trace shows every frame until the condition is applied: say so.
             self._set_status(note[0], **note[1])
+
+    def _show_sorted_trace(self) -> None:
+        """A sort finished: list the trace in its order (fixed position: the slots as they are at cursor 1 now)."""
+        if self.view is None:
+            return
+        self._cancel_expand()
+        if self._fixed is not None:
+            rows, present = self._fixed.rows_at(self._cursor_ns())
+            self.model.set_rows(self.view, *self.sort_control.arrange(rows, present))
+        else:
+            self.model.set_rows(self.view, *self.sort_control.arrange(self.view.rows))
+            self._select_trace_at_cursor()
+        self._show_filter_status()
 
     def _apply_time_mode(self, *_args) -> None:
         mode = self.filters.time_mode()
@@ -2782,7 +2812,7 @@ class LogViewerWindow(QMainWindow):
             return
         if self.filters.mode() == "fixed":
             if self._fixed is not None:
-                self.model.update_rows(*self._fixed.rows_at(self._cursor_ns(seconds)))
+                self.model.update_rows(*self.sort_control.arrange(*self._fixed.rows_at(self._cursor_ns(seconds))))
             return
         self._select_trace_at_cursor(seconds)
 
@@ -2790,7 +2820,7 @@ class LogViewerWindow(QMainWindow):
         """Chronological: select the last frame at or before cursor 1 and scroll it to the middle."""
         if self.view is None or not self.model.top_count():
             return
-        position = self.view.position_at_time(self._cursor_ns(seconds))
+        position = self.sort_control.trace_position(self.view.position_at_time(self._cursor_ns(seconds)))
         current = self.trace.currentIndex()
         # A signal row of that frame stays selected: it already stands for the frame.
         keep = current.isValid() and self.model.frame_position(current) == position

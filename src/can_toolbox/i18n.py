@@ -259,6 +259,8 @@ SHELL_VI = {
     "Applying the signal condition…": "Đang áp điều kiện signal…",
     "Signal condition not applied: {error}": "Chưa áp điều kiện signal: {error}",
     "Cannot apply the signal condition: {error}": "Không áp được điều kiện signal: {error}",
+    "Sorting the trace…": "Đang sắp xếp trace…",
+    "Cannot sort the trace: {error}": "Không sắp xếp được trace: {error}",
     "Chn": "Chn",
     "Name": "Tên",
     "Dir": "Hướng",
