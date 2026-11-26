@@ -2,12 +2,14 @@
 
 Usage (from the repository root, with ``PYTHONPATH=src``)::
 
-    python scripts/bench_load.py --frames 3000000 [--gui] [--sources 6]
+    python scripts/bench_load.py --frames 3000000 [--gui] [--sources 6] [--expand]
 
 Prints open_log, LogView, fixed_index and position_at_time timings. With
 ``--gui`` it also times the trace model and table view offscreen in both modes.
 With ``--sources N`` it also splits the frames over N interleaved sources and times
 ``Measurement.build()`` against a stable argsort of the joined table.
+With ``--expand`` it also times ``signal_counts`` (what Expand All runs) over every frame, with a DBC
+that describes the synthetic IDs, a tenth of them multiplexed.
 The synthetic BLF lives in a temporary directory that is deleted afterwards.
 """
 
@@ -30,7 +32,7 @@ if str(_SRC) not in sys.path:
     sys.path.insert(0, str(_SRC))
 
 # (label, target in seconds) for the numbers the engine is expected to reach.
-_TARGETS = {"LogView": 0.15, "fixed_index": 0.2, "position_at_time": 0.001}
+_TARGETS = {"LogView": 0.15, "fixed_index": 0.2, "position_at_time": 0.001, "signal_counts": 2.0}
 
 
 def synthetic_table(frames: int, channels: int = 6, ids: int = 400, seconds: float = 1500.0, seed: int = 0):
@@ -128,6 +130,39 @@ def bench_sources(table, count: int) -> None:
         raise SystemExit("merged times differ from the stable argsort")
 
 
+def bench_expand(table, folder: Path) -> None:
+    """Time ``signal_counts`` over every frame; the synthetic DBC covers each ID, a tenth of them multiplexed."""
+    from can_toolbox.canlog.database import DbcAssignment, LogDatabase, signal_counts
+    from can_toolbox.canlog.table import FLAG_EXTENDED
+
+    extended = (table.flags & FLAG_EXTENDED) != 0
+    pairs = sorted(set(zip(table.arbitration_id.tolist(), extended.tolist(), strict=True)))
+    unit = ' "" ECU'
+    lines = ['VERSION ""', "NS_ :", "BS_:", "BU_: ECU"]
+    for number, (ident, is_extended) in enumerate(pairs):
+        lines.append(f"BO_ {ident | 0x80000000 if is_extended else ident} M{number}: 8 ECU")
+        if number % 10 == 0:
+            lines += [
+                " SG_ Sel M : 0|8@1+ (1,0) [0|255]" + unit,
+                " SG_ Always : 8|8@1+ (1,0) [0|255]" + unit,
+                " SG_ A m0 : 16|8@1+ (1,0) [0|255]" + unit,
+                " SG_ B m1 : 16|16@1+ (1,0) [0|65535]" + unit,
+            ]
+        else:
+            lines += [
+                " SG_ A : 0|16@1+ (0.25,0) [0|16383]" + unit,
+                " SG_ B : 16|8@1+ (1,0) [0|255]" + unit,
+                " SG_ C : 24|8@1- (1,-40) [-40|215]" + unit,
+            ]
+    dbc = folder / "bench.dbc"
+    dbc.write_text("\n".join(lines) + "\n", encoding="ascii")
+    database = LogDatabase.load([DbcAssignment(dbc)])
+    rows = np.arange(len(table), dtype=np.int64)
+    seconds, counts = median_time(lambda: signal_counts(table, rows, database), 3)
+    report("signal_counts", seconds)
+    print(f"{'':<18} {len(pairs)} messages, {int(counts.sum()):,} signal rows for {len(table):,} frames", flush=True)
+
+
 def bench_gui(view, fixed) -> None:
     from can_toolbox.ui.logview.trace import TraceModel
 
@@ -170,6 +205,7 @@ def main() -> int:
     parser.add_argument("--frames", type=int, default=3_000_000, help="frames in the synthetic log")
     parser.add_argument("--gui", action="store_true", help="also time the trace table offscreen")
     parser.add_argument("--sources", type=int, default=0, help="also time merging this many sources")
+    parser.add_argument("--expand", action="store_true", help="also time the signal count Expand All runs")
     args = parser.parse_args()
     if args.frames < 1:
         parser.error("--frames must be positive")
@@ -189,6 +225,8 @@ def main() -> int:
             bench_gui(view, fixed)
         if args.sources > 1:
             bench_sources(table, args.sources)
+        if args.expand:
+            bench_expand(table, folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     return 0

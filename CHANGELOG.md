@@ -20,7 +20,11 @@ for the procedure.
 
 - **Reference event.** Right-click a trace row → **Set as Reference**: **Time → Δt to reference** shows signed times from it, and frames of the same message highlight the data bytes that differ. **Esc** clears it.
 
+- **Detail View.** **View → Detail View** opens a panel under the trace with every field of the selected frame (times, ID, message name and comment, flags, source log, data bytes) and a table of its signals with value, raw `dec (0xHEX)`, unit and DBC comment; a marker row shows the marker.
+
 ### Changed
+
+- **Expand All counts signals in the background** (one decode per kind of frame, not per frame): a trace of millions of rows expands in about a second without freezing the window and no longer asks first; Collapse All or a new filter cancels it.
 
 - **Workspaces saved by this version use format 7** (markers, pinned events, signal conditions and graph lanes); every older workspace still opens, and 2.5 and older refuse the new ones. See [docs/migration-2.6.md](docs/migration-2.6.md).
 

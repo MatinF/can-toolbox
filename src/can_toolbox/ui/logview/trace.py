@@ -8,6 +8,7 @@ a view that asks only for the rows on screen costs the same for a thousand frame
 from __future__ import annotations
 
 import datetime
+from collections import OrderedDict
 
 import numpy as np
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
@@ -32,6 +33,8 @@ REFERENCE_ROLE = Qt.ItemDataRole.UserRole + 2
 DIFF_ROLE = Qt.ItemDataRole.UserRole + 3
 # Copy refuses a selection larger than this: formatting every cell happens on the GUI thread.
 COPY_LIMIT = 1_000_000
+# Frames whose decoded signals the model keeps; the rows on screen are decoded again when they scroll back.
+DECODE_CACHE = 4096
 
 
 class CopyTooLarge(ValueError):
@@ -78,7 +81,8 @@ class TraceModel(QAbstractTableModel):
         self.source_names: list[str] = []
         self._mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self._layout = TraceLayout()
-        self._decoded: dict[int, list] = {}
+        # Decoded signals of the rows shown lately (least recently used first), at most DECODE_CACHE.
+        self._decoded: OrderedDict[int, list] = OrderedDict()
         # Per row: whether its frame is at or before the cursor (None: all are).
         self.present = None
         # Frames the user expanded that have no signals right now (the cursor is before their first
@@ -183,7 +187,7 @@ class TraceModel(QAbstractTableModel):
         self._layout.reset(0 if rows is None else len(rows))
         self._markers = list(markers) if rows is not None else []
         self._layout.set_markers(self._anchors_of(self._markers))
-        self._decoded = {}
+        self._decoded.clear()
         self._dormant = set()
         self.endResetModel()
 
@@ -250,7 +254,6 @@ class TraceModel(QAbstractTableModel):
         top = self._layout.row_of(first)
         bottom = self._layout.row_of(last) + self._layout.child_count(last)
         self.dataChanged.emit(self.index(top, 0), self.index(bottom, len(COLUMNS) - 1))
-        self._trim_cache()
 
     def _resize_children(self, position: int) -> None:
         """Give an expanded (or dormant) frame as many signal rows as its frame now has."""
@@ -276,12 +279,6 @@ class TraceModel(QAbstractTableModel):
     def _set_children(self, position: int, count: int) -> None:
         self._layout.collapse(position)
         self._layout.expand(position, count)
-
-    def _trim_cache(self) -> None:
-        """Keep decoded signals only for the expanded frames once the cache grows; a drag adds many."""
-        if len(self._decoded) > 4096:
-            keep = {int(self.rows[position]) for position in self._layout.expanded_positions().tolist()}
-            self._decoded = {row: value for row, value in self._decoded.items() if row in keep}
 
     def top_count(self) -> int:
         """Number of frame rows, whether or not they are expanded."""
@@ -355,14 +352,17 @@ class TraceModel(QAbstractTableModel):
         if not self.expand(position):
             self.collapse(position)
 
-    def expand_all(self) -> None:
-        """Expand every frame that has signals; decodes each of them."""
+    def expand_all(self, counts: np.ndarray) -> None:
+        """Expand every frame; ``counts[i]`` is how many signal rows the frame at position ``i`` has.
+
+        The counts come from ``database.signal_counts`` (no decoding here: the signals of the rows on
+        screen are decoded when they are drawn). Frames after the cursor (``present`` False) have none.
+        """
         if self.rows is None:
             return
-        counts = np.zeros(self._layout.top_count, np.int64)
-        for position in range(len(counts)):
-            if self.has_signals(position):
-                counts[position] = len(self.signals_at(position))
+        counts = np.asarray(counts, np.int64)
+        if self.present is not None:
+            counts = np.where(self.present, counts, 0)
         self._dormant = set()
         self._relayout(lambda: self._layout.expand_all(counts))
 
@@ -371,7 +371,7 @@ class TraceModel(QAbstractTableModel):
             return
         self._dormant = set()
         self._relayout(self._layout.collapse_all)
-        self._decoded = {}
+        self._decoded.clear()
 
     def _relayout(self, change) -> None:
         """Run ``change`` on the layout, then move the persistent indexes (selection) to their rows.
@@ -414,6 +414,10 @@ class TraceModel(QAbstractTableModel):
         if cached is None:
             cached = self._decode(row)
             self._decoded[row] = cached
+            if len(self._decoded) > DECODE_CACHE:
+                self._decoded.popitem(last=False)
+        else:
+            self._decoded.move_to_end(row)
         return cached
 
     def _codec(self, row: int):

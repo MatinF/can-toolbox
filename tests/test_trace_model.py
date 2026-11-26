@@ -16,7 +16,7 @@ from PySide6.QtGui import QColor, QMouseEvent, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from can_toolbox.canlog.database import DbcAssignment, LogDatabase  # noqa: E402
+from can_toolbox.canlog.database import DbcAssignment, LogDatabase, signal_counts  # noqa: E402
 from can_toolbox.canlog.reader import LogFile  # noqa: E402
 from can_toolbox.canlog.table import FLAG_ERROR, FLAG_RX, FrameTable  # noqa: E402
 from can_toolbox.canlog.view import FrameFilter, LogView  # noqa: E402
@@ -230,7 +230,7 @@ def test_expand_all_and_collapse_all_keep_the_selection(app):
     trace.setCurrentIndex(model.index(4, 0))  # the second signal of frame 2
     assert model.locate(trace.currentIndex()) == (2, 1)
 
-    model.expand_all()
+    model.expand_all(np.array(counts))
     assert model.rowCount() == 4 + sum(counts) and all(model.is_expanded(p) for p in (0, 2, 3))
     assert not model.is_expanded(1)
     assert model.locate(trace.currentIndex()) == (2, 1)  # followed its row to the new place
@@ -626,7 +626,7 @@ def test_markers_keep_their_row_when_a_frame_is_expanded_and_the_selection_follo
     model.expand(0)  # Engine's two signals go between the frame and the marker
     assert row_texts(model)[:4] == ["Engine", "Rpm", "Gear", "M0.5"]
     assert model.marker_at(trace.currentIndex()).name == "M0.5"
-    model.expand_all()
+    model.expand_all(signal_counts(view.frames, model.rows, view.database))
     assert model.marker_at(trace.currentIndex()).name == "M0.5"
     model.collapse_all()
     assert model.marker_at(trace.currentIndex()).name == "M0.5" and trace.currentIndex().row() == 1
@@ -762,3 +762,35 @@ def test_the_trace_paints_changed_bytes_on_the_highlight_in_both_themes(app, dat
         found = {image.pixelColor(x, rect.center().y()).rgb() for x in range(rect.left(), rect.right())}
         assert highlight in found, name
 
+
+
+def test_expand_all_takes_the_counts_and_decodes_nothing(app):
+    counts = np.array([2, 0, 3, 1])
+    model = fake_model(counts)
+    decoded = []
+    model._decode = lambda row: decoded.append(row) or []
+    model.expand_all(counts)
+    assert model.rowCount() == 4 + 6 and decoded == [] and model._decoded == {}
+    model.expand_all(np.zeros(4, np.int64))
+    assert model.rowCount() == 4
+
+
+def test_frames_after_the_cursor_have_no_signals_when_everything_expands(app):
+    counts = np.array([2, 2, 2])
+    model = fake_model(counts, present=np.array([True, False, True]))
+    model.expand_all(counts)
+    assert [model.is_expanded(p) for p in range(3)] == [True, False, True]
+
+
+def test_the_decoded_signals_cache_is_capped_and_forgets_the_oldest(app, monkeypatch):
+    from can_toolbox.ui.logview import trace as trace_module
+
+    monkeypatch.setattr(trace_module, "DECODE_CACHE", 3)
+    model = fake_model([1] * 6)
+    for row in range(5):
+        model._decode_cached(row)
+        assert len(model._decoded) <= 3
+    assert list(model._decoded) == [2, 3, 4]
+    model._decode_cached(2)  # touched: now the newest
+    model._decode_cached(5)
+    assert list(model._decoded) == [4, 2, 5]

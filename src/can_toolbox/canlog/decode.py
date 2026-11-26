@@ -26,9 +26,14 @@ def message_key(frame_id: int, is_extended: bool) -> int:
 
 def frame_keys(table: FrameTable) -> np.ndarray:
     """Per-frame ``message_key``; error and remote frames get ``-1``."""
-    keys = table.arbitration_id.astype(np.int64)
-    keys |= np.where(table.has_flag(FLAG_EXTENDED), np.int64(0x80000000), np.int64(0))
-    keys[(table.flags & _DATA_FRAME_MASK) != 0] = -1
+    return keys_of(table.arbitration_id, table.flags)
+
+
+def keys_of(arbitration_id: np.ndarray, flags: np.ndarray) -> np.ndarray:
+    """``frame_keys`` for the given IDs and flags, without a table."""
+    keys = arbitration_id.astype(np.int64)
+    keys |= np.where((flags & FLAG_EXTENDED) != 0, np.int64(0x80000000), np.int64(0))
+    keys[(flags & _DATA_FRAME_MASK) != 0] = -1
     return keys
 
 
@@ -114,6 +119,18 @@ class MessageCodec:
             layout.start + layout.length <= 8 * self.length
             for layout in (SignalLayout.from_signal(signal) for signal in message.signals)
         )
+
+    def multiplexer_bytes(self) -> tuple[int, ...]:
+        """Indexes of the data bytes that hold a multiplexer signal (nested ones included); ``()`` without any.
+
+        Which signals a frame has depends only on its length and these bytes.
+        """
+        found: set[int] = set()
+        for signal in self.message.signals:
+            if signal.is_multiplexer:
+                layout = SignalLayout.from_signal(signal)
+                found.update(range(layout.start >> 3, ((layout.start + layout.length - 1) >> 3) + 1))
+        return tuple(sorted(found))
 
     def decode(
         self, table: FrameTable, rows: np.ndarray, names: set[str] | None = None

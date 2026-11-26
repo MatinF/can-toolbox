@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
+from can_toolbox.ui.logview.detail_panel import DetailPanel
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
     LOG_SUFFIXES,
@@ -67,13 +68,12 @@ from can_toolbox.ui.tool_windows import ToolWindow
 from can_toolbox.ui.widgets import TextBinder
 
 SETTINGS_PREFIX = "logview/"
+DETAIL_VISIBLE_KEY = "logview/trace/detail_visible"
 # 4: the main toolbar, the filter toolbar and the Signal Values dock are gone, so
 # an older saved layout must not be restored.
 STATE_VERSION = 4
 ZOOM_STEP = 1.6
 RECENT_LOGS = 8
-# Expanding more rows than this asks first: every one of them is decoded.
-EXPAND_CONFIRM_ROWS = 100_000
 # The largest offset the Logs panel accepts, in seconds (ten years).
 # "0" turns off compiling the log kernels after the window shows (tests set it).
 WARM_UP_ENV = "CAN_TOOLBOX_WARM_UP"
@@ -134,6 +134,8 @@ class LogViewerWindow(QMainWindow):
         self.last_export = None
         # Background decoding of the signal list: one worker at a time.
         self.decode_worker: Task | None = None
+        # Counts the signals of every frame for Expand All, off the GUI thread.
+        self.expand_worker: Task | None = None
         self._decode_queue: list = []
         self._decoding: set = set()
         self._fixed = None  # FixedIndex of the trace; only built in fixed position
@@ -218,6 +220,7 @@ class LogViewerWindow(QMainWindow):
         self.pins: list[EventKey] = []
         self.reference: EventKey | None = None
         self.pinned_panel = PinnedPanel(self._binder)
+        self.detail_panel = DetailPanel(self._binder)
         self.marker_control = MarkerController(self)
         self.logs_panel.notes = self.merge_entry_notes
         self.filters = FilterBar(self._binder, settings=self._settings)
@@ -245,9 +248,13 @@ class LogViewerWindow(QMainWindow):
         self.trace_splitter.setObjectName("traceSplitter")
         self.trace_splitter.addWidget(self.pinned_panel)
         self.trace_splitter.addWidget(self.trace)
+        self.trace_splitter.addWidget(self.detail_panel)
         self.trace_splitter.setStretchFactor(0, 0)
         self.trace_splitter.setStretchFactor(1, 1)
+        self.trace_splitter.setStretchFactor(2, 0)
         self.trace_splitter.setCollapsible(1, False)
+        # The Detail view under the trace is off until the user turns it on.
+        self.detail_panel.setVisible(self._settings.value(DETAIL_VISIBLE_KEY, False, type=bool))
         trace_layout.addWidget(self.trace_splitter, 1)
 
     def _build_actions(self) -> None:
@@ -282,6 +289,7 @@ class LogViewerWindow(QMainWindow):
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
         self.signal_browser_action = self._action("Signal Browser")
+        self.detail_action = self._action("Detail View", checkable=True)
         self.new_marker_action = self._action("New Marker…", icon="marker")
         # M works while the graph has the focus, so typing an m in a text field adds nothing.
         self.add_marker_action = self._action("Add Marker at Cursor", "M")
@@ -422,6 +430,7 @@ class LogViewerWindow(QMainWindow):
             self._binder.bind(action.setText, key)
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.signal_browser_action)
+        self.view_menu.addAction(self.detail_action)
         self.view_menu.addSeparator()
         for action in self.graph_actions:
             self.view_menu.addAction(action)
@@ -479,6 +488,7 @@ class LogViewerWindow(QMainWindow):
         """Show IDs, data and values this way, and tick the menu to match."""
         self.model.set_display(display)
         self.pinned_panel.model.set_display(display)
+        self._refresh_detail()
         for (field, value), action in self._display_actions.items():
             action.setChecked(getattr(display, field) == value)
 
@@ -524,6 +534,12 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.close_requested.connect(self.close_logs)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
         self.trace.selectionModel().currentRowChanged.connect(self._trace_moved)
+        self.detail_action.setChecked(not self.detail_panel.isHidden())
+        self.detail_action.toggled.connect(self.set_detail_visible)
+        self.trace.selectionModel().currentRowChanged.connect(lambda *_: self._refresh_detail())
+        self.model.dataChanged.connect(lambda *_: self._refresh_detail())
+        self.model.modelReset.connect(self._refresh_detail)
+        self.model.layoutChanged.connect(lambda *_: self._refresh_detail())
         self.statistics_dock.visibilityChanged.connect(lambda _visible: self._refresh_statistics())
         self.signal_browser.plot_requested.connect(self.plot_signal)
         self.signal_browser.add_selected.connect(self._plot_selected)
@@ -768,6 +784,7 @@ class LogViewerWindow(QMainWindow):
         self.pinned_panel.model.headers = self.model.headers
         self.pinned_panel.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(COLUMNS) - 1)
         self.pinned_panel.update_language()
+        self.detail_panel.update_language()
         self.statistics.setHorizontalHeaderLabels([tr(column) for column in STATISTICS_COLUMNS])
         self._update_file_label()
         self.graph.set_languages()
@@ -786,14 +803,14 @@ class LogViewerWindow(QMainWindow):
 
     def stop_workers(self) -> None:
         for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, *self._retired):
+                       self.decode_worker, self.expand_worker, *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
         for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, *self._retired):
+                       self.decode_worker, self.expand_worker, *self._retired):
             if worker:
                 worker.wait(timeout_ms)
 
@@ -992,6 +1009,7 @@ class LogViewerWindow(QMainWindow):
         collapse_action = menu.addAction(tr("Collapse All"))
         menu.addSeparator()
         menu.addMenu(self.display_menu)
+        menu.addAction(self.detail_action)
         menu.addSeparator()
         for action in (self.statistics_action, self.info_action, self.signal_search_action):
             menu.addAction(action)
@@ -1049,24 +1067,101 @@ class LogViewerWindow(QMainWindow):
         self.export_log(self.logs.current, selection=frames)
 
     def expand_trace(self, expanded: bool) -> None:
-        """Expand or collapse every filtered frame; a huge trace asks first."""
+        """Expand or collapse every filtered frame.
+
+        Expanding counts the signals of every frame on a worker (one decode per kind of frame, not per
+        frame), so a long trace neither freezes the window nor asks first; the rows on screen decode as
+        they are drawn. Collapse All, a new filter or another Expand All cancels a count in progress.
+        """
         if self.view is None:
             return
-        rows = self.model.top_count()
-        if expanded and rows > EXPAND_CONFIRM_ROWS:
-            reply = QMessageBox.question(
-                self,
-                self._tr("Expand All"),
-                self._tr("Expanding {count} rows can take a while. Continue?", count=f"{rows:,}"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                return
-        if expanded:
-            self.model.expand_all()
-        else:
+        self._cancel_expand()
+        if not expanded:
             self.model.collapse_all()
+            self._show_current_row()
+            return
+        from can_toolbox.canlog.database import signal_counts
+
+        view, rows = self.view, self.model.rows
+        if rows is None:
+            return
+        self._set_status("Expanding {count} rows…", count=f"{len(rows):,}")
+        worker = Task(lambda task: signal_counts(view.frames, rows, view.database, task.cancelled.is_set))
+        worker.succeeded.connect(lambda counts: self._on_expanded(worker, view, rows, counts))
+        worker.failed.connect(lambda message: self._on_expand_failed(worker, message))
+        self.expand_worker = worker
+        worker.start()
+
+    def _cancel_expand(self) -> None:
+        """Stop a count in progress; the thread is kept alive until it ends."""
+        old = self.expand_worker
+        self.expand_worker = None
+        if old is not None and old.isRunning():
+            old.cancelled.set()
+            self._retired.append(old)
+            old.finished.connect(lambda: self._retired.remove(old) if old in self._retired else None)
+
+    def _on_expanded(self, worker, view, rows, counts) -> None:
+        # A new filter, reload or Collapse All happened meanwhile: the counts belong to rows no longer shown.
+        # Fixed mode keeps its positions (one per message) while the cursor moves other frames under them.
+        if worker is not self.expand_worker or self.view is not view or self.model.rows is None:
+            return
+        if self.model.rows is not rows and not (self._fixed is not None and len(self.model.rows) == len(rows)):
+            return
+        self.expand_worker = None
+        self.model.expand_all(counts)
+        self._set_status("Expanded {count} signal rows.", count=f"{int(counts.sum()):,}")
+        self._show_current_row()
+
+    def _on_expand_failed(self, worker, message: str) -> None:
+        if worker is not self.expand_worker:
+            return
+        self.expand_worker = None
+        self._set_status("Cannot expand: {error}", error=message)
+
+    # -- the Detail view ------------------------------------------------------------
+
+    def set_detail_visible(self, visible: bool) -> None:
+        """Show or hide the Detail view under the trace; the choice is remembered."""
+        self.detail_panel.setVisible(visible)
+        self.detail_action.setChecked(visible)
+        self._settings.setValue(DETAIL_VISIBLE_KEY, visible)
+        if visible:
+            if self.trace_splitter.sizes()[2] < 80:
+                total = sum(self.trace_splitter.sizes())
+                sizes = self.trace_splitter.sizes()
+                sizes[2] = max(160, total // 3)
+                sizes[1] = max(total - sizes[0] - sizes[2], 80)
+                self.trace_splitter.setSizes(sizes)
+            self._refresh_detail()
+
+    def _refresh_detail(self) -> None:
+        """Show what the current trace row stands for: a frame with its signals, a marker, or nothing."""
+        panel = self.detail_panel
+        if panel.isHidden():
+            return
+        index = self.trace.currentIndex()
+        view = self.view
+        if view is None or self.model.rows is None or not index.isValid():
+            panel.clear()
+            return
+        marker = self.model.marker_at(index)
+        if marker is not None:
+            start = view.frames.start_time
+            panel.show_marker(marker, self.marker_control.seconds_of(marker.time_ns),
+                              start + marker.time_ns / 1e9 if start > 0 else None)
+            return
+        position = self.model.frame_position(index)
+        if position is None or not self.model.is_present(position):
+            panel.clear()  # fixed position: that message has not appeared at the cursor yet
+            return
+        from can_toolbox.canlog.detail import describe_frame
+
+        detail = describe_frame(view, self.model.frame_row(position))
+        names = self.model.source_names
+        panel.show_frame(detail, names[detail.source] if 0 <= detail.source < len(names) else "", self.model.display)
+
+    def _show_current_row(self) -> None:
         # The selection stays on its row; the rows around it moved, so bring it back into view.
         current = self.trace.currentIndex()
         if current.isValid():
@@ -1646,6 +1741,7 @@ class LogViewerWindow(QMainWindow):
         # Last, so what they report (a reference that is gone) is not overwritten by the load status.
         self._refresh_pins()
         self._refresh_reference()
+        self._refresh_detail()
 
     def _show_graph_state(self, entry) -> None:
         """Bounds of the log on the time axis, then what the graph showed for it last, or its end.
@@ -2308,6 +2404,7 @@ class LogViewerWindow(QMainWindow):
         """
         if self.view is None:
             return
+        self._cancel_expand()
         self.view.apply(self.filters.current_filter())
         if self.filters.mode() == "fixed":
             # One row per channel and ID, showing its newest frame at cursor 1, as CANoe's
@@ -2629,7 +2726,7 @@ class LogViewerWindow(QMainWindow):
         self._decode_queue.clear()
         if self.is_busy():
             self.stop_workers()
-        for worker in (self.decode_worker, self.stats_worker):
+        for worker in (self.decode_worker, self.stats_worker, self.expand_worker):
             # A QThread destroyed while it runs aborts the process: stop it and wait.
             if worker is not None and worker.isRunning():
                 worker.cancelled.set()
