@@ -47,9 +47,11 @@ decision back to the checkboxes, with everything ticked. Drag rows to reorder th
 groups, and press Delete to remove them. Sixteen lanes are drawn at a time; the list itself
 is not limited.
 
+Every lane's Y axis reads like CANoe: the signal name and unit run up its left edge in the signal's colour, the numbers and the axis line take that colour, short minor ticks sit between the labelled ones, and a signal with a value table shows its texts instead of numbers.
+
 A group normally gives each of its signals a lane of its own. **Layout → One Lane** in the group's
 right-click menu draws the group's ticked signals over each other in a single lane with one shared
-Y axis (the group row shows `≡`): the names in the lane's corner keep their curves' colours, hovering lists
+Y axis (the group row shows `≡`): the names up the lane's axis keep their curves' colours, hovering lists
 every signal, **Fit Y** covers all of them, and a cursor drag snaps to the selected signal (else the first).
 A lane holds at most 16 signals, and one that mixes units says so in its axis tooltip. **Bus load** of a channel is a
 signal too: right-click the channel in **Statistics → Channels → Plot Bus Load**, or pick *Bus* in the Signal Browser. It
