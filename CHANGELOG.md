@@ -27,6 +27,7 @@ for the procedure.
 - **Drag from the trace to the graph.** Drag a message row onto the graph or the signal list to plot all its signals in a group named after the message; drag a signal row to plot that signal. Press on an already selected row to start the drag (pressing on another row still selects as before).
 
 - **One-lane groups:** right-click a group → **Layout → One Lane** to draw its signals over each other on one shared Y axis (a `≡` marks the group). Each name in the lane's corner keeps its curve's colour, the hover tooltip lists every signal, and cursors and **Fit Y** work per lane. A lane draws at most 16 signals, and a lane that mixes units says so in its axis tooltip.
+- **Stored Y ranges:** right-click a signal (or a one-lane group) in the list, or right-click its lane in the graph, → **Y Range** to choose **Auto** or **Fixed…**, **Store Current Scaling**, **Restore** the stored range, or **Fit Y Including Fixed**. **View → Default All Y** sets every lane back to Auto and keeps the stored ranges. **Fit Y** leaves fixed lanes alone, and the workspace saves each mode and range.
 
 ### Changed
 

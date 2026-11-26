@@ -54,6 +54,13 @@ every signal, **Fit Y** covers all of them, and a cursor drag snaps to the selec
 A lane holds at most 16 signals, and one that mixes units says so in its axis tooltip. **Separate Lanes**
 undoes it; the zoom and cursors stay either way, and the layout is saved in the workspace.
 
+**Y Range** (right-click a signal, or a one-lane group, in the list, or right-click its lane in the graph)
+sets how the lane scales: **Auto** follows the data, **Fixed…** shows the minimum and maximum you type.
+**Store Current Scaling** fixes the lane at what it shows now and **Restore** brings the stored range back
+after a Y zoom. **Fit Y** leaves fixed lanes alone (**Fit Y Including Fixed** fits one anyway), and
+**View → Default All Y** sets every lane back to Auto while keeping the stored ranges. Modes and ranges are saved
+in the workspace.
+
 The graph has its own toolbar:
 
 | Button | Does |

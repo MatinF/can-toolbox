@@ -389,6 +389,18 @@ class _LaneLabel(QGraphicsItem):
             start = stop
 
 
+class _LaneViewBox(pg.ViewBox):
+    """A lane's view box: a right click (not a drag) asks the graph for the lane's menu."""
+
+    menu_requested = Signal(object)  # the global position of the click
+
+    def menuEnabled(self) -> bool:
+        return True
+
+    def raiseContextMenu(self, ev) -> None:
+        self.menu_requested.emit(ev.screenPos().toPoint())
+
+
 @dataclass(frozen=True, eq=False)
 class LanePlan:
     """What one lane draws: its owner, the (entry, series) pairs that have samples, and its Y range."""
@@ -422,6 +434,8 @@ class _LaneView:
     cursors: tuple[pg.InfiniteLine, pg.InfiniteLine]
     label: _LaneLabel
     markers: MarkerLines | None = None
+    # The Y range the lane was last given (Auto or Fixed); applied again only when it changes.
+    y_range: YRange | None = None
 
     @property
     def entry(self):
@@ -452,6 +466,8 @@ class GraphPanel(QWidget):
     marker_moved = Signal(int, float)
     marker_menu_requested = Signal(object, object, float)
     marker_move_refused = Signal(int)
+    # A right click in a lane: (the lane's owner, an Entry or a one-lane Group; the global position).
+    lane_menu_requested = Signal(object, object)
 
     def __init__(self, binder: TextBinder, parent=None, *, actions: Sequence[QAction] = ()) -> None:
         super().__init__(parent)
@@ -793,34 +809,72 @@ class GraphPanel(QWidget):
         if bounds is not None:
             self.set_x_range(*bounds)
 
-    def fit_y(self) -> None:
+    def fit_y(self, *, include_fixed: bool = False) -> None:
         """Autoscale every lane over the time range on screen, sample-and-hold included.
 
-        A lane of several signals takes the union of their ranges.
+        A lane of several signals takes the union of their ranges. A lane with a fixed Y range is left
+        alone unless ``include_fixed``.
         """
+        for view in self._order:
+            if include_fixed or view.y_range is None or view.y_range.mode != "fixed":
+                self._fit_lane(view)
+
+    def fit_lane_y(self, owner) -> None:
+        """Autoscale the lane of ``owner`` even if its Y range is fixed (Fit Y Including Fixed)."""
+        view = self._view_of(owner)
+        if view is not None:
+            self._fit_lane(view)
+
+    def reapply_y_range(self, owner) -> None:
+        """Show the lane of ``owner`` with its stored Y range again (Restore after a Y zoom)."""
+        view = self._view_of(owner)
+        if view is not None and view.y_range is not None:
+            self._apply_y_range(view, view.y_range)
+
+    def lane_view_y(self, owner) -> tuple[float, float] | None:
+        """The Y range the lane of ``owner`` shows now, or ``None`` when it has no lane on screen."""
+        view = self._view_of(owner)
+        if view is None:
+            return None
+        low, high = view.plot.viewRange()[1]
+        return float(low), float(high)
+
+    def _view_of(self, owner) -> _LaneView | None:
+        return next((view for view in self._order if view.owner is owner), None)
+
+    def _fit_lane(self, view: _LaneView) -> None:
         low, high = self.x_range()
         if low == high:
             return
-        for view in self._order:
-            bottoms, tops = [], []
-            for _entry, series in view.members:
-                times, values = series.time, series.values
-                if not len(times):
-                    continue
-                # The sample before the window is still on screen: it is held until the next one.
-                start = max(int(np.searchsorted(times, low, side="right")) - 1, 0)
-                stop = max(int(np.searchsorted(times, high, side="right")), start + 1)
-                window = values[start:stop]
-                if len(window):
-                    bottoms.append(float(np.min(window)))
-                    tops.append(float(np.max(window)))
-            if not bottoms:
+        bottoms, tops = [], []
+        for _entry, series in view.members:
+            times, values = series.time, series.values
+            if not len(times):
                 continue
-            bottom, top = min(bottoms), max(tops)
-            if bottom == top:
-                margin = abs(bottom) * 0.1 or 0.5
-                bottom, top = bottom - margin, top + margin
-            view.plot.setYRange(bottom, top, padding=0.05)
+            # The sample before the window is still on screen: it is held until the next one.
+            start = max(int(np.searchsorted(times, low, side="right")) - 1, 0)
+            stop = max(int(np.searchsorted(times, high, side="right")), start + 1)
+            window = values[start:stop]
+            if len(window):
+                bottoms.append(float(np.min(window)))
+                tops.append(float(np.max(window)))
+        if not bottoms:
+            return
+        bottom, top = min(bottoms), max(tops)
+        if bottom == top:
+            margin = abs(bottom) * 0.1 or 0.5
+            bottom, top = bottom - margin, top + margin
+        view.plot.setYRange(bottom, top, padding=0.05)
+
+    def _apply_y_range(self, view: _LaneView, y_range: YRange) -> None:
+        """Auto follows the data again; Fixed shows exactly the stored low..high."""
+        view.y_range = y_range
+        vb = view.plot.vb
+        if y_range.mode == "fixed":
+            vb.disableAutoRange(axis=pg.ViewBox.YAxis)
+            vb.setYRange(y_range.low, y_range.high, padding=0)
+        else:
+            vb.enableAutoRange(axis=pg.ViewBox.YAxis)
 
     def fit(self, *_args) -> None:
         """Fit X then Y."""
@@ -1019,6 +1073,8 @@ class GraphPanel(QWidget):
             elif [(id(entry), id(series)) for entry, series in view.members] != \
                     [(id(entry), id(series)) for entry, series in plan.members]:
                 self._replace_curves(view, plan)
+            if view.y_range != plan.y_range:
+                self._apply_y_range(view, plan.y_range)
             order.append(view)
         for view in current.values():
             self._discard(view)
@@ -1082,7 +1138,9 @@ class GraphPanel(QWidget):
 
     def _create_lane(self, plan: LanePlan) -> _LaneView:
         theme = self._theme
-        plot = pg.PlotItem()
+        box = _LaneViewBox()
+        plot = pg.PlotItem(viewBox=box)
+        box.menu_requested.connect(lambda point, owner=plan.owner: self.lane_menu_requested.emit(owner, point))
         plot.showGrid(x=True, y=True, alpha=theme.grid_alpha)
         plot.setMenuEnabled(False)
         plot.hideButtons()

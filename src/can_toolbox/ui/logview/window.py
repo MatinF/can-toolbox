@@ -58,7 +58,7 @@ from can_toolbox.ui.logview.panels import (
     wrap_filter_bar,
 )
 from can_toolbox.ui.logview.pins import PinnedPanel
-from can_toolbox.ui.logview.signal_panel import SignalPanel
+from can_toolbox.ui.logview.signal_panel import SignalPanel, build_y_range_menu
 from can_toolbox.ui.logview.signal_set import SignalSet
 from can_toolbox.ui.logview.tasks import Task, build_merged_view, decode_series, load_view, rebuild_view
 from can_toolbox.ui.logview.trace import COLUMNS, TraceModel
@@ -215,6 +215,7 @@ class LogViewerWindow(QMainWindow):
         self.graph.set_show_samples(show_samples(self._settings))
         self.graph.samples_toggled.connect(lambda shown: self._settings.setValue(SHOW_SAMPLES_KEY, shown))
         self.signal_panel = SignalPanel(self.signals, self._binder, self._settings)
+        self.signal_panel.graph = self.graph
         self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
         self.markers_panel = MarkersPanel(self._binder)
@@ -287,6 +288,7 @@ class LogViewerWindow(QMainWindow):
         self.cursor_mode_one_action = self._action("One cursor", "Ctrl+.")
         self.cursor_mode_two_action = self._action("Two cursors", "Ctrl+,")
         self.go_to_time_action = self._action("Go to Time…", "Ctrl+G")
+        self.default_all_y_action = self._action("Default All Y")
         self.statistics_action = self._action("Statistics", icon="statistics")
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
@@ -438,6 +440,7 @@ class LogViewerWindow(QMainWindow):
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.cursor_mode_one_action)
         self.view_menu.addAction(self.cursor_mode_two_action)
+        self.view_menu.addAction(self.default_all_y_action)
         self.view_menu.addAction(self.go_to_time_action)
         self.view_menu.addSeparator()
         for action in (self.new_marker_action, self.add_marker_action, self.next_marker_action,
@@ -562,6 +565,8 @@ class LogViewerWindow(QMainWindow):
         self.fit_action.triggered.connect(self.graph.fit)
         self.fit_x_action.triggered.connect(self.graph.fit_x)
         self.fit_y_action.triggered.connect(self.graph.fit_y)
+        self.default_all_y_action.triggered.connect(self.signals.default_all_y)
+        self.graph.lane_menu_requested.connect(self._show_lane_menu)
         self.zoom_in_action.triggered.connect(lambda: self.graph.zoom(ZOOM_STEP))
         self.zoom_out_action.triggered.connect(lambda: self.graph.zoom(1 / ZOOM_STEP))
         self.cursor1_action.toggled.connect(lambda shown: self.graph.set_cursor_visible(0, shown))
@@ -862,7 +867,7 @@ class LogViewerWindow(QMainWindow):
             action.setEnabled(loaded and not busy)
         self.signal_panel.setEnabled(loaded and not busy)
         for action in (self.statistics_action, self.info_action, self.signal_search_action,
-                       self.go_to_time_action):
+                       self.go_to_time_action, self.default_all_y_action):
             action.setEnabled(loaded and not busy)
 
     # -- recent logs ---------------------------------------------------------------
@@ -1806,6 +1811,20 @@ class LogViewerWindow(QMainWindow):
         # Cursor 2 first: hiding it before cursor 1 moves keeps the trace on cursor 1.
         self.cursor2_action.setChecked(second)
         self.cursor1_action.setChecked(first)
+
+    def _show_lane_menu(self, owner, point) -> None:
+        """A right click in a lane: the Y range commands of that lane."""
+        if self.is_busy():
+            return
+        menu = QMenu(self)
+        menu.setTitle(self._binder.tr("Y Range"))
+        build_y_range_menu(menu, owner, self.signals, self.graph, self._binder, self)
+        self._exec_lane_menu(menu, point)
+        menu.deleteLater()
+
+    def _exec_lane_menu(self, menu: QMenu, point) -> None:
+        """Run the lane menu (its actions act on their own); the tests replace this."""
+        menu.exec(point)
 
     def _choose_go_to_time(self) -> None:
         """Ctrl+G: ask for a time and put cursor 1 there, with the view centred on it."""

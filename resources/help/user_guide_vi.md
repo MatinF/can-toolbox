@@ -51,6 +51,12 @@ tên ở góc lane giữ màu của từng đường, rê chuột liệt kê m�
 bám vào signal đang chọn (nếu không thì signal đầu). Một lane chứa tối đa 16 signal, lane trộn đơn vị khác nhau
 sẽ báo trong tooltip của trục. **Mỗi signal một lane** hoàn tác; zoom và cursor giữ nguyên, bố cục được lưu trong workspace.
 
+**Dải Y** (chuột phải vào signal, hoặc nhóm một-lane, trong danh sách; hoặc chuột phải vào lane trên đồ thị)
+đặt cách lane co giãn: **Tự động** bám theo dữ liệu, **Cố định…** hiện đúng giá trị nhỏ nhất và lớn nhất bạn nhập.
+**Lưu tỷ lệ hiện tại** cố định lane ở dải đang hiển thị, **Khôi phục** đưa dải đã lưu trở lại sau khi zoom Y.
+**Fit Y** bỏ qua lane cố định (**Fit Y cả lane cố định** vẫn fit một lane), còn **View → Y tự động cho tất cả**
+đưa mọi lane về Tự động nhưng giữ lại các dải đã lưu. Chế độ và dải Y được lưu trong workspace.
+
 Đồ thị có toolbar riêng:
 
 | Nút | Tác dụng |
