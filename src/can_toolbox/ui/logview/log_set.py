@@ -123,6 +123,9 @@ class LogSet(QObject):
         # Workspace sources that are not open (not found, or unreadable). They are not sources of the
         # measurement; the Logs panel lists them and a save keeps them.
         self.missing: list[MissingSource] = []
+        # The order the workspace listed its sources in (paths); a save and a Locate keep it, so equal time
+        # stamps keep breaking ties the same way around a missing log.
+        self.source_order: list[str] = []
         self._current: ViewState | None = None
         # The view of the enabled sources merged together; rebuilt by the window when they change.
         self.merged: ViewState | None = None
@@ -158,6 +161,20 @@ class LogSet(QObject):
     def find(self, path: str) -> LogEntry | None:
         wanted = str(Path(path))
         return next((entry for entry in self.entries if str(Path(entry.path)) == wanted), None)
+
+    def rank(self, path: str) -> int:
+        """Place of ``path`` in the workspace's source order; sources it does not know come last."""
+        wanted = str(Path(path))
+        for number, stored in enumerate(self.source_order):
+            if str(Path(stored)) == wanted:
+                return number
+        return len(self.source_order)
+
+    def replace_in_order(self, old: str, new: str) -> None:
+        """A missing source was read from another file: it keeps its place."""
+        wanted = str(Path(old))
+        self.source_order = [new if str(Path(stored)) == wanted else stored for stored in self.source_order]
+        self.reorder(sorted(self.entries, key=lambda entry: self.rank(entry.path)))
 
     def find_missing(self, path: str) -> MissingSource | None:
         wanted = str(Path(path))
@@ -252,6 +269,7 @@ class LogSet(QObject):
 
     def clear(self) -> None:
         had_missing, self.missing = bool(self.missing), []
+        self.source_order = []
         if not self.entries:
             if had_missing:
                 self.changed.emit()

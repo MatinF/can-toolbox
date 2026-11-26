@@ -272,3 +272,47 @@ def test_cancelling_a_workspace_load_drops_its_missing_logs(window, log_files, t
     window._cancel_load()
     _settled(window)
     assert not window.logs.missing and window._workspace_path is None
+
+
+def test_sources_keep_their_order_around_a_missing_log(window, log_files, tmp_path):  # noqa: F811
+    saved = _saved_workspace(window, log_files, tmp_path)
+    copy_c = tmp_path / "c.blf"
+    shutil.copy(log_files[0], copy_c)
+    document = json.loads(saved.read_text(encoding="utf-8"))
+    first = document["measurement"]["sources"][0]
+    ghost = tmp_path / "b_ghost.blf"
+    shutil.copy(log_files[0], ghost)  # exists for now: B is written, then moved away
+    document["measurement"]["sources"] = [first, dict(first, path=str(ghost)), dict(first, path=str(copy_c))]
+    saved.write_text(json.dumps(document), encoding="utf-8")
+    moved = tmp_path / "b_moved.blf"
+    shutil.move(ghost, moved)
+
+    window._reset_workspace()
+    window.open_workspace(saved)
+    wait_until(lambda: len(window.logs.entries) == 2 and not window.is_busy())
+    _settled(window)
+    names = [source["path"] for source in _sources_of(window, tmp_path)]
+    assert [Path(name).name for name in names] == [log_files[0].name, "b_ghost.blf", "c.blf"]
+
+    window.locate_source(window.logs.missing[0], str(moved))
+    wait_until(lambda: len(window.logs.entries) == 3 and not window.is_busy())
+    _settled(window)
+    assert [entry.name for entry in window.logs.entries] == [log_files[0].name, "b_moved.blf", "c.blf"]
+
+
+def _sources_of(viewer, tmp_path):
+    out = tmp_path / "order.cantoolbox.json"
+    viewer.save_workspace(out)
+    return _sources(out)
+
+
+def test_a_missing_log_that_was_off_stays_off_when_nothing_is_on(window, log_files, tmp_path):  # noqa: F811
+    from can_toolbox.canlog.workspace import SourceEntry
+    from can_toolbox.ui.logview.log_set import MissingSource
+
+    missing = MissingSource(SourceEntry(str(tmp_path / "gone.blf"), enabled=False))
+    window.logs.add_missing(missing)
+    assert window.locate_source(missing, str(log_files[0])) is True
+    wait_until(lambda: window.logs.entries and not window.is_busy())
+    _settled(window)
+    assert not window.logs.entries[0].enabled and window.view is None

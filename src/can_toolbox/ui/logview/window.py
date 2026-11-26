@@ -1760,7 +1760,7 @@ class LogViewerWindow(QMainWindow):
         self._add_also.discard(self.log_path)
         located = self._locating.pop(self.log_path, None)
         # A located log keeps what the workspace stored: enabled beside the others, or off when it was off.
-        enabled = None if located is None else bool(located.source.enabled or not self.logs.enabled_entries())
+        enabled = None if located is None else bool(located.source.enabled)
         entry = self.logs.add(self.log_path, loaded, offset_ns=offset_ns, mapping=mapping_name, exclusive=not also,
                               enabled=enabled)
         if located is not None:
@@ -1779,6 +1779,7 @@ class LogViewerWindow(QMainWindow):
         """A missing log was read from ``path``: it is no longer missing, and pins and the reference follow it."""
         old = str(Path(missing.path))
         self.logs.forget_missing([old])
+        self.logs.replace_in_order(old, path)
         self.pins = [dataclasses.replace(key, source=path) if str(Path(key.source)) == old else key
                      for key in self.pins]
         if self.reference is not None and str(Path(self.reference.source)) == old:
@@ -2291,17 +2292,21 @@ class LogViewerWindow(QMainWindow):
 
     # -- workspace -----------------------------------------------------------------
 
+    def _ordered_sources(self):
+        """The open logs and the missing ones, in the order the workspace listed them (new logs last)."""
+        from can_toolbox.canlog.workspace import SourceEntry
+
+        sources = [SourceEntry(path=entry.path, enabled=entry.enabled, offset_ns=entry.offset_ns,
+                               mapping=entry.mapping) for entry in self.logs]
+        sources += [item.source for item in self.logs.missing if self.logs.find(item.path) is None]
+        return tuple(sorted(sources, key=lambda source: self.logs.rank(source.path)))
+
     def current_workspace(self):
-        from can_toolbox.canlog.workspace import SourceEntry, Workspace
+        from can_toolbox.canlog.workspace import Workspace
 
         drawn = set(self.signals.visible_entries())
         return Workspace(
-            sources=tuple(
-                SourceEntry(
-                    path=entry.path, enabled=entry.enabled, offset_ns=entry.offset_ns, mapping=entry.mapping,
-                )
-                for entry in self.logs
-            ) + tuple(item.source for item in self.logs.missing if self.logs.find(item.path) is None),
+            sources=self._ordered_sources(),
             merge_mode=self.logs.merge_mode,
             mapping_sets=tuple(self.logs.mapping_sets),
             bitrates=tuple(sorted(self.bitrates.items())),
@@ -2490,6 +2495,7 @@ class LogViewerWindow(QMainWindow):
         # Known before the logs load, so a view shown on the way does not drop the Δt mode.
         self.reference = workspace.reference
         self.logs.clear()
+        self.logs.source_order = [source.path for source in workspace.sources]
         self.logs.set_missing(MissingSource(source) for source in missing)
         for source in missing:
             self._add_session_note(f"[!] {self._tr('Not found: {paths}', paths=source.path)}")
