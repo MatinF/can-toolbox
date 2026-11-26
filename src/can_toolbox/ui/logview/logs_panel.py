@@ -183,10 +183,7 @@ class LogsPanel(QWidget):
             item.setFont(font)
             item.setForeground(grey)
             item.setToolTip(tooltip)
-        combo = self.table.cellWidget(row, MAPPING_COLUMN)
-        if combo is None:
-            combo = NoWheelComboBox()
-            self.table.setCellWidget(row, MAPPING_COLUMN, combo)
+        combo = self._mapping_combo_at(row)
         combo.setProperty("entry", None)
         combo.blockSignals(True)
         combo.clear()
@@ -197,15 +194,25 @@ class LogsPanel(QWidget):
     def mapping_combo(self, row: int) -> NoWheelComboBox:
         return self.table.cellWidget(row, MAPPING_COLUMN)
 
-    def _set_mapping_combo(self, row: int, entry: LogEntry) -> None:
-        """A combo of the channel mapping sets in this row; picking one asks the window to apply it."""
-        names = [mapping.name for mapping in self.logs.mapping_sets]
+    def _mapping_combo_at(self, row: int) -> NoWheelComboBox:
+        """The mapping combo of ``row``, created with its handler: a row can hold a log or a missing log in turn."""
         combo = self.table.cellWidget(row, MAPPING_COLUMN)
         if combo is None:
             combo = NoWheelComboBox()
             self.table.setCellWidget(row, MAPPING_COLUMN, combo)
-            combo.activated.connect(lambda _index, box=combo: self.mapping_requested.emit(
-                box.property("entry"), box.currentData()))
+            combo.activated.connect(self._mapping_picked)
+        return combo
+
+    def _mapping_picked(self, _index: int) -> None:
+        box = self.sender()
+        entry = box.property("entry")
+        if entry is not None:  # a missing log's combo is disabled and has no entry
+            self.mapping_requested.emit(entry, box.currentData())
+
+    def _set_mapping_combo(self, row: int, entry: LogEntry) -> None:
+        """A combo of the channel mapping sets in this row; picking one asks the window to apply it."""
+        names = [mapping.name for mapping in self.logs.mapping_sets]
+        combo = self._mapping_combo_at(row)
         # A new entry may sit in this row: the handler reads it from the combo, not from a closure.
         combo.setProperty("entry", entry)
         combo.setEnabled(True)

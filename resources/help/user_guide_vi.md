@@ -107,7 +107,7 @@ trace chronological, marker là một dòng tại thời điểm của nó; ch�
 **Workspace → Lưu workspace…** lưu log, DBC đã gán, thiết lập trace, signal đang vẽ và
 cursor vào file `.cantoolbox.json`; **Mở workspace…** (hoặc kéo thả file vào cửa sổ) khôi
 phục lại tất cả. Đường dẫn lưu tương đối so với file workspace nên có thể di chuyển hoặc
-chia sẻ cả thư mục dự án. Workspace vẫn mở được khi log đã mất: DBC, danh sách signal, bộ lọc... được khôi phục, trace và đồ thị để trống, và tab Logs liệt kê log đó là **Not found** (hoặc **Cannot read** khi file hỏng). Nhấp đúp hoặc dùng **Locate…** để trỏ tới file: log được đọc với offset, channel mapping và trạng thái bật như trước. **Close** bỏ nó khỏi danh sách; lưu workspace giữ lại các log còn trong danh sách.
+chia sẻ cả thư mục dự án. Workspace vẫn mở được khi log đã mất: DBC, danh sách signal, bộ lọc... được khôi phục, trace và đồ thị để trống, và danh sách log liệt kê log đó là **Không tìm thấy** (hoặc **Không đọc được** khi file hỏng). Nhấp đúp hoặc dùng **Chỉ đến file…** để trỏ tới file: log được đọc với offset, channel mapping và trạng thái bật như trước. **Close** bỏ nó khỏi danh sách; lưu workspace giữ lại các log còn trong danh sách.
 
 ### Nhiều log trong một measurement
 

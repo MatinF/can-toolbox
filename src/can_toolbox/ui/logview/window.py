@@ -1827,7 +1827,9 @@ class LogViewerWindow(QMainWindow):
         self._workspace_path = path
         self._mark_clean()
         if not self.logs.entries and self.logs.missing:
-            self._set_status("Workspace opened; logs not found: {paths}",
+            gone = all(item.reason == "not_found" for item in self.logs.missing)
+            self._set_status("Workspace opened; logs not found: {paths}" if gone
+                             else "Workspace opened; logs not open: {paths}",
                              paths=", ".join(item.path for item in self.logs.missing))
 
     def _show_current_view(self) -> None:
@@ -1953,7 +1955,9 @@ class LogViewerWindow(QMainWindow):
     def _on_failed(self, message: str) -> None:
         located = self._locating.pop(self.log_path, None)
         if located is not None:
-            self.logs.add_missing(MissingSource(located.source, "unreadable", message))
+            # Still missing; the error belongs to the file just chosen, not to the stored path.
+            error = f"{Path(self.log_path).name}: {message}"
+            self.logs.add_missing(dataclasses.replace(located, error=error))
         pending = self._pending_workspace
         if pending is not None:
             # A log of a workspace that cannot be read is a missing log: the workspace still opens.
@@ -1961,6 +1965,8 @@ class LogViewerWindow(QMainWindow):
             stored = next((source for source in pending.sources if str(Path(source.path)) == key), None)
             if stored is not None:
                 self.logs.add_missing(MissingSource(stored, "unreadable", message))
+                self._add_session_note(
+                    f"[!] {self._tr('Could not read {path}: {error}', path=self.log_path, error=message)}")
         else:
             self._pending_workspace_path = None
         # A mapping that was asked for but not applied: the Logs panel shows what the log really has.
@@ -2040,6 +2046,8 @@ class LogViewerWindow(QMainWindow):
         self._batch_failed = []
         self._batch_status = None
         self._build_pending = False
+        if self._pending_workspace is not None:
+            self.logs.set_missing([])  # the half-opened workspace is dropped, its missing logs with it
         self._pending_workspace = None
         self._pending_workspace_path = None
         self._deferred_workspace = None

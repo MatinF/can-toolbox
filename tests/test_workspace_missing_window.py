@@ -231,3 +231,44 @@ def test_closing_a_missing_log_removes_it_from_the_saved_workspace(window, log_f
     out = tmp_path / "closed.cantoolbox.json"
     window.save_workspace(out)
     assert _sources(out) == []
+
+
+def test_a_located_log_can_change_its_channel_mapping(window, log_files, tmp_path):  # noqa: F811
+    saved, moved = _open_with_log_gone(window, log_files, tmp_path)  # the missing row's combo is made first
+    window.locate_source(window.logs.missing[0], str(moved))
+    wait_until(lambda: window.logs.entries and not window.is_busy())
+    _settled(window)
+    seen = []
+    window.logs_panel.mapping_requested.connect(lambda entry, name: seen.append((entry, name)))
+    combo = window.logs_panel.mapping_combo(0)
+    assert combo.isEnabled()
+    combo.activated.emit(0)
+    assert [entry.name for entry, _ in seen] == ["moved.blf"]
+
+
+def test_a_located_file_that_cannot_be_read_leaves_the_log_missing(window, log_files, tmp_path):  # noqa: F811
+    saved, moved = _open_with_log_gone(window, log_files, tmp_path)
+    broken = tmp_path / "broken.blf"
+    broken.write_bytes(b"not a blf file" * 40)
+    missing = window.logs.missing[0]
+    assert window.locate_source(missing, str(broken)) is True
+    wait_until(lambda: not window.is_busy() and window.logs.missing and window.logs.missing[0].error)
+    _settled(window)
+    item = window.logs.missing[0]
+    assert item.source == missing.source and not window.logs.entries
+    assert item.error.startswith("broken.blf: ")
+    assert not window._locating
+
+
+def test_cancelling_a_workspace_load_drops_its_missing_logs(window, log_files, tmp_path):  # noqa: F811
+    saved = _saved_workspace(window, log_files, tmp_path)
+    document = json.loads(saved.read_text(encoding="utf-8"))
+    document["measurement"]["sources"].append(
+        dict(document["measurement"]["sources"][0], path=str(tmp_path / "ghost.blf")))
+    saved.write_text(json.dumps(document), encoding="utf-8")
+    window._reset_workspace()
+    window.open_workspace(saved)
+    assert window.logs.missing  # known at once, before the present log has been read
+    window._cancel_load()
+    _settled(window)
+    assert not window.logs.missing and window._workspace_path is None
