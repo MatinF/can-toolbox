@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Protocol
 
 import numpy as np
 
 from can_toolbox.canlog.database import LogDatabase
 from can_toolbox.canlog.decode import frame_keys
 from can_toolbox.canlog.jit import njit
-from can_toolbox.canlog.reader import LogFile
 from can_toolbox.canlog.table import (
     FLAG_BRS,
     FLAG_ERROR,
@@ -122,12 +122,17 @@ class FrameFilter:
     direction: str = "all"
     include_errors: bool = True
     include_remote: bool = True
+    # Indexes of the measurement sources to keep; empty keeps all of them.
+    sources: frozenset[int] = frozenset()
 
-    def mask(self, table: FrameTable, rows: np.ndarray, names: dict[tuple[int, int], str]) -> np.ndarray:
+    def mask(self, table: FrameTable, rows: np.ndarray, names: dict[tuple[int, int], str],
+             sources: np.ndarray | None = None) -> np.ndarray:
         flags = table.flags[rows]
         keep = self.query.mask(table, rows, names)
         if self.channels:
             keep &= np.isin(table.channel[rows], np.fromiter(self.channels, np.int64))
+        if self.sources and sources is not None:
+            keep &= np.isin(sources[rows], np.fromiter(self.sources, np.int64))
         if self.direction == "rx":
             keep &= (flags & FLAG_RX) != 0
         elif self.direction == "tx":
@@ -282,6 +287,17 @@ class MessageStats:
     cycle_max_ms: float | None
 
 
+class FrameSet(Protocol):
+    """What a :class:`LogView` reads: frames and the reader's notes about them.
+
+    A :class:`~can_toolbox.canlog.reader.LogFile` is one, and so is the
+    :class:`~can_toolbox.canlog.measurement.MeasuredLog` a measurement builds from several.
+    """
+
+    frames: FrameTable
+    warnings: tuple[str, ...]
+
+
 class LogView:
     """Time-ordered rows of a log with an optional filter.
 
@@ -289,9 +305,11 @@ class LogView:
     order); ``rows`` is the filtered subset that a trace window lists.
     """
 
-    def __init__(self, log: LogFile, database: LogDatabase | None = None) -> None:
+    def __init__(self, log: FrameSet, database: LogDatabase | None = None) -> None:
         self.log = log
         self.frames = log.frames
+        # Per frame, the measurement source it came from; None for a plain log or a single source.
+        self.sources: np.ndarray | None = getattr(log, "source", None)
         self.database = database or LogDatabase()
         times = self.frames.time_ns
         if len(times) < 2 or bool(np.all(times[1:] >= times[:-1])):
@@ -327,10 +345,14 @@ class LogView:
 
     def apply(self, frame_filter: FrameFilter) -> np.ndarray:
         self.filter = frame_filter
-        keep = frame_filter.mask(self.frames, self.order, self._names)
+        keep = frame_filter.mask(self.frames, self.order, self._names, self.sources)
         self.rows = self.order[keep]
         self.row_times = self.frames.time_ns[self.rows]
         return self.rows
+
+    def source_of(self, row: int) -> int:
+        """Index (into the measurement's sources) of the source a frame-table row came from; 0 for a plain log."""
+        return 0 if self.sources is None else int(self.sources[row])
 
     def find(self, query: FrameQuery, start: int, forward: bool = True, rows: np.ndarray | None = None,
              where: np.ndarray | None = None) -> int:

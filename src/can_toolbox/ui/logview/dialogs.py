@@ -7,6 +7,7 @@ from pathlib import Path
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QCheckBox,
     QDialog,
     QDialogButtonBox,
@@ -31,6 +32,130 @@ LOG_FILTER = (
 LOG_SUFFIXES = (".blf", ".asc", ".mf4", ".trc", ".log", ".csv")
 WORKSPACE_FILTER = "CAN Toolbox workspace (*.cantoolbox.json)"
 MAX_CHANNEL_CHOICES = 16
+# Adding more logs than this, or more data, asks for a second look: every log is read into memory.
+FOLDER_WARN_FILES = 20
+FOLDER_WARN_BYTES = 1 << 30
+# A folder with more logs than this is refused: the scan stops there instead of walking a whole drive.
+FOLDER_SCAN_LIMIT = 5000
+
+
+class AddFolderDialog(QDialog):
+    """Pick a folder of logs to add to the measurement, with or without its subfolders.
+
+    The dialog lists nothing it cannot open: it counts the readable log files, says how much data
+    they hold and warns when that is a lot. OK stays disabled while the folder holds no log.
+    """
+
+    def __init__(self, parent, binder: TextBinder, start_dir: str = "", folder: str = "") -> None:
+        super().__init__(parent)
+        self._tr = binder.tr
+        self._start_dir = start_dir
+        self._files: tuple[Path, ...] = ()
+        self._scanned: tuple[str, bool] | None = None
+        self.setWindowTitle(self._tr("Add Folder"))
+        self.resize(560, 220)
+        layout = QVBoxLayout(self)
+        row = QHBoxLayout()
+        self.folder_input = QLineEdit(folder)
+        self.folder_input.setPlaceholderText(self._tr("Folder with logs"))
+        self.browse_button = QPushButton(self._tr("Browse…"))
+        row.addWidget(self.folder_input, 1)
+        row.addWidget(self.browse_button)
+        layout.addLayout(row)
+        self.subfolders_input = QCheckBox(self._tr("Include subfolders"))
+        layout.addWidget(self.subfolders_input)
+        self.summary_label = QLabel()
+        self.summary_label.setWordWrap(True)
+        layout.addWidget(self.summary_label)
+        self.warning_label = QLabel()
+        self.warning_label.setObjectName("warningLabel")
+        self.warning_label.setWordWrap(True)
+        layout.addWidget(self.warning_label)
+        self.error_label = QLabel()
+        self.error_label.setObjectName("errorLabel")
+        self.error_label.setWordWrap(True)
+        layout.addWidget(self.error_label)
+        layout.addStretch(1)
+        buttons = QDialogButtonBox()
+        self.ok_button = buttons.addButton(QDialogButtonBox.StandardButton.Ok)
+        self.ok_button.setText(self._tr("OK"))
+        buttons.addButton(QDialogButtonBox.StandardButton.Cancel).setText(self._tr("Cancel"))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        self.browse_button.clicked.connect(self._browse)
+        # Scan when the folder is confirmed (Enter, leaving the box, Browse), not on every keystroke:
+        # with subfolders a half-typed ``C:\\`` would walk a whole drive on the GUI thread.
+        self.folder_input.editingFinished.connect(self._rescan)
+        self.subfolders_input.toggled.connect(self._rescan)
+        self._rescan()
+
+    def accept(self) -> None:
+        if self._scanned != (self.folder(), self.recursive()):
+            self._rescan()
+        if self._files:
+            super().accept()
+
+    def folder(self) -> str:
+        return self.folder_input.text().strip()
+
+    def recursive(self) -> bool:
+        return self.subfolders_input.isChecked()
+
+    def files(self) -> tuple[Path, ...]:
+        """The log files that will be added, sorted by path."""
+        return self._files
+
+    def _browse(self) -> None:
+        start = self.folder() or self._start_dir
+        chosen = QFileDialog.getExistingDirectory(self, self._tr("Add Folder"), start)
+        if chosen:
+            self.folder_input.setText(chosen)
+
+    def _rescan(self, *_args) -> None:
+        from can_toolbox.canlog.reader import find_logs
+
+        self._files = ()
+        self._scanned = (self.folder(), self.recursive())
+        self.warning_label.clear()
+        self.error_label.clear()
+        folder = self.folder()
+        if not folder:
+            self.summary_label.setText(self._tr("Choose a folder."))
+        else:
+            try:
+                QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+                try:
+                    listing = find_logs(folder, self.recursive(), FOLDER_SCAN_LIMIT)
+                finally:
+                    QApplication.restoreOverrideCursor()
+            except NotADirectoryError:
+                self.summary_label.setText(self._tr("Not a folder."))
+            except OSError as exc:
+                self.summary_label.setText(self._tr("Cannot read the folder: {error}", error=exc.strerror or exc))
+            else:
+                if listing.truncated:
+                    self.summary_label.setText(self._tr("More than {limit} log files: choose a narrower folder.",
+                                                        limit=FOLDER_SCAN_LIMIT))
+                    self.error_label.setText("")
+                    self.ok_button.setEnabled(False)
+                    return
+                self._files = listing.files
+                megabytes = f"{listing.total_bytes / 1e6:,.1f}"
+                if listing.files:
+                    self.summary_label.setText(self._tr("{count} log files, {size} MB", count=len(listing.files),
+                                                        size=megabytes))
+                else:
+                    self.summary_label.setText(self._tr("No log files in this folder."))
+                if len(listing.files) > FOLDER_WARN_FILES or listing.total_bytes > FOLDER_WARN_BYTES:
+                    self.warning_label.setText(self._tr(
+                        "That is a lot of data: every log is read into memory, and merging them needs "
+                        "more again. Consider adding fewer logs."))
+                if listing.errors:
+                    self.error_label.setText("\n".join(self._tr("Could not read {error}", error=error)
+                                                       for error in listing.errors[:5]))
+        self.ok_button.setEnabled(bool(self._files))
 
 
 class DbcDialog(QDialog):
@@ -126,7 +251,10 @@ class ChannelDialog(QDialog):
     """Pick the channels of one log to keep in memory; the others are not read into memory."""
 
     def __init__(self, parent, binder: TextBinder, name: str, counts: dict[int, int],
-                 loaded: frozenset[int] | None, default: frozenset[int] | None) -> None:
+                 loaded: frozenset[int] | None, default: frozenset[int] | None,
+                 logged_as: dict[int, tuple[int, ...]] | None = None) -> None:
+        """``counts`` and ``loaded`` are destination channels; ``logged_as`` says which logged channels a
+        channel mapping moved onto a destination that differs from them."""
         super().__init__(parent)
         self._tr = binder.tr
         self._default = default
@@ -139,6 +267,10 @@ class ChannelDialog(QDialog):
         self.boxes: dict[int, QCheckBox] = {}
         for number, count in sorted(counts.items()):
             label = f"CAN {number}" if number else self._tr("No channel")
+            moved = (logged_as or {}).get(number)
+            if moved:
+                label = self._tr("{channel} (logged as {logged})", channel=label,
+                                 logged=", ".join(str(channel) for channel in moved))
             box = QCheckBox(self._tr("{channel}  ({count} frames)", channel=label, count=f"{count:,}"))
             box.setChecked(loaded is None or number in loaded)
             self.boxes[number] = box

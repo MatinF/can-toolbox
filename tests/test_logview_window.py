@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -364,11 +365,16 @@ def test_export_writes_every_selected_format_from_one_cut(window, log_files, tmp
     _load(window, log_files[0])
     window.filters.filter_input.setText("engine")
     window.filters.filter_input.returnPressed.emit()
-    dialog = _dialog(window, tmp_path, dbc_paths=((log_files[1], 0),))
+    from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
+
+    # The export writes the channels as shown; a mapping set moves them once more (the typed
+    # "1=2, 2=1" box of earlier versions is now a choice among the sets of the measurement).
+    dialog = _dialog(window, tmp_path, dbc_paths=((log_files[1], 0),),
+                     mapping_sets=(ChannelMapSet("to5", (ChannelPair(1, 5),)),))
     dialog.custom.setChecked(True)
     dialog.start_input.setText("0.2")
     dialog.end_input.setText("0.25")
-    dialog.channel_map_input.setText("1=5")
+    dialog.channel_map_input.setCurrentIndex(dialog.channel_map_input.findData("to5"))
     dialog.time_input.setCurrentIndex(1)
     for key in ("blf", "csv", "signals"):
         dialog.format_inputs[key].setChecked(True)
@@ -863,8 +869,8 @@ def test_several_logs_stay_open_and_the_active_one_drives_the_window(window, log
     # The Logs panel lists them, and double-clicking one makes it active.
     panel = window.logs_panel
     assert panel.table.rowCount() == 2
-    assert panel.table.item(1, 0).text() == "second.blf"
-    assert panel.table.item(1, 2).text() == "10"
+    assert panel.table.item(1, 1).text() == "second.blf"
+    assert panel.table.item(1, 6).text() == "10"
     panel.activate_requested.emit(window.logs.entries[1])
     app.processEvents()
     assert window.logs.active.name == "second.blf"
@@ -924,7 +930,8 @@ def test_workspace_restores_every_log(window, log_files, tmp_path, legacy, app):
     saved = tmp_path / "multi.cantoolbox.json"
 
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 5 and len(data["logs"]) == 2 and data["active"] == 0
+    sources = data["measurement"]["sources"]
+    assert data["version"] == 6 and [source["enabled"] for source in sources] == [True, False]
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1203,7 +1210,7 @@ def test_a_log_loads_only_the_channels_that_have_a_dbc(window, log_files, tmp_pa
     assert entry.is_channel_subset() and entry.channel_summary() == "1 / 2"
     assert "channels 1 / 2 loaded" in window.status_label.text()
     assert "Channels: 1 / 2" in window.info.toPlainText()
-    assert window.view.log.channel_counts == {1: 41, 2: 40}
+    assert window.logs.active.log.channel_counts == {1: 41, 2: 40}
 
     window.set_channel_choice(entry, frozenset({1, 2}))
     wait_until(lambda: not window.is_busy() and len(window.view.frames) == 81)
@@ -1213,7 +1220,8 @@ def test_a_log_loads_only_the_channels_that_have_a_dbc(window, log_files, tmp_pa
 
     window.save_workspace(tmp_path / "chosen.json")
     saved = tmp_path / "chosen.cantoolbox.json"
-    assert json.loads(saved.read_text(encoding="utf-8"))["channels"] == [{"log": "drive.blf", "channels": [1, 2]}]
+    stored = json.loads(saved.read_text(encoding="utf-8"))["measurement"]["sources"]
+    assert [(Path(source["path"]).name, source["channels"]) for source in stored] == [("drive.blf", [1, 2])]
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
         other.open_workspace(saved)
@@ -1232,8 +1240,8 @@ def test_a_workspace_without_channels_loads_the_default(window, log_files, tmp_p
     window.save_workspace(tmp_path / "plain.json")
     saved = tmp_path / "plain.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["channels"] == []
-    del data["channels"]
+    assert [source["channels"] for source in data["measurement"]["sources"]] == [None]
+    del data["measurement"]["sources"][0]["channels"]
     saved.write_text(json.dumps(data), encoding="utf-8")
     window.open_workspace(saved)
     wait_until(lambda: not window.is_busy() and window.view is not None)
@@ -1313,7 +1321,7 @@ def test_a_log_reopens_with_another_channel_choice_from_the_file(window, log_fil
     assert set(window.view.frames.channel.tolist()) == {2}
     window.set_channel_choice(window.logs.active, frozenset({1, 2}))
     wait_until(lambda: not window.is_busy() and len(window.view.frames) == 81)
-    assert window.view.log.channel_counts == {1: 41, 2: 40}
+    assert window.logs.active.log.channel_counts == {1: 41, 2: 40}
 
 
 def _fake_cache(root):
@@ -1391,7 +1399,7 @@ def test_a_dbc_change_during_a_load_reaches_that_log(window, log_files):
     window._queue.clear()
     _scope_dbc(window, log_files, 0)
     wait_until(lambda: not window.is_busy() and window.view is not None and len(window.view.frames) == 81)
-    assert window.view.log.channels is None
+    assert window.logs.active.log.channels is None
 
 
 def test_closing_waits_for_a_running_warm_up(window, monkeypatch, app):
@@ -1595,7 +1603,7 @@ def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path
     window.save_workspace(tmp_path / "chrono.json")
     saved = tmp_path / "chrono.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 5 and data["trace"]["mode"] == "chronological"
+    assert data["version"] == 6 and data["trace"]["mode"] == "chronological"
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -2154,7 +2162,7 @@ def test_export_selection_needs_a_selection(window, log_files, monkeypatch):
 def test_a_workspace_that_does_not_open_never_overwrites_the_previous_file(window, log_files, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
-    from can_toolbox.canlog.workspace import Workspace, save_workspace
+    from can_toolbox.canlog.workspace import SourceEntry, Workspace, save_workspace
 
     monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
     _load(window, log_files[0])
@@ -2162,7 +2170,7 @@ def test_a_workspace_that_does_not_open_never_overwrites_the_previous_file(windo
     window.save_workspace(first)
     saved = first.read_text(encoding="utf-8")
     broken = tmp_path / "b.cantoolbox.json"
-    save_workspace(broken, Workspace(log=str(tmp_path / "gone.blf"), filter="abc"))
+    save_workspace(broken, Workspace(sources=(SourceEntry(str(tmp_path / "gone.blf")),), filter="abc"))
     window.open_workspace(broken)
     assert "not found" in window.status_label.text()
     answers = []
@@ -2210,3 +2218,20 @@ def test_an_invalid_regex_in_a_workspace_does_not_keep_the_previous_filter(windo
     window.filters.restore_filters("(", 0, "all", True, True)
     assert window.filters.filter_input.property("invalid")
     assert not window.filters.current_filter().query
+
+
+def test_open_logs_are_sources_of_one_measurement_with_one_enabled(window, log_files, tmp_path):
+    import shutil
+
+    _load(window, log_files[0])
+    second = tmp_path / "second.blf"
+    shutil.copy(log_files[0], second)
+    window.open_log(str(second))
+    wait_until(lambda: len(window.logs) == 2 and not window.is_busy() and not window.is_decoding())
+    first, last = window.logs.entries
+    assert (first.enabled, last.enabled) == (False, True) and window.logs.active is last
+    measurement = window.logs.measurement()
+    assert measurement.enabled() == (1,) and [source.log for source in measurement.sources] == [first.log, last.log]
+    window.logs.set_active(first)
+    assert window.logs.measurement().enabled() == (0,) and (first.enabled, last.enabled) == (True, False)
+    assert window.view.frames is first.log.frames  # one enabled source is shown as read

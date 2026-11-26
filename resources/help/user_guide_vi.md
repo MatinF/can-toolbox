@@ -7,7 +7,7 @@ Sáng hoặc Tối), độ dày đường đồ thị, độ dày cursor và đ�
 ## Log Viewer
 
 1. Chọn **File → Mở log…** (Ctrl+O) hoặc kéo thả file `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log` (candump) hoặc `.csv` vào cửa sổ. Có thể chọn hoặc kéo thả nhiều file một lần; mỗi file đọc lần lượt ở luồng nền, **Hủy** dừng cả hàng đợi. **File → Log gần đây** mở lại tám log gần nhất, **Nạp lại** (F5) đọc lại log hiện tại.
-2. Log mở thêm chứ không thay thế: tab **Danh sách log** cạnh Trace liệt kê mọi log đang mở kèm thời lượng, số frame, channel và đường dẫn; log hiện tại in đậm. Nhấp đúp một dòng hoặc chọn **Chọn làm log hiện tại** để xem log đó trong Trace và đồ thị. Menu chuột phải còn có **Export…**, **Tải lại**, **Channel…** và **Đóng** (chọn được nhiều dòng). Mỗi log giữ toàn bộ frame trong RAM nên đóng bớt log không dùng sẽ giải phóng bộ nhớ.
+2. Log mở thêm chứ không thay thế: tab **Danh sách log** cạnh Trace liệt kê mọi log đang mở như một nguồn của measurement, gồm **Bật**, thời điểm bắt đầu và kết thúc, **Offset**, **Channel Mapping**, số frame, channel và đường dẫn. Tích **Bật** để gộp log vào Trace và đồ thị (xem *Nhiều log trong một measurement*); nhấp đúp một dòng hoặc chọn **Chỉ bật log này** để xem riêng log đó. Menu chuột phải còn có **Bật tất cả**, **Tắt**, **Export…**, **Tải lại**, **Channel…** và **Đóng** (chọn được nhiều dòng). Mỗi log giữ toàn bộ frame trong RAM và gộp log tạo thêm một bảng nữa nên hãy đóng bớt log không dùng.
    Log chỉ nạp các channel có DBC (nạp tất cả khi có DBC gán cho mọi channel); **Channel…** chọn channel khác, thanh trạng thái ghi rõ channel đã nạp.
 3. Danh sách signal giữ nguyên khi đổi log. Signal không có trong log hiện tại hiện màu xám, tooltip ghi *không có trong log này*, và không được vẽ.
 4. Chọn **File → File DBC…** để thêm database và gán cho **Mọi channel** hoặc một channel CAN. DBC gán theo channel được ưu tiên; kéo thả file `.dbc` sẽ thêm cho mọi channel.
@@ -81,11 +81,52 @@ cursor vào file `.cantoolbox.json`; **Mở workspace…** (hoặc kéo thả fi
 phục lại tất cả. Đường dẫn lưu tương đối so với file workspace nên có thể di chuyển hoặc
 chia sẻ cả thư mục dự án.
 
+### Nhiều log trong một measurement
+
+Mọi log đang mở là nguồn của một **measurement**, như Offline Mode của CANoe. Các nguồn được tích
+(**Bật**) được gộp thành một Trace, đồ thị, bảng thống kê và Export; chỉ tích một nguồn thì không khác
+gì mở riêng log đó. **Measurement → Thêm log…** mở log và tích chúng cùng các log đã bật.
+
+- **Chế độ gộp:** *Gộp theo ngày giờ* (mặc định) đặt mỗi log đúng thời điểm bắt đầu của nó nên khoảng
+  trống giữa hai file vẫn là khoảng trống trên đồ thị. *Gộp chỉ theo time stamp* cho mọi log bắt đầu
+  từ 0 và chồng các lần chạy lên nhau. Log không có thời điểm bắt đầu tuyệt đối (candump hoặc CSV
+  không có ngày) không đặt theo ngày được: nó được đánh dấu ở tab Logs, bị bỏ khỏi phần gộp và báo
+  trong **Log Info**; hãy chọn *Time Stamp Only* hoặc đặt **Offset** cho nó.
+- **Offset:** nhấp đúp ô **Offset** và gõ số giây (`1.5`, `-0.25`) để dịch một log.
+- **Đè thời gian:** hai log đang bật có frame của cùng một channel (sau channel mapping) trong cùng
+  một khoảng thời gian được đánh dấu ở tab Logs, ở tooltip và thanh trạng thái, kèm channel và khoảng
+  thời gian. Không chặn gì cả. Khác channel cùng lúc là bình thường. Cảnh báo so sánh frame đầu và
+  cuối của mỗi log nên cũng báo cả khi hai log xen kẽ mà không bao giờ trùng một thời điểm.
+- **Giữ nguyên:** tích hoặc bỏ tích, đổi offset, channel mapping hay chế độ gộp sẽ dựng lại view đã gộp
+  ở luồng nền, còn danh sách signal, cursor và zoom giữ nguyên. **Chỉ bật log này** là chuyển log, không
+  phải đổi cài đặt: log mở lại như lúc bạn rời nó.
+- **Source:** nhấp chuột phải vào tiêu đề Trace và tích **Source** để xem mỗi frame đến từ file nào.
+  Khi gộp từ hai log trở lên, thanh lọc còn có danh sách **Source** để chỉ xem một log.
+- **Thêm thư mục…** (menu Measurement, hoặc kéo thả thư mục vào cửa sổ) thêm mọi log trong thư mục,
+  tùy chọn kèm thư mục con, xếp theo thời điểm bắt đầu. Công cụ đếm file và cảnh báo trước khi đọc
+  nhiều dữ liệu (hơn 20 file hoặc 1 GB). File không đọc được được liệt kê trong **Log Info**; các file
+  còn lại vẫn được thêm.
+- **Bộ nhớ:** gộp tạo một bảng nữa bằng tổng các log đang bật, ngoài chính các log.
+- Workspace lưu log nào đang bật, offset, các bộ mapping và chế độ gộp.
+
+### Channel mapping
+
+**Measurement → Channel Mapping…** giữ các bộ cặp channel có tên (CAN 1 hiện thành CAN 3), như
+Offline Mode của CANoe. Tạo bộ bằng **Mới**, thêm dòng hoặc gõ `1=3, 2=4` rồi bấm **Áp dụng**,
+sau đó **Save**. Channel không có trong bộ giữ nguyên số.
+
+Chọn bộ cho từng log ở cột **Channel Mapping** của tab Logs. Log được đổi số ngay sau khi đọc, nên
+trace, đồ thị, thống kê, phạm vi channel của DBC và Export đều dùng số mới: DBC gán cho CAN 3 sẽ
+decode các frame ghi ở CAN 1. **Channel…** liệt kê channel như đang hiện và cho biết nơi chúng được
+ghi (`CAN 3 (ghi ở 1)`); log có frame của hai channel dồn vào cùng một số sẽ được báo trong **Log
+Info**. Thanh trạng thái hiện *Channel mapping đang bật* khi log đang bật dùng bộ có đổi channel.
+Xóa bộ đang dùng thì các log hiện lại như đã ghi; đổi tên thì log theo tên mới. Workspace lưu các bộ.
+
 ## Export
 
 **Export…** làm việc trên log đang mở và ghi mọi định dạng đã chọn từ cùng một lát cắt.
 
-1. **Khoảng:** toàn bộ log, đoạn giữa hai cursor của đồ thị, hoặc nhập từ/đến theo giây. Tích **Chỉ các frame đang hiện trong trace** để áp dụng bộ lọc hiện tại. **Đổi channel** đánh số lại bus (`1=2, 2=1`), **Mốc thời gian** giữ nguyên hoặc bắt đầu lại từ 0.
+1. **Khoảng:** toàn bộ log, đoạn giữa hai cursor của đồ thị, hoặc nhập từ/đến theo giây. Tích **Chỉ các frame đang hiện trong trace** để áp dụng bộ lọc hiện tại. **Channel mapping** đánh số lại channel đang hiện bằng một bộ của **Measurement → Channel Mapping…**, **Mốc thời gian** giữ nguyên hoặc bắt đầu lại từ 0.
 2. **Định dạng output:** BLF, ASC, MF4, CSV, **MAT frames**, **MAT signals**, **Simulink Dataset**. Hai định dạng signal cần định nghĩa: DBC đã gán trong Log Viewer, file config mapping, Excel template, hoặc kết hợp.
 3. **Định nghĩa signal:** **Config mapping** (`.yaml`, `.yml`, `.json` hoặc `.txt`) và **Excel template** tùy chọn. **Lưu Excel template…** tạo workbook rỗng đúng cột; **Lưu config nâng cấp…** ghi lại file cũ theo schema hiện tại.
 4. **Output:** chọn thư mục và một tên file, ghi đúng như bạn gõ. Mỗi định dạng tự thêm phần mở rộng. MAT frames, MAT signals và Dataset đều ghi thành `<tên>.mat`, nên tích nhiều hơn một trong số đó thì chỉ còn file ghi sau cùng.

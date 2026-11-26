@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -26,6 +27,64 @@ SUPPORTED_SUFFIXES = (".blf", ".asc", ".mf4", ".trc", ".log", ".csv")
 _FORMAT_NAMES = {".asc": "ASC", ".mf4": "MF4", ".trc": "TRC", ".log": "candump"}
 # "can0", "vcan1", "slcan2": the bus number the interface name ends with.
 _TRAILING_NUMBER = re.compile(r"(\d+)$")
+
+
+@dataclass(frozen=True)
+class FolderListing:
+    """The log files found in a folder: ``files`` sorted by path, their ``total_bytes``, and unreadable folders."""
+
+    files: tuple[Path, ...] = ()
+    total_bytes: int = 0
+    errors: tuple[str, ...] = ()
+    # True when the scan stopped at ``limit`` files: ``files`` is then only the first ones found.
+    truncated: bool = False
+
+
+def find_logs(folder: str | Path, recursive: bool = False, limit: int | None = None) -> FolderListing:
+    """List the files of ``folder`` that :func:`open_log` can read, optionally including subfolders.
+
+    Suffixes match without regard to case; other files and folders are skipped. The result is sorted
+    by path (case-insensitive) so a listing is stable. A subfolder that cannot be read is reported in
+    ``errors`` and the rest is still listed; ``folder`` itself must be a folder (``NotADirectoryError``)
+    that can be read (``OSError``). Folder links (symlinks and Windows junctions) are not followed.
+    With ``limit`` the scan stops after that many log files and says so in ``truncated``.
+    """
+    root = Path(folder)
+    if not root.is_dir():
+        raise NotADirectoryError(f"Not a folder: {root}")
+    errors: list[str] = []
+    found: list[Path] = []
+    truncated = False
+
+    def supported(path: Path) -> bool:
+        return path.suffix.lower() in SUPPORTED_SUFFIXES
+
+    if recursive:
+        def failed(error: OSError) -> None:
+            errors.append(f"{error.filename}: {error.strerror or error}")
+
+        is_junction = getattr(os.path, "isjunction", lambda _path: False)
+        for current, folders, names in os.walk(root, onerror=failed):
+            folders[:] = [name for name in folders if not is_junction(os.path.join(current, name))]
+            found.extend(path for path in (Path(current) / name for name in names) if supported(path))
+            if limit is not None and len(found) > limit:
+                truncated = True
+                break
+    else:
+        with os.scandir(root) as entries:
+            found.extend(path for path in (Path(entry.path) for entry in entries if entry.is_file())
+                         if supported(path))
+        truncated = limit is not None and len(found) > limit
+    files = sorted(found, key=lambda path: str(path).casefold())
+    if truncated:
+        files = files[:limit]
+    total = 0
+    for path in files:
+        try:
+            total += path.stat().st_size
+        except OSError as exc:
+            errors.append(f"{path}: {exc.strerror or exc}")
+    return FolderListing(tuple(files), total, tuple(errors), truncated)
 
 
 @dataclass(frozen=True)

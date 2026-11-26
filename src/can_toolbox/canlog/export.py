@@ -45,15 +45,16 @@ _FLAG_FIELDS = (
 class ExportRequest:
     """What to cut. Times are seconds from the view origin (the trace's relative time), both inclusive.
 
-    ``rows`` (indexes into the log's frame table, e.g. the frames selected in the trace) replaces the
-    range and the filter: exactly those frames are cut, in time order.
+    ``rows`` (indexes into the view's frame table, e.g. the frames selected in the trace; the merged
+    table when several sources are enabled) replaces the range and the filter: exactly those frames
+    are cut, in time order.
     """
 
     start_s: float | None = None
     end_s: float | None = None
     # True: only frames the trace filter shows; False: every frame in the range.
     filtered: bool = False
-    # Old channel -> new channel; unlisted channels keep their number.
+    # Channel shown in the viewer -> channel written; unlisted channels keep their number.
     channel_map: tuple[tuple[int, int], ...] = ()
     # True: exported times start at 0 at the first exported frame (absolute times kept in the BLF header).
     rebase: bool = False
@@ -103,28 +104,6 @@ class JobResult:
     warnings: tuple[str, ...]
 
 
-def parse_channel_map(text: str) -> tuple[tuple[int, int], ...]:
-    """``"1=2, 2=1"`` or ``"1>2"`` -> ((1, 2), (2, 1)); raises ValueError on bad input."""
-    pairs = []
-    for term in text.replace(";", ",").split(","):
-        term = term.strip()
-        if not term:
-            continue
-        for separator in ("->", "→", "=", ">"):
-            if separator in term:
-                old, new = (part.strip() for part in term.split(separator, 1))
-                break
-        else:
-            raise ValueError(f"Channel mapping {term!r} needs the form old=new")
-        if not old.isdigit() or not new.isdigit() or not 1 <= int(old) <= 255 or not 1 <= int(new) <= 255:
-            raise ValueError(f"Channel mapping {term!r} must use channel numbers 1-255")
-        pairs.append((int(old), int(new)))
-    olds = [old for old, _ in pairs]
-    if len(set(olds)) != len(olds):
-        raise ValueError("A channel is mapped twice")
-    return tuple(pairs)
-
-
 def select_rows(view: LogView, request: ExportRequest) -> np.ndarray:
     """Time-ordered rows to export."""
     if request.rows is not None:
@@ -171,8 +150,17 @@ def export_log(
     path = Path(path)
     fmt = (fmt or path.suffix.lstrip(".")).lower()
     table = cut_table(view, request)
-    warnings = [f"Not exported: {warning}" for warning in view.log.warnings if warning.startswith("Skipped")]
+    warnings = _skipped_warnings(view)
     return export_table(table, path, fmt, progress=progress, cancel=cancel, warnings=tuple(warnings))
+
+
+def _skipped_warnings(view) -> list[str]:
+    """Reader warnings about objects that were skipped, as export warnings.
+
+    A merged measurement prefixes each warning with the file it came from (``a.blf: Skipped ...``).
+    """
+    return [f"Not exported: {warning}" for warning in view.log.warnings
+            if warning.startswith("Skipped") or ": Skipped" in warning]
 
 
 def export_table(
@@ -228,7 +216,7 @@ def run_export(
     table = cut_table(view, job.request)
     if not len(table):
         raise ValueError("No frames in the selected range and filter")
-    warnings = [f"Not exported: {warning}" for warning in view.log.warnings if warning.startswith("Skipped")]
+    warnings = _skipped_warnings(view)
     written: list[Path] = []
     steps = len(job.formats)
     for index, fmt in enumerate(job.frame_formats):
