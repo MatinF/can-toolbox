@@ -398,8 +398,12 @@ class LogViewerWindow(QMainWindow):
             graph.set_x_range(*old.x_range())
             first_shown = old.cursor_mode() in ("one", "two")
             if (graph.cursor_mode() in ("one", "two")) != first_shown:
+                # Not set_cursor_visible: showing a cursor there would centre it and move the trace.
+                graph.blockSignals(True)
                 graph.set_cursor_visible(0, first_shown)
+                graph.blockSignals(False)
             graph.restore_cursors(*old.cursor_time, old.measuring)
+            self._cursor_moved(graph.cursor_time[0])
             self.cursor1_action.blockSignals(True)
             self.cursor1_action.setChecked(first_shown)
             self.cursor1_action.blockSignals(False)
@@ -2654,13 +2658,15 @@ class LogViewerWindow(QMainWindow):
         self._refresh_reference(restoring=True)
         self._apply_filter()
         missing: list[str] = []
-        self.pages.reset()
-        # Every page is filled while the first one is on screen, so nothing decodes for a page before it is shown.
-        for number, stored_page in enumerate(workspace.graphics):
-            page = self.pages.pages[0] if number == 0 else self.pages.add(activate=False)
+        first = self.pages.reset()
+        # Pages fill while still hidden except the first, which is the one on screen until the active tab is shown.
+        pages = [first] + [self.pages.add(activate=False) for _ in workspace.graphics[1:]]
+        wanted = pages[workspace.active_graphics]
+        if wanted is not first:
+            self.pages.set_current(wanted)
+        for page, stored_page in zip(pages, workspace.graphics):
             self.pages.rename(page, stored_page.name)
             self._restore_page(page, stored_page, missing)
-        self.pages.set_current(self.pages.pages[workspace.active_graphics])
         self._refresh_graph()
         self.graph.restore_cursors(*workspace.cursors, workspace.measure)
         self.marker_control.restore(workspace.markers)

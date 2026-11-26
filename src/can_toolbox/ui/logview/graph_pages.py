@@ -110,11 +110,11 @@ class GraphPages(QObject):
 
     def reset(self) -> GraphPage:
         """One empty page, as a new window has (the first page is kept and renamed back to the default)."""
+        first = self.pages[0]
+        self.set_current(first)  # first, so no page about to be closed is drawn on the way
         for page in self.pages[1:]:
             self.remove(page)
-        first = self.pages[0]
         first.name = ""
-        self.set_current(first)
         self.retitle()
         return first
 

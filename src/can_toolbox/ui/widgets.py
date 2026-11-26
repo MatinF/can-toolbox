@@ -68,8 +68,14 @@ class TextBinder:
 
     def set_language(self, language: str) -> None:
         self.language = language
+        alive = []
         for setter, key in self._bindings:
-            setter(self.tr(key))
+            try:
+                setter(self.tr(key))
+            except RuntimeError:  # the widget was deleted (a closed Graphics tab): forget its binding
+                continue
+            alive.append((setter, key))
+        self._bindings = alive
 
 
 def section(binder: TextBinder, key: str) -> tuple[QGroupBox, QGridLayout]:

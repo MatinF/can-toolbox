@@ -132,3 +132,24 @@ def test_changing_tabs_does_not_make_the_workspace_dirty_but_renaming_does(windo
     assert not window.is_dirty()
     window.pages.rename(window.pages.pages[1], "Named")
     assert window.is_dirty()
+
+
+def test_the_language_can_change_after_a_tab_was_closed(window):
+    second = window.pages.add()
+    window.pages.remove(second)
+    QApplication.sendPostedEvents(None, 0)  # DeferredDelete: the closed tab's widgets are really gone
+    window.set_gui_language("vi")
+    assert window.graph_tabs.tabText(0) == "Đồ thị 1"
+    window.set_gui_language("en")
+
+
+def test_cursor_1_handed_to_a_tab_keeps_the_trace_on_it(window):
+    first = window.pages.current
+    _plot(window, RPM)
+    second = window.pages.add()
+    _plot(window, GEAR)
+    second.graph.set_cursor_visible(0, False)
+    window.pages.set_current(first)
+    first.graph.set_cursor(1457.0)
+    window.pages.set_current(second)
+    assert second.graph.cursor_time[0] == pytest.approx(1457.0)
