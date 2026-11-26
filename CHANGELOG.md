@@ -39,6 +39,7 @@ for the procedure.
 
 ### Changed
 
+- **MF4 bus logging files open many times faster.** They are read column by column instead of frame by frame (22 times faster on a 200,000-frame file, same result). LIN and other non-CAN objects in them are counted in **Log Info** instead of being skipped silently.
 - **Logs load every channel again; Channels… is gone.** A workspace's old channel choice is ignored and noted in **Log Info**; use the trace channel filter, then Export's filtered-frames option, to narrow down. Assigning a DBC no longer reads a log again.
 
 - **Statistics opens in two tabs,** **Messages** (the table it always had) and **Channels**.

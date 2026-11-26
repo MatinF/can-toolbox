@@ -10,6 +10,8 @@ With ``--sources N`` it also splits the frames over N interleaved sources and ti
 ``Measurement.build()`` against a stable argsort of the joined table.
 With ``--expand`` it also times ``signal_counts`` (what Expand All runs) over every frame, with a DBC
 that describes the synthetic IDs, a tenth of them multiplexed.
+With ``--mf4`` it also writes the first ``--frames`` frames as an MF4 bus logging file with python-can and times
+``read_mf4`` against python-can's ``MF4Reader`` for the same file (keep ``--frames`` small, e.g. 200000).
 With ``--busload`` it also times ``frame_bits``, ``channel_statistics`` and ``bus_load_series``.
 The synthetic BLF lives in a temporary directory that is deleted afterwards.
 """
@@ -221,12 +223,42 @@ def bench_gui(view, fixed) -> None:
     trace.close()
 
 
+def bench_mf4(table, folder: Path) -> None:
+    """Write the frames as MF4 with python-can, then time the columnar reader and python-can on that file."""
+    import can
+
+    from can_toolbox.canlog.mf4 import read_mf4
+    from can_toolbox.canlog.reader import read_with_python_can
+
+    path = folder / "bench.mf4"
+    start = time.perf_counter()
+    with can.Logger(str(path)) as writer:
+        for row in range(len(table)):
+            data = bytes(table.payload[table.offsets[row]:table.offsets[row + 1]])
+            writer.on_message_received(can.Message(
+                timestamp=1.0 + float(table.time_ns[row]) / 1e9, arbitration_id=int(table.arbitration_id[row]),
+                channel=max(int(table.channel[row]) - 1, 0), data=data, is_extended_id=False))
+    print(f"synthetic MF4: {len(table)} frames, {path.stat().st_size / 1e6:.1f} MB "
+          f"(written in {time.perf_counter() - start:.1f} s)", flush=True)
+    start = time.perf_counter()
+    columnar, _ = read_mf4(path)
+    columnar_s = time.perf_counter() - start
+    start = time.perf_counter()
+    reference = read_with_python_can(path)
+    reference_s = time.perf_counter() - start
+    same = all(np.array_equal(getattr(columnar, name), getattr(reference, name))
+               for name in ("time_ns", "arbitration_id", "channel", "dlc", "flags", "offsets", "payload"))
+    print(f"read_mf4: {columnar_s:.2f} s   python-can: {reference_s:.2f} s   "
+          f"({reference_s / max(columnar_s, 1e-9):.0f}x)   identical: {same}", flush=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--frames", type=int, default=3_000_000, help="frames in the synthetic log")
     parser.add_argument("--gui", action="store_true", help="also time the trace table offscreen")
     parser.add_argument("--sources", type=int, default=0, help="also time merging this many sources")
     parser.add_argument("--expand", action="store_true", help="also time the signal count Expand All runs")
+    parser.add_argument("--mf4", action="store_true", help="also time the MF4 reader against python-can")
     parser.add_argument("--busload", action="store_true", help="also time bits per frame, channel statistics, load")
     args = parser.parse_args()
     if args.frames < 1:
@@ -251,6 +283,8 @@ def main() -> int:
             bench_expand(table, folder)
         if args.busload:
             bench_busload(table, view)
+        if args.mf4:
+            bench_mf4(table, folder)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     return 0
