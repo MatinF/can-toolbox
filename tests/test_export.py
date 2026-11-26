@@ -152,7 +152,7 @@ def test_errors_cancel_and_skipped_object_warning(tmp_path, source):
         bf.obj(96, b"\0" * 40, 2000),
     ])
     result = export_log(LogView(open_log(marked)), ExportRequest(), tmp_path / "marked_cut.blf")
-    assert result.warnings == ("Not exported: Skipped non-CAN objects: 1 global marker",)
+    assert result.warnings == ("Not exported: 1 global marker",)
 
 
 _CHANNEL_DBC = '''VERSION ""

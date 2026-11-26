@@ -158,9 +158,14 @@ def _skipped_warnings(view) -> list[str]:
     """Reader warnings about objects that were skipped, as export warnings.
 
     A merged measurement prefixes each warning with the file it came from (``a.blf: Skipped ...``).
+    Global markers read from the logs are reported too: no export format carries them.
     """
-    return [f"Not exported: {warning}" for warning in view.log.warnings
-            if warning.startswith("Skipped") or ": Skipped" in warning]
+    found = [f"Not exported: {warning}" for warning in view.log.warnings
+             if warning.startswith("Skipped") or ": Skipped" in warning]
+    markers = len(getattr(view.log, "markers", ()))
+    if markers:
+        found.append(f"Not exported: {markers} global marker{'' if markers == 1 else 's'}")
+    return found
 
 
 def export_table(

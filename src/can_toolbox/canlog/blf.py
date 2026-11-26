@@ -3,7 +3,8 @@
 The object layout follows python-can's ``BLFReader`` (itself based on Toby
 Lorenz' Vector BLF library) and yields the same frames, but decompressed
 containers are scanned by a compiled kernel instead of one Python object per
-frame. Object types other than CAN, CAN FD and CAN error frames are counted in
+frame. Global markers are read into :attr:`BlfInfo.markers`; object types other than CAN,
+CAN FD, CAN error frames and global markers (and markers that cannot be read) are counted in
 :attr:`BlfInfo.skipped_objects` rather than silently dropped.
 """
 
@@ -21,7 +22,9 @@ from pathlib import Path
 
 import numpy as np
 
+from can_toolbox.canlog import markers as _markers
 from can_toolbox.canlog.jit import njit
+from can_toolbox.canlog.markers import Marker, MarkerOrigin
 from can_toolbox.canlog.table import (
     FLAG_BRS,
     FLAG_ERROR,
@@ -36,6 +39,12 @@ from can_toolbox.canlog.table import (
 _FILE_HEADER = struct.Struct("<4sLBBBBBBBBQQLL8H8H")
 _OBJ_HEADER_BASE = struct.Struct("<4sHHLL")
 _LOG_CONTAINER = struct.Struct("<H6xL4x")
+# Global marker (object 96) after the object header: commented event type, foreground colour,
+# background colour, 4 bytes (relocatable flag and reserved; python-can and the Vector BLF library
+# disagree on which byte is the flag, and log markers are locked anyway), group name length, marker
+# name length, description length, 12 reserved bytes. The three strings follow.
+_MARKER_BODY = struct.Struct("<LLL4xLLL12x")
+_MARKER_OBJECT = 96
 
 LOG_CONTAINER = 10
 _NO_COMPRESSION = 0
@@ -87,13 +96,74 @@ class BlfInfo:
     file_size: int
     skipped_objects: dict[int, int] = field(default_factory=dict)
     trailing_bytes: int = 0
+    markers: tuple[Marker, ...] = ()
 
     def skipped_summary(self) -> str:
-        parts = [
-            f"{count} {OBJECT_TYPE_NAMES.get(kind, f'type {kind}')}"
-            for kind, count in sorted(self.skipped_objects.items())
-        ]
-        return ", ".join(parts)
+        return _summary(self.skipped_objects)
+
+    def not_converted_summary(self) -> str:
+        """Like :meth:`skipped_summary`, with the global markers read from the file counted again.
+
+        BLF to MAT converts no marker, so the converter reports them with the skipped objects.
+        """
+        counts = dict(self.skipped_objects)
+        if self.markers:
+            counts[_MARKER_OBJECT] = counts.get(_MARKER_OBJECT, 0) + len(self.markers)
+        return _summary(counts)
+
+
+def _summary(counts: dict[int, int]) -> str:
+    parts = [f"{count} {OBJECT_TYPE_NAMES.get(kind, f'type {kind}')}" for kind, count in sorted(counts.items())]
+    return ", ".join(parts)
+
+
+def _colorref(value: int) -> str:
+    """``#RRGGBB`` of a Windows COLORREF (``0x00BBGGRR``)."""
+    return f"#{value & 0xFF:02X}{(value >> 8) & 0xFF:02X}{(value >> 16) & 0xFF:02X}"
+
+
+def _text(raw: bytes) -> str:
+    raw = raw.rstrip(b"\x00")
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        # python-can writes the machine's ANSI code page; cp1252 reads it the same way on every OS.
+        return raw.decode("cp1252", errors="replace")
+
+
+def _parse_marker(raw: bytes, index: int) -> Marker | None:
+    """A global marker from a whole object (``LOBJ`` header included); ``None`` when it is not readable."""
+    if len(raw) < 16 or raw[:4] != b"LOBJ":
+        return None
+    _, header_version, obj_size, _kind = struct.unpack_from("<HHLL", raw, 4)
+    if header_version == 1:
+        body_at = 32
+    elif header_version == 2:
+        body_at = 40
+    else:
+        return None
+    if obj_size > len(raw) or obj_size < body_at + _MARKER_BODY.size:
+        return None
+    time_flags = struct.unpack_from("<L", raw, 16)[0]
+    stamp = struct.unpack_from("<Q", raw, 24)[0]
+    time_ns = stamp * 10000 if time_flags == 1 else stamp
+    _event, _foreground, background, group_len, name_len, description_len = _MARKER_BODY.unpack_from(raw, body_at)
+    at = body_at + _MARKER_BODY.size
+    if at + group_len + name_len + description_len > obj_size:
+        return None
+    group = _text(raw[at : at + group_len])
+    name = _text(raw[at + group_len : at + group_len + name_len])
+    comment = _text(raw[at + group_len + name_len : at + group_len + name_len + description_len])
+    return Marker(
+        id=index,
+        time_ns=int(time_ns),
+        name=name or group or _markers.DEFAULT_NAME,
+        color=_colorref(background),
+        comment=comment,
+        group=group,
+        origin=MarkerOrigin.LOG,
+        locked=True,
+    )
 
 
 def _systemtime_to_timestamp(values: tuple[int, ...]) -> float:
@@ -144,6 +214,7 @@ def read_blf(
     total = path.stat().st_size
     chunks: list[FrameTable] = []
     skipped = np.zeros(_TYPE_SLOTS, np.int64)
+    markers: list[Marker] = []
     pending: list[bytes] = []
     pending_size = 0
     tail = b""
@@ -161,7 +232,7 @@ def read_blf(
             buffer = np.frombuffer(b"".join([tail, *pending]), dtype=np.uint8)
             pending.clear()
             pending_size = 0
-            table, consumed = _scan_buffer(buffer, info.start_time, skipped, path)
+            table, consumed = _scan_buffer(buffer, info.start_time, skipped, path, markers)
             tail = buffer[consumed:].tobytes()
             if not len(table):
                 return
@@ -195,6 +266,15 @@ def read_blf(
                     raise BlfError(f"Corrupt BLF: expected an object at byte {stream.tell() - len(raw)} of {path}")
                 body = stream.read(obj_size - _OBJ_HEADER_BASE.size)
                 stream.read(obj_size % 4)
+                if obj_type == _MARKER_OBJECT:
+                    marker = (
+                        _parse_marker(raw + body, len(markers)) if len(markers) < _markers.MAX_MARKERS else None
+                    )
+                    if marker is None:
+                        skipped[_MARKER_OBJECT] += 1
+                    else:
+                        markers.append(marker)
+                    continue
                 if obj_type != LOG_CONTAINER:
                     skipped[min(obj_type, _TYPE_SLOTS - 1)] += 1
                     continue
@@ -231,6 +311,7 @@ def read_blf(
         file_size=info.file_size,
         skipped_objects=kinds,
         trailing_bytes=len(tail),
+        markers=tuple(markers),
     )
     return FrameTable.concat(chunks, start_time=info.start_time) if chunks else FrameTable.empty(info.start_time), info
 
@@ -241,7 +322,15 @@ def _inflate(data: bytes) -> bytes:
     return zlib.decompressobj().decompress(data)
 
 
-def _scan_buffer(buffer: np.ndarray, start_time: float, skipped: np.ndarray, path: Path) -> tuple[FrameTable, int]:
+def _scan_buffer(
+    buffer: np.ndarray, start_time: float, skipped: np.ndarray, path: Path, markers: list[Marker] | None = None
+) -> tuple[FrameTable, int]:
+    """Scan ``buffer``; global markers found are appended to ``markers`` (when given), up to the limit.
+
+    A marker that cannot be read, or one past the limit, is counted in ``skipped[96]``."""
+    room = 0 if markers is None else max(_markers.MAX_MARKERS - len(markers), 0)
+    marker_at = np.empty(room, np.int64)
+    marker_n = np.zeros(1, np.int64)
     capacity = len(buffer) // _MIN_FRAME_OBJECT + 1
     time_ns = np.empty(capacity, np.int64)
     ids = np.empty(capacity, np.uint32)
@@ -250,9 +339,19 @@ def _scan_buffer(buffer: np.ndarray, start_time: float, skipped: np.ndarray, pat
     flags = np.empty(capacity, np.uint8)
     offsets = np.empty(capacity + 1, np.int64)
     payload = np.empty(len(buffer), np.uint8)
-    consumed, count, status = _scan_objects(buffer, time_ns, ids, channel, dlc, flags, offsets, payload, skipped)
+    consumed, count, status = _scan_objects(
+        buffer, time_ns, ids, channel, dlc, flags, offsets, payload, skipped, marker_at, marker_n
+    )
     if status:
         raise BlfError(f"Corrupt BLF: no object signature near decompressed byte {consumed} of {path}")
+    for position in marker_at[: int(marker_n[0])]:
+        position = int(position)
+        size = int.from_bytes(buffer[position + 8 : position + 12].tobytes(), "little")
+        marker = _parse_marker(buffer[position : position + size].tobytes(), len(markers))
+        if marker is None:
+            skipped[_MARKER_OBJECT] += 1
+        else:
+            markers.append(marker)
     used = int(offsets[count])
     table = FrameTable(
         time_ns=time_ns[:count].copy(),
@@ -292,8 +391,11 @@ def _find_signature(buf, pos, n):
 
 
 @njit
-def _scan_objects(buf, time_ns, ids, channel, dlc, flags, offsets, payload, skipped):
-    """Scan concatenated container data; return (consumed, frames, status)."""
+def _scan_objects(buf, time_ns, ids, channel, dlc, flags, offsets, payload, skipped, marker_at, marker_n):
+    """Scan concatenated container data; return (consumed, frames, status).
+
+    Global markers are not decoded here: the position of each (up to ``len(marker_at)``) goes to
+    ``marker_at`` and the number found to ``marker_n[0]``; Python parses their strings."""
     n = len(buf)
     pos = 0
     count = 0
@@ -317,6 +419,14 @@ def _scan_objects(buf, time_ns, ids, channel, dlc, flags, offsets, payload, skip
         if next_pos > n:
             return start, count, 0
         p = pos + 16
+        if obj_type == 96:
+            if marker_n[0] < len(marker_at):
+                marker_at[marker_n[0]] = pos
+                marker_n[0] += 1
+            else:
+                skipped[96] += 1
+            pos = next_pos
+            continue
         if header_version == 1:
             time_flags = _u32(buf, p)
             stamp = _u64(buf, p + 8)
