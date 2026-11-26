@@ -8,7 +8,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QMimeData, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QMimeData, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFontMetrics, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -28,10 +28,19 @@ from PySide6.QtWidgets import (
 
 from can_toolbox.canlog.refs import SignalRef
 from can_toolbox.ui import theme as app_theme
+from can_toolbox.ui.graph_markers import (
+    GRAB_DISTANCE_PX,
+    MARKER_BAR_HEIGHT,
+    MarkerBar,
+    MarkerLines,
+    MarkerMark,
+)
 from can_toolbox.ui.widgets import TextBinder
 
 SIGNAL_MIME = "application/x-can-toolbox-signal"
 MAX_PLOTS = 16
+# A press on a marker flag becomes a drag after the mouse moved this many pixels.
+DRAG_START_PX = 3
 # One lane: tall enough to read the curve, short enough to stack a few on screen.
 PLOT_HEIGHT = 80
 AXIS_WIDTH = 72
@@ -58,6 +67,8 @@ SCROLL_UNITS_PER_S = 1000
 
 # Without a laid-out view box (hidden, offscreen) curves are binned for this many columns.
 FALLBACK_COLUMNS = 1000
+_BAR_EVENTS = (QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease,
+               QEvent.Type.MouseButtonDblClick, QEvent.Type.MouseMove)
 # A missed-sample hold is dashed once it is this wide on screen; narrower, no dash
 # would show, and Qt spends seconds dashing thousands of sub-pixel stretches.
 MIN_DASH_PX = 6
@@ -316,6 +327,7 @@ class _LaneView:
     lane: _Lane | None
     cursors: tuple[pg.InfiniteLine, pg.InfiniteLine]
     label: _LaneLabel
+    markers: MarkerLines | None = None
 
 
 class GraphPanel(QWidget):
@@ -329,6 +341,12 @@ class GraphPanel(QWidget):
     range_changed = Signal(float, float)
     cursors_changed = Signal()
     samples_toggled = Signal(bool)
+    # The marker strip: a double-click asks for a marker at a time, a drag ends on a time, a right-click
+    # asks for a menu (marker id or None, global position, time under the mouse), a locked marker was grabbed.
+    marker_add_requested = Signal(float)
+    marker_moved = Signal(int, float)
+    marker_menu_requested = Signal(object, object, float)
+    marker_move_refused = Signal(int)
 
     def __init__(self, binder: TextBinder, parent=None, *, actions: Sequence[QAction] = ()) -> None:
         super().__init__(parent)
@@ -360,10 +378,18 @@ class GraphPanel(QWidget):
         self._scroll_syncing = False
         self._theme = app_theme.current_theme()
         app_theme.manager.changed.connect(self.apply_theme)
+        self._marks: tuple[MarkerMark, ...] = ()
+        # A marker being dragged and where it would land: (id, seconds).
+        self._drag: tuple[int, float] | None = None
+        self._grab_x = 0.0
+        self._grab_moved = False
+        self._bar = self._make_bar()
+        self._grab: int | None = None   # the marker the mouse holds on the strip
 
         self.canvas = _DropArea()
         self.canvas.setBackground(self._theme.plot_bg)
         self.canvas.dropped.connect(self.signal_dropped)
+        self.canvas.viewport().installEventFilter(self)
         self.canvas.left.connect(QToolTip.hideText)
         # The hover tooltip: the scene reports every mouse move; handle a bounded number per second.
         self._hover_proxy = pg.SignalProxy(self.canvas.scene().sigMouseMoved, rateLimit=HOVER_RATE_HZ,
@@ -830,6 +856,7 @@ class GraphPanel(QWidget):
         self._theme = theme
         self.canvas.setBackground(theme.plot_bg)
         self._update_icons()
+        self._bar.configure(self._display_marks(), *self._marker_colors())
         self._rebuild_all()
 
     def set_languages(self) -> None:
@@ -844,7 +871,7 @@ class GraphPanel(QWidget):
         empty = not self.series
         self.placeholder.setVisible(empty)
         self.scroll.setVisible(not empty)
-        self.canvas.setMinimumHeight(PLOT_HEIGHT * len(self.series) + 30)
+        self.canvas.setMinimumHeight(PLOT_HEIGHT * len(self.series) + 30 + (0 if empty else MARKER_BAR_HEIGHT))
         for action in (self.clear_action, self.remove_action, self.prev_change_action,
                        self.next_change_action, self.prev_sample_action, self.next_sample_action,
                        self.save_image_action, self.copy_image_action):
@@ -890,7 +917,7 @@ class GraphPanel(QWidget):
     def _lay_out(self, order: list[_LaneView]) -> None:
         """Put the plots in rows in ``order``; the first owns the time axis, the last labels it."""
         layout = self.canvas.ci
-        for plot in self._plots:
+        for plot in (self._bar, *self._plots):
             if plot in layout.items:
                 layout.removeItem(plot)
         master = order[0].plot if order else None
@@ -912,12 +939,15 @@ class GraphPanel(QWidget):
         finally:
             del grid.activate
             grid.activate()
+        self._sync_bar()
 
     def _place_rows(self, order: list[_LaneView], master, theme, last: int) -> None:
         layout = self.canvas.ci
+        if order:
+            layout.addItem(self._bar, row=0, col=0)
         for row, view in enumerate(order):
             plot = view.plot
-            layout.addItem(plot, row=row, col=0)
+            layout.addItem(plot, row=row + 1, col=0)
             if plot is not master and plot.vb.linkedView(pg.ViewBox.XAxis) is not master.vb:
                 plot.setXLink(master)
             if row:
@@ -967,8 +997,11 @@ class GraphPanel(QWidget):
             plot.addItem(line, ignoreBounds=True)
             lines.append(line)
         plot.sigXRangeChanged.connect(lambda _item, bounds, owner=plot: self._x_changed(owner, bounds))
-        plot.vb.sigResized.connect(lambda *_args, owner=plot: owner is self._master and self._refresh_lanes())
-        return _LaneView(entry, series, plot, lane, (lines[0], lines[1]), label)
+        plot.vb.sigResized.connect(lambda *_args, owner=plot: owner is self._master and self._resized())
+        marker_lines = MarkerLines(QColor(theme.marker))
+        marker_lines.set_marks(self._display_marks(), QColor(theme.marker))
+        plot.addItem(marker_lines, ignoreBounds=True)
+        return _LaneView(entry, series, plot, lane, (lines[0], lines[1]), label, marker_lines)
 
     def _replace_curves(self, view: _LaneView, series) -> None:
         """Same entry, new samples (another log or a new decode): swap the curves only."""
@@ -995,6 +1028,7 @@ class GraphPanel(QWidget):
         if plot is not self._master:
             return
         self._x = (float(bounds[0]), float(bounds[1]))
+        self._sync_bar()
         self._refresh_lanes()
         self._update_scrollbar()
         # Panning fires this for every mouse move; the signal panel recomputes once per batch.
@@ -1095,6 +1129,144 @@ class GraphPanel(QWidget):
 
     # -- hover ---------------------------------------------------------------------
 
+    def _make_bar(self) -> MarkerBar:
+        return MarkerBar(AXIS_WIDTH, *self._marker_colors())
+
+    def eventFilter(self, watched, event) -> bool:
+        """The mouse on the marker strip: its clicks and drags are read here, before the scene sees them."""
+        if watched is self.canvas.viewport() and self._order and self._bar_mouse(event):
+            return True
+        return super().eventFilter(watched, event)
+
+    def _bar_mouse(self, event) -> bool:
+        kind = event.type()
+        if kind not in _BAR_EVENTS:
+            return False
+        scene_pos = self.canvas.mapToScene(event.position().toPoint())
+        seconds = self._bar.seconds_at(self._bar.mapFromScene(scene_pos).x())
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        left = event.button() == Qt.MouseButton.LeftButton
+        pixel = event.position().x()
+        if self._grab is not None:
+            if kind == QEvent.Type.MouseMove:
+                if abs(pixel - self._grab_x) > DRAG_START_PX:
+                    self._grab_moved = True
+                if self._grab_moved:
+                    self._bar_dragged(self._grab, seconds, shift)
+                return True
+            if kind == QEvent.Type.MouseButtonRelease and left:
+                grabbed, self._grab = self._grab, None
+                if self._grab_moved:
+                    self.handle_bar_release(grabbed, seconds, shift)
+                else:  # a click on a flag, not a drag: the marker stays where it is
+                    self._drag = None
+                    self._push_marks()
+                return True
+            return False
+        if kind == QEvent.Type.MouseMove or not self._bar.sceneBoundingRect().contains(scene_pos):
+            return False
+        if kind == QEvent.Type.MouseButtonDblClick and left:
+            self.handle_bar_double_click(seconds, shift)
+        elif kind == QEvent.Type.MouseButtonPress and left:
+            self._grab = self.handle_bar_press(seconds)
+            self._grab_x, self._grab_moved = pixel, False
+        elif kind == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.RightButton:
+            self.handle_bar_menu(seconds, event.globalPosition().toPoint())
+        return True
+
+    def _resized(self) -> None:
+        self._sync_bar()
+        self._refresh_lanes()
+
+    def _sync_bar(self) -> None:
+        """The strip shows the lanes' time range over the lanes' plot area (see :class:`MarkerBar`)."""
+        master = self._master
+        if master is None:
+            return
+        low, high = self._x
+        area = master.vb.sceneBoundingRect()
+        self._bar.set_view(low, high, area.left() - self._bar.sceneBoundingRect().left(), area.width())
+
+    def _marker_colors(self) -> tuple[QColor, QColor, QColor]:
+        """Default flag colour, label text and label backdrop of the theme."""
+        backdrop = QColor(self._theme.plot_bg)
+        backdrop.setAlpha(LABEL_BACKDROP_ALPHA)
+        return QColor(self._theme.marker), QColor(self._theme.plot_fg), backdrop
+
+    # -- markers -------------------------------------------------------------------
+
+    def set_markers(self, marks: Sequence[MarkerMark]) -> None:
+        """Draw these markers: flags in the strip, a line through every lane."""
+        self._marks = tuple(marks)
+        self._push_marks()
+
+    def _display_marks(self) -> tuple[MarkerMark, ...]:
+        if self._drag is None:
+            return self._marks
+        marker_id, seconds = self._drag
+        return tuple(
+            MarkerMark(m.id, seconds, m.name, m.color, m.locked, m.tooltip) if m.id == marker_id else m
+            for m in self._marks
+        )
+
+    def _push_marks(self) -> None:
+        marks = self._display_marks()
+        self._bar.configure(marks, *self._marker_colors())
+        default = QColor(self._theme.marker)
+        for view in self._order:
+            if view.markers is not None:
+                view.markers.set_marks(marks, default)
+
+    def marks_on_screen(self) -> list[MarkerMark]:
+        """The markers whose flag is inside the time range on screen."""
+        low, high = self.x_range()
+        return [mark for mark in self._display_marks() if low <= mark.seconds <= high]
+
+    def _seconds_per_pixel(self) -> float:
+        low, high = self.x_range()
+        width = self._bar.plot_width if self._order else 0.0
+        return (high - low) / (width if width >= 1 else FALLBACK_COLUMNS)
+
+    def mark_near(self, seconds: float) -> MarkerMark | None:
+        """The marker whose flag is within :data:`GRAB_DISTANCE_PX` of ``seconds`` on screen, the closest one."""
+        tolerance = GRAB_DISTANCE_PX * self._seconds_per_pixel()
+        near = [mark for mark in self._marks if abs(mark.seconds - seconds) <= tolerance]
+        return min(near, key=lambda mark: abs(mark.seconds - seconds)) if near else None
+
+    def handle_bar_double_click(self, seconds: float, shift: bool = False) -> None:
+        """A double-click on the strip: ask for a marker there, on the nearest sample unless Shift is held.
+
+        A double-click on a flag adds nothing: it would stack a second marker on the first.
+        """
+        if self.mark_near(seconds) is not None:
+            return
+        self.marker_add_requested.emit(seconds if shift else self._snap(seconds))
+
+    def handle_bar_press(self, seconds: float) -> int | None:
+        """A press on the strip: the id of the marker grabbed, ``None`` for none or a locked one."""
+        mark = self.mark_near(seconds)
+        if mark is None:
+            return None
+        if mark.locked:
+            self.marker_move_refused.emit(mark.id)
+            return None
+        self._drag = (mark.id, mark.seconds)
+        return mark.id
+
+    def _bar_dragged(self, marker_id: int, seconds: float, shift: bool = False) -> None:
+        self._drag = (marker_id, seconds if shift else self._snap(seconds))
+        self._push_marks()
+
+    def handle_bar_release(self, marker_id: int, seconds: float, shift: bool = False) -> None:
+        """The drag of a marker ended at ``seconds``; it lands on the nearest sample unless Shift is held."""
+        self._drag = None
+        self._push_marks()
+        self.marker_moved.emit(marker_id, seconds if shift else self._snap(seconds))
+
+    def handle_bar_menu(self, seconds: float, point) -> None:
+        mark = self.mark_near(seconds)
+        self.marker_menu_requested.emit(None if mark is None else mark.id, point, seconds)
+
     def _hover_moved(self, event) -> None:
         """The mouse moved over the canvas (``event`` is the proxy's ``(scene position,)``)."""
         self._show_hover(event[0])
@@ -1105,6 +1277,9 @@ class GraphPanel(QWidget):
 
     def hover_at(self, scene_pos) -> str | None:
         """The tooltip text for a mouse at ``scene_pos``, or ``None`` outside every lane."""
+        if self._order and self._bar.sceneBoundingRect().contains(scene_pos):
+            mark = self.mark_near(self._bar.seconds_at(self._bar.mapFromScene(scene_pos).x()))
+            return None if mark is None else mark.tooltip
         view = self._lane_at(scene_pos)
         if view is None:
             return None

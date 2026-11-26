@@ -187,7 +187,7 @@ def test_expanding_a_row_lists_its_signals_and_follows_the_cursor(window, log_fi
     assert window.graph.cursor_time[0] == pytest.approx(0.19)
 
     window.expand_trace(True)
-    assert model.is_expanded(0)
+    wait_until(lambda: model.is_expanded(0))
     window.expand_trace(False)
     assert not model.is_expanded(0) and model.rowCount() == 3
 
@@ -802,35 +802,34 @@ def test_lane_is_labelled_inside_the_lane_with_the_full_name_as_tooltip(window, 
     assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
 
 
-def test_expand_all_asks_before_decoding_a_huge_trace(window, log_files, monkeypatch):
-    """Every expanded row is decoded, so a big trace needs a yes first."""
-    from PySide6.QtWidgets import QMessageBox
-
-    from can_toolbox.ui.logview import window as window_module
+def test_expand_all_counts_signals_in_the_background(window, log_files, monkeypatch):
+    """No question and no decoding of every frame: a worker counts, the rows on screen decode when drawn."""
+    from can_toolbox.canlog import database as database_module
 
     _load(window, log_files[0])
-    monkeypatch.setattr(window_module, "EXPAND_CONFIRM_ROWS", 2)
-    asked = []
-
-    def answer(_parent, title, text, *_args, **_kwargs):
-        asked.append((title, text))
-        return QMessageBox.StandardButton.No
-
-    monkeypatch.setattr(window_module.QMessageBox, "question", answer)
+    decoded = []
+    real = database_module.decode_frame
+    monkeypatch.setattr(database_module, "decode_frame", lambda codec, data: decoded.append(1) or real(codec, data))
     window.expand_trace(True)
-    assert asked and "3" in asked[0][1]
+    wait_until(lambda: window.model.is_expanded(0))
+    assert window.expand_worker is None and not window.model.is_expanded(1)  # the error frame has no signals
+    assert "signal rows" in window.status_label.text()
+    assert len(decoded) < 10  # one per class of frame, not per frame
+
+    # Collapse All cancels a count that has not finished.
+    window.expand_trace(True)
+    assert window.expand_worker is not None
+    window.expand_trace(False)
+    assert window.expand_worker is None
+    wait_until(lambda: not window._retired)
     assert not window.model.is_expanded(0)
-
-    monkeypatch.setattr(window_module.QMessageBox, "question",
-                        lambda *args, **kwargs: QMessageBox.StandardButton.Yes)
-    window.expand_trace(True)
-    assert window.model.is_expanded(0) and not window.model.is_expanded(1)  # the error frame has no signals
 
 
 def test_the_filter_bar_can_expand_and_collapse_the_trace(window, log_files):
     _load(window, log_files[0])
     window.filters.expand_button.click()
-    assert window.model.is_expanded(0) and window.model.rowCount() == 5
+    wait_until(lambda: window.model.is_expanded(0))
+    assert window.model.rowCount() == 5
     window.filters.collapse_button.click()
     assert not window.model.is_expanded(0) and window.model.rowCount() == 3
 
@@ -931,7 +930,7 @@ def test_workspace_restores_every_log(window, log_files, tmp_path, legacy, app):
 
     data = json.loads(saved.read_text(encoding="utf-8"))
     sources = data["measurement"]["sources"]
-    assert data["version"] == 6 and [source["enabled"] for source in sources] == [True, False]
+    assert data["version"] == 7 and [source["enabled"] for source in sources] == [True, False]
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1512,7 +1511,8 @@ def test_chronological_rows_expand_into_their_signals(window, log_files):
     assert model.rowCount() == 81 and not model.is_expanded(0)
     window.filters.expand_button.click()
     # Every Engine frame has two signals; the other frames have none.
-    assert model.rowCount() == 81 + 2 * 40 and model.is_expanded(78)
+    wait_until(lambda: model.rowCount() == 81 + 2 * 40)
+    assert model.is_expanded(78)
 
 
 def test_chronological_find_looks_at_every_frame(window, log_files):
@@ -1603,7 +1603,7 @@ def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path
     window.save_workspace(tmp_path / "chrono.json")
     saved = tmp_path / "chrono.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 6 and data["trace"]["mode"] == "chronological"
+    assert data["version"] == 7 and data["trace"]["mode"] == "chronological"
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:

@@ -95,7 +95,8 @@ def test_hand_built_object_layouts_match_python_can(tmp_path, compress, containe
     path = bf.write_blf(tmp_path / "objects.blf", objects, container_size=container_size, compress=compress)
     table, info = read_blf(path)
     assert_matches_python_can(table, _python_can(path))
-    assert info.skipped_objects == {65: 1, 96: 1}
+    assert info.skipped_objects == {65: 1}
+    assert len(info.markers) == 1
     assert info.application_version == (1, 2, 3)
     assert table.data(2) == b""
     assert table.data(4) == bytes(range(5)) + b"\0" * 11

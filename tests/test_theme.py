@@ -87,9 +87,21 @@ def test_curves_and_cursors_stand_out_on_the_plot(theme):
     for index, color in enumerate(theme.curves):
         ratio = contrast(color, theme.plot_bg)
         assert ratio >= 3.0, f"{theme.name}: curve {index} ({color}) is {ratio:.2f}:1 on the plot"
-    for token in ("cursor_primary", "cursor_secondary"):
+    for token in ("cursor_primary", "cursor_secondary", "marker"):
         ratio = contrast(getattr(theme, token), theme.plot_bg)
         assert ratio >= 3.0, f"{theme.name}: {token} is {ratio:.2f}:1 on the plot"
+
+
+@pytest.mark.parametrize("theme", [app_theme.LIGHT, app_theme.DARK], ids=lambda t: t.name)
+def test_marker_rows_keep_the_trace_text_readable(theme):
+    ratio = contrast(theme.text, theme.marker_row)
+    assert ratio >= 4.5, f"{theme.name}: text is {ratio:.2f}:1 on a marker row"
+
+
+@pytest.mark.parametrize("theme", [app_theme.LIGHT, app_theme.DARK], ids=lambda t: t.name)
+def test_changed_bytes_keep_the_trace_text_readable(theme):
+    ratio = contrast(theme.text, theme.diff_bg)
+    assert ratio >= 4.5, f"{theme.name}: text is {ratio:.2f}:1 on a changed byte"
 
 
 @pytest.mark.parametrize("theme", [app_theme.LIGHT, app_theme.DARK], ids=lambda t: t.name)

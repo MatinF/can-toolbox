@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from can_toolbox.canlog.blf import CancelCallback, ProgressCallback, ReadCancelled, read_blf
+from can_toolbox.canlog.markers import Marker
 from can_toolbox.canlog.table import (
     FLAG_BRS,
     FLAG_ERROR,
@@ -98,6 +99,8 @@ class LogFile:
     channel_counts: dict[int, int] = field(default_factory=dict)
     # The channels kept in ``frames``; ``None`` when every channel was loaded.
     channels: frozenset[int] | None = None
+    # Global markers of the whole file (whichever channels were loaded), sorted by time.
+    markers: tuple[Marker, ...] = ()
 
     def loaded_channels(self) -> list[int]:
         """Channels present in the file that ``frames`` holds, in order."""
@@ -117,12 +120,12 @@ def open_log(
     if suffix not in SUPPORTED_SUFFIXES:
         raise ValueError(f"Unsupported log format {path.suffix!r}; expected one of {', '.join(SUPPORTED_SUFFIXES)}")
     channels = None if channels is None else frozenset(int(number) for number in channels)
-    frames, format_name, warnings, counts = _read(path, suffix, progress, cancel, channels)
-    return LogFile(path, frames, format_name, warnings, counts, channels)
+    frames, format_name, warnings, counts, markers = _read(path, suffix, progress, cancel, channels)
+    return LogFile(path, frames, format_name, warnings, counts, channels, markers)
 
 
 def _read(path, suffix, progress, cancel, channels):
-    """Frames (only ``channels``), format name, warnings and per-channel counts of the whole file."""
+    """Frames (only ``channels``), format name, warnings, per-channel counts and markers of the whole file."""
     if suffix == ".blf":
         counts: dict[int, int] = {}
 
@@ -136,7 +139,8 @@ def _read(path, suffix, progress, cancel, channels):
             warnings.append(f"Skipped non-CAN objects: {info.skipped_summary()}")
         if info.trailing_bytes:
             warnings.append(f"Ignored {info.trailing_bytes} bytes of an incomplete last object")
-        return frames, "BLF", tuple(warnings), dict(sorted(counts.items()))
+        markers = tuple(sorted(info.markers, key=lambda marker: marker.time_ns))
+        return frames, "BLF", tuple(warnings), dict(sorted(counts.items())), markers
     if suffix == ".csv":
         from can_toolbox.canlog.csv_log import is_python_can_csv, read_csv
 
@@ -153,7 +157,7 @@ def _read(path, suffix, progress, cancel, channels):
     counts = channel_counts(frames.channel)
     if channels is not None:
         frames = frames.take(np.isin(frames.channel, np.asarray(sorted(channels), np.int64)))
-    return frames, format_name, (), counts
+    return frames, format_name, (), counts, ()
 
 
 def frames_from_messages(messages, start_time: float | None = None) -> FrameTable:

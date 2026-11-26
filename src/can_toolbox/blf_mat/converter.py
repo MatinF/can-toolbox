@@ -679,8 +679,8 @@ def build_decode_requests(
 
 def warn_skipped_objects(info: Any) -> None:
     """Name BLF content that MAT output cannot carry, such as markers or LIN frames."""
-    if info.skipped_objects:
-        log(f"  [INFO] Not exported (non-CAN BLF objects): {info.skipped_summary()}")
+    if info.skipped_objects or getattr(info, "markers", ()):
+        log(f"  [INFO] Not exported (non-CAN BLF objects): {info.not_converted_summary()}")
     if info.trailing_bytes:
         log(f"  [WARN] Ignored {info.trailing_bytes} bytes of an incomplete last BLF object")
 

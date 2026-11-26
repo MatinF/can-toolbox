@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair, validate_sets
+from can_toolbox.canlog.events import MAX_PINS, EventKey
+from can_toolbox.canlog.markers import MAX_MARKERS, Marker, MarkerSet
 from can_toolbox.canlog.refs import SignalRef
 
 SUFFIX = ".cantoolbox.json"
@@ -21,7 +24,9 @@ FORMAT = "can-toolbox-workspace"
 # 6: a measurement: sources (enabled, offset, channel mapping, channels), merge mode, mapping sets.
 #    It replaces "log", "logs", "active" and "channels"; older files read as a measurement whose
 #    active log is the only enabled source.
-VERSION = 6
+# 7: markers, pinned events and the trace reference (phase A); signal condition, lane layout and Y
+#    ranges (phase B); bus bitrates (phase C). Files without these blocks open with none.
+VERSION = 7
 TRACE_MODES = ("chronological", "fixed")
 # The values of ``measurement.MergeMode`` (that module needs the engine stack, this one must not).
 MERGE_MODES = ("date_time", "timestamp_only")
@@ -94,6 +99,12 @@ class Workspace:
     display: TraceDisplay = TraceDisplay()
     # Whether the trace filter text is a regular expression (files before this had none: plain text).
     filter_regex: bool = False
+    # The user's markers (markers read from a log are read from the file again, never saved).
+    markers: MarkerSet = MarkerSet()
+    # Frames pinned above the trace, in the order they were pinned (at most MAX_PINS).
+    pins: tuple[EventKey, ...] = ()
+    # The frame the trace compares Time and Data with (``time == "reference"`` shows Δt to it).
+    reference: EventKey | None = None
     # Remarks made while reading the file (not part of the workspace itself); the window shows them.
     notes: tuple[str, ...] = field(default=(), compare=False)
 
@@ -150,6 +161,80 @@ def _read_mapping_set(item: dict) -> ChannelMapSet:
     return ChannelMapSet(name, pairs)
 
 
+def _markers_data(markers: MarkerSet) -> dict:
+    return {
+        "start_time": markers.start_time,
+        "items": [
+            {
+                "time_ns": marker.time_ns, "name": marker.name, "color": marker.color,
+                "comment": marker.comment, "group": marker.group, "locked": marker.locked,
+                "visible": marker.visible,
+            }
+            for marker in markers.user()
+        ],
+    }
+
+
+def _read_markers(block) -> MarkerSet:
+    """Version 7: the ``markers`` block; ids are numbered in file order."""
+    if not isinstance(block, dict):
+        raise TypeError("the markers must be an object")
+    start_time = block.get("start_time", 0.0)
+    if isinstance(start_time, bool) or not isinstance(start_time, (int, float)):
+        raise TypeError("the marker start time is not a number")
+    if not math.isfinite(start_time) or start_time < 0:
+        raise ValueError("the marker start time must be zero or more")
+    items = block.get("items", [])
+    if not isinstance(items, list):
+        raise TypeError("the marker list must be an array")
+    if len(items) > MAX_MARKERS:
+        raise ValueError(f"more than {MAX_MARKERS} markers")
+    found = []
+    for number, item in enumerate(items, 1):
+        if not isinstance(item, dict):
+            raise TypeError("a marker must be an object")
+        time_ns = item["time_ns"]
+        if isinstance(time_ns, bool) or not isinstance(time_ns, int):
+            raise TypeError("a marker time must be a whole number of nanoseconds")
+        color = item.get("color")
+        found.append(Marker(
+            id=number, time_ns=time_ns, name=str(item.get("name", "")), color=None if color is None else str(color),
+            comment=str(item.get("comment", "")), group=str(item.get("group", "")),
+            locked=bool(item.get("locked", False)), visible=bool(item.get("visible", True)),
+        ))
+    return MarkerSet(tuple(found), float(start_time))
+
+
+def _pins_data(pins: tuple[EventKey, ...], base: Path) -> list[dict]:
+    return [{"source": _portable(pin.source, base), "channel": pin.channel, "key": pin.key, "time_ns": pin.time_ns}
+            for pin in pins]
+
+
+def _whole_number(value, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{what} must be a whole number")
+    return value
+
+
+def _read_pins(items, base: Path) -> tuple[EventKey, ...]:
+    """The ``trace.pins`` list of version 7; a file without it has no pins."""
+    if not isinstance(items, list):
+        raise TypeError("the pinned events must be an array")
+    if len(items) > MAX_PINS:
+        raise ValueError(f"more than {MAX_PINS} pinned events")
+    pins = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise TypeError("a pinned event must be an object")
+        pins.append(EventKey(
+            source=_resolve(str(item.get("source", "")), base),
+            channel=_whole_number(item["channel"], "a pinned channel"),
+            key=_whole_number(item["key"], "a pinned message key"),
+            time_ns=_whole_number(item["time_ns"], "a pinned time"),
+        ))
+    return tuple(pins)
+
+
 def save_workspace(path: Path, workspace: Workspace) -> Path:
     path = Path(path)
     base = path.resolve().parent
@@ -179,12 +264,15 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
             "errors": workspace.errors,
             "mode": workspace.mode,
             "time": workspace.time,
+            "pins": _pins_data(workspace.pins, base),
+            "reference": _pins_data((workspace.reference,), base)[0] if workspace.reference else None,
             "display": {
                 "id": "hex" if workspace.display.id_hex else "dec",
                 "data": "hex" if workspace.display.data_hex else "dec",
                 "values": "symbolic" if workspace.display.symbolic else "numeric",
             },
         },
+        "markers": _markers_data(workspace.markers),
         "graph": {
             "groups": [
                 {
@@ -324,6 +412,10 @@ def load_workspace(path: Path) -> Workspace:
             measure=bool(graph.get("measure", False)),
             plot_mode=bool(graph.get("plot_mode", False)),
             display=display,
+            markers=_read_markers(data["markers"]) if int(data.get("version", 0)) >= 7 and "markers" in data
+            else MarkerSet(),
+            pins=_read_pins(trace["pins"], base) if "pins" in trace else (),
+            reference=_read_pins([trace["reference"]], base)[0] if trace.get("reference") is not None else None,
             notes=notes,
         )
     except (KeyError, TypeError, ValueError) as exc:

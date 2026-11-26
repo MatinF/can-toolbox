@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import enum
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +20,7 @@ import numpy as np
 from can_toolbox.canlog.blf import ReadCancelled
 from can_toolbox.canlog.channel_map import ChannelMapSet
 from can_toolbox.canlog.jit import njit
+from can_toolbox.canlog.markers import Marker
 from can_toolbox.canlog.reader import LogFile
 from can_toolbox.canlog.table import FrameTable
 
@@ -127,6 +128,18 @@ class MeasuredLog:
     issues: tuple[SourceIssue, ...] = ()
     # Merged sources whose frames overlap in time on the same channel (channel 0 is no bus), sorted.
     overlaps: tuple[Overlap, ...] = ()
+    # Global markers of the members, on this table's time base (shifted like the frames), sorted by
+    # (time_ns, source, id); ``source`` is the index into measurement.sources.
+    markers: tuple[Marker, ...] = ()
+    # Parallel to ``members``: nanoseconds added to each member's time stamps (date/time shift plus offset).
+    shifts: tuple[int, ...] = ()
+
+    def shift_of(self, source: int) -> int:
+        """Nanoseconds added to the time stamps of member ``source``; ValueError when it is not a member."""
+        try:
+            return self.shifts[self.members.index(source)]
+        except ValueError:
+            raise ValueError(f"Source {source} is not part of this measurement build") from None
 
     def source_index(self) -> np.ndarray:
         """``source`` as an array in every case (``members[0]`` repeated when ``source`` is None)."""
@@ -176,7 +189,10 @@ class Measurement:
         table = source.frames()
         if source.offset_ns:
             table = _replace(table, time_ns=table.time_ns + np.int64(source.offset_ns))
-        return MeasuredLog(table, self, (index,), None, tuple(source.log.warnings) + source.merge_warnings(), issues)
+        return MeasuredLog(
+            table, self, (index,), None, tuple(source.log.warnings) + source.merge_warnings(), issues,
+            markers=_shifted_markers(((index, source.offset_ns),), self), shifts=(source.offset_ns,),
+        )
 
     def _build_merged(self, members: tuple[int, ...], issues: tuple[SourceIssue, ...],
                       cancel: CancelCallback | None) -> MeasuredLog:
@@ -215,7 +231,21 @@ class Measurement:
         warnings = tuple(f"{Path(self.sources[index].path).name}: {warning}"
                          for index in members
                          for warning in (*self.sources[index].log.warnings, *self.sources[index].merge_warnings()))
-        return MeasuredLog(joined, self, members, source_column, warnings, issues, _overlaps(members, spans))
+        moved_by = tuple(shift + self.sources[index].offset_ns for index, shift in zip(members, shifts))
+        return MeasuredLog(
+            joined, self, members, source_column, warnings, issues, _overlaps(members, spans),
+            markers=_shifted_markers(tuple(zip(members, moved_by)), self), shifts=moved_by,
+        )
+
+
+def _shifted_markers(members: tuple[tuple[int, int], ...], measurement: Measurement) -> tuple[Marker, ...]:
+    """The members' log markers moved by their shifts, tagged with their source index."""
+    found = [
+        replace(marker, time_ns=marker.time_ns + shift, source=index)
+        for index, shift in members
+        for marker in measurement.sources[index].log.markers
+    ]
+    return tuple(sorted(found, key=lambda marker: (marker.time_ns, marker.source, marker.id)))
 
 
 def _channel_spans(table: FrameTable) -> dict[int, tuple[int, int]]:

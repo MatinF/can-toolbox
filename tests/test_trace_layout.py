@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 
 from can_toolbox.ui.logview import trace_layout
-from can_toolbox.ui.logview.trace_layout import TraceLayout
+from can_toolbox.ui.logview.trace_layout import MARKER_ROW, TraceLayout
 
 
 class Reference:
@@ -306,3 +306,97 @@ def test_positions_of_matches_locate_for_every_row():
     rows = np.arange(layout.row_count())
     assert layout.positions_of(rows).tolist() == [layout.locate(int(row))[0] for row in rows]
     assert layout.positions_of(np.zeros(0, np.int64)).tolist() == []
+
+
+class MarkedReference(Reference):
+    """The reference with markers: marker k is one row right before the frame row of ``anchors[k]``."""
+
+    def __init__(self, top_count: int) -> None:
+        super().__init__(top_count)
+        self.anchors: list[int] = []
+
+    def flat(self) -> list[tuple[int, int]]:
+        rows: list[tuple[int, int]] = []
+        for position in range(self.top_count + 1):
+            rows.extend((anchor, MARKER_ROW) for anchor in self.anchors if anchor == position)
+            if position < self.top_count:
+                rows.append((position, -1))
+                rows.extend((position, child) for child in range(self.expanded.get(position, 0)))
+        return rows
+
+    def marker_rows(self) -> list[int]:
+        return [row for row, (_, child) in enumerate(self.flat()) if child == MARKER_ROW]
+
+
+def assert_same_with_markers(layout: TraceLayout, ref: MarkedReference) -> None:
+    flat = ref.flat()
+    marker_rows = ref.marker_rows()
+    assert layout.row_count() == len(flat)
+    assert layout.marker_count() == len(ref.anchors)
+    for row, expected in enumerate(flat):
+        assert layout.locate(row) == expected, row
+        assert layout.marker_index(row) == (marker_rows.index(row) if row in marker_rows else -1)
+        if expected[1] == -1:
+            assert layout.row_of(expected[0]) == row
+    for marker, row in enumerate(marker_rows):
+        assert layout.marker_row(marker) == row
+    positions = layout.positions_of(np.arange(len(flat)))
+    assert positions.tolist() == [-1 if child == MARKER_ROW else position for position, child in flat]
+
+
+def test_random_operations_with_markers_match_the_reference():
+    rng = random.Random(20261126)
+    for top_count in (0, 1, 2, 7, 40, 120):
+        layout = TraceLayout(top_count)
+        ref = MarkedReference(top_count)
+        for _ in range(250):
+            action = rng.random()
+            position = rng.randrange(top_count) if top_count else 0
+            if action < 0.25 and top_count:
+                count = rng.choice([0, 1, 2, 5])
+                assert layout.expand(position, count) == ref.expand(position, count)
+            elif action < 0.45 and top_count:
+                assert layout.collapse(position) == ref.collapse(position)
+            elif action < 0.5 and top_count:
+                counts = np.array([rng.choice([0, 0, 1, 3]) for _ in range(top_count)], dtype=np.int64)
+                layout.expand_all(counts)
+                ref.expand_all(counts)
+            elif action < 0.55:
+                layout.reset(top_count)
+                ref = MarkedReference(top_count)
+            else:
+                ref.anchors = sorted(rng.choice([0, top_count, rng.randrange(top_count + 1)])
+                                     for _ in range(rng.choice([0, 1, 3, 3, 9])))
+                layout.set_markers(np.array(ref.anchors, dtype=np.int64))
+            assert_same_with_markers(layout, ref)
+
+
+def test_markers_survive_expanding_and_go_with_reset():
+    layout = TraceLayout(4)
+    layout.set_markers(np.array([0, 2, 2, 4]))
+    assert [layout.marker_row(k) for k in range(4)] == [0, 3, 4, 7]
+    assert layout.expand(1, 3) == (3, 5)  # the frame is row 2; its signals come before the marker at 2
+    assert [layout.marker_row(k) for k in range(4)] == [0, 6, 7, 10]
+    assert layout.locate(6) == (2, MARKER_ROW) and layout.locate(5) == (1, 2)
+    assert layout.collapse(1) == (3, 5)
+    layout.reset(4)
+    assert layout.marker_count() == 0 and layout.row_count() == 4
+
+
+def test_marker_validation():
+    layout = TraceLayout(3)
+    with pytest.raises(ValueError):
+        layout.set_markers(np.array([2, 1]))
+    with pytest.raises(ValueError):
+        layout.set_markers(np.array([-1]))
+    with pytest.raises(ValueError):
+        layout.set_markers(np.array([4]))
+    layout.set_markers(np.array([0, 3]))  # before everything and after everything
+    assert layout.row_count() == 5 and layout.locate(4) == (3, MARKER_ROW)
+    with pytest.raises(IndexError):
+        layout.marker_row(2)
+    with pytest.raises(IndexError):
+        layout.marker_index(5)
+    empty = TraceLayout(0)
+    empty.set_markers(np.array([0, 0]))
+    assert empty.row_count() == 2 and empty.locate(1) == (0, MARKER_ROW)

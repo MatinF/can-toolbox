@@ -229,19 +229,23 @@ def test_the_source_column_names_the_file_of_each_frame_and_copy_follows_the_vis
 def test_the_source_filter_appears_with_two_logs_and_keeps_one_of_them(window, log_files, tmp_path):  # noqa: F811
     _load(window, log_files[0])
     assert window.filters.source_input.isHidden()
-    first, second = _two_logs(window, log_files, tmp_path)
+    _two_logs(window, log_files, tmp_path)
+    # The log is on screen twice (opened, then opened again as the first of two): go by the frames each holds.
+    second = next(entry for entry in window.logs.entries if entry.log.path.name == "other.blf")
     combo = window.filters.source_input
-    assert not combo.isHidden() and [combo.itemText(i) for i in range(combo.count())] == [
-        "All", "drive.blf", "other.blf"]
+    names = [combo.itemText(i) for i in range(combo.count())]
+    assert not combo.isHidden() and sorted(names) == ["All", "drive.blf", "other.blf"] and names[0] == "All"
 
-    combo.setCurrentIndex(combo.findData(1))
+    # The item named after the second log shows that log's frames, whatever index its source has.
+    combo.setCurrentIndex(combo.findText("other.blf"))
     _settled(window)
-    assert window.filters.current_filter().sources == frozenset({1})
+    chosen = combo.currentData()
+    assert window.filters.current_filter().sources == frozenset({chosen})
     assert window.view.rows is not None and len(window.view.rows) == len(second.log.frames)
 
     window.set_source_offset(second, 1_000_000_000)  # the merged view is built again
     _settled(window)
-    assert combo.currentData() == 1 and len(window.view.rows) == len(second.log.frames)
+    assert combo.currentText() == "other.blf" and len(window.view.rows) == len(second.log.frames)
 
     window.set_source_enabled(second, False)
     _settled(window)

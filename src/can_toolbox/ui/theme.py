@@ -68,6 +68,12 @@ class Theme:
     plot_fg: str
     cursor_primary: str
     cursor_secondary: str
+    # Markers on the graph, unless a marker has a colour of its own.
+    marker: str
+    # The background of a marker row in the chronological trace; the trace's text stays readable on it.
+    marker_row: str
+    # The bytes of a frame that differ from the reference frame's, in the trace's Data column.
+    diff_bg: str
     grid_alpha: float
     curves: tuple[str, ...]
 
@@ -121,6 +127,9 @@ LIGHT = Theme(
     plot_fg="#1b1b1b",
     cursor_primary="#111111",
     cursor_secondary="#c25708",
+    marker="#8e24aa",
+    marker_row="#efdcf5",
+    diff_bg="#ffe08a",
     grid_alpha=0.18,
     curves=("#1d4ed8", "#dc2626", "#16a34a", "#9333ea", "#ea580c", "#0891b2", "#be185d", "#4d7c0f",
             "#7c3aed", "#b45309", "#0f766e", "#e11d48", "#2563eb", "#65a30d", "#c026d3", "#475569"),
@@ -172,6 +181,9 @@ DARK = Theme(
     plot_fg="#d4d4d4",
     cursor_primary="#f0f0f0",
     cursor_secondary="#e0a040",
+    marker="#d28cf0",
+    marker_row="#4a2b57",
+    diff_bg="#6e5300",
     grid_alpha=0.28,
     curves=("#60a5fa", "#f87171", "#4ade80", "#c084fc", "#fb923c", "#22d3ee", "#f472b6", "#a3e635",
             "#a78bfa", "#fbbf24", "#2dd4bf", "#fb7185", "#38bdf8", "#bef264", "#e879f9", "#aab6cc"),

@@ -310,6 +310,9 @@ class LogView:
         self.frames = log.frames
         # Per frame, the measurement source it came from; None for a plain log or a single source.
         self.sources: np.ndarray | None = getattr(log, "source", None)
+        # Without a source column every frame comes from the one member of the build (not always source 0).
+        members = getattr(log, "members", ())
+        self._sole_source = int(members[0]) if members else 0
         self.database = database or LogDatabase()
         times = self.frames.time_ns
         if len(times) < 2 or bool(np.all(times[1:] >= times[:-1])):
@@ -318,6 +321,8 @@ class LogView:
         else:
             self.order = np.argsort(times, kind="stable").astype(np.int64)
             self.row_times = times[self.order]
+        # The time of every frame in ``order``: ``row_times`` as built, before any filter (find_event looks here).
+        self.order_times = self.row_times
         self._pairs = pair_keys(self.frames)
         # Dense codes: pair_values[pair_codes[i]] == _pairs[i]; pair_values is sorted.
         self.pair_codes, self.pair_values = dense_pair_codes(self._pairs)
@@ -352,7 +357,7 @@ class LogView:
 
     def source_of(self, row: int) -> int:
         """Index (into the measurement's sources) of the source a frame-table row came from; 0 for a plain log."""
-        return 0 if self.sources is None else int(self.sources[row])
+        return self._sole_source if self.sources is None else int(self.sources[row])
 
     def find(self, query: FrameQuery, start: int, forward: bool = True, rows: np.ndarray | None = None,
              where: np.ndarray | None = None) -> int:

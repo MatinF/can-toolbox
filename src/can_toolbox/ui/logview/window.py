@@ -27,7 +27,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from can_toolbox.canlog.events import MAX_PINS, EventKey
+from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
+from can_toolbox.ui.logview.detail_panel import DetailPanel
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
     LOG_SUFFIXES,
@@ -40,6 +43,8 @@ from can_toolbox.ui.logview.dialogs import (
 from can_toolbox.ui.logview.export_dialog import ExportDialog
 from can_toolbox.ui.logview.log_set import LogEntry, LogSet
 from can_toolbox.ui.logview.logs_panel import LogsPanel
+from can_toolbox.ui.logview.marker_control import MarkerController
+from can_toolbox.ui.logview.markers_panel import MarkersPanel
 from can_toolbox.ui.logview.panels import (
     STATISTICS_COLUMNS,
     TRACE_COLUMNS_KEY,
@@ -51,23 +56,24 @@ from can_toolbox.ui.logview.panels import (
     fill_statistics,
     wrap_filter_bar,
 )
+from can_toolbox.ui.logview.pins import PinnedPanel
 from can_toolbox.ui.logview.signal_panel import SignalPanel
 from can_toolbox.ui.logview.signal_set import SignalSet
 from can_toolbox.ui.logview.tasks import Task, build_merged_view, decode_series, load_view, rebuild_view
 from can_toolbox.ui.logview.trace import COLUMNS, TraceModel
+from can_toolbox.ui.logview.trace_layout import MARKER_ROW
 from can_toolbox.ui.theme import icon as themed_icon
 from can_toolbox.ui.theme import manager as theme_manager
 from can_toolbox.ui.tool_windows import ToolWindow
 from can_toolbox.ui.widgets import TextBinder
 
 SETTINGS_PREFIX = "logview/"
+DETAIL_VISIBLE_KEY = "logview/trace/detail_visible"
 # 4: the main toolbar, the filter toolbar and the Signal Values dock are gone, so
 # an older saved layout must not be restored.
 STATE_VERSION = 4
 ZOOM_STEP = 1.6
 RECENT_LOGS = 8
-# Expanding more rows than this asks first: every one of them is decoded.
-EXPAND_CONFIRM_ROWS = 100_000
 # The largest offset the Logs panel accepts, in seconds (ten years).
 # "0" turns off compiling the log kernels after the window shows (tests set it).
 WARM_UP_ENV = "CAN_TOOLBOX_WARM_UP"
@@ -128,6 +134,8 @@ class LogViewerWindow(QMainWindow):
         self.last_export = None
         # Background decoding of the signal list: one worker at a time.
         self.decode_worker: Task | None = None
+        # Counts the signals of every frame for Expand All, off the GUI thread.
+        self.expand_worker: Task | None = None
         self._decode_queue: list = []
         self._decoding: set = set()
         self._fixed = None  # FixedIndex of the trace; only built in fixed position
@@ -208,6 +216,12 @@ class LogViewerWindow(QMainWindow):
         self.signal_panel = SignalPanel(self.signals, self._binder, self._settings)
         self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
+        self.markers_panel = MarkersPanel(self._binder)
+        self.pins: list[EventKey] = []
+        self.reference: EventKey | None = None
+        self.pinned_panel = PinnedPanel(self._binder)
+        self.detail_panel = DetailPanel(self._binder)
+        self.marker_control = MarkerController(self)
         self.logs_panel.notes = self.merge_entry_notes
         self.filters = FilterBar(self._binder, settings=self._settings)
         # Graphics is the work surface every dock arranges itself around. Without a
@@ -229,7 +243,19 @@ class LogViewerWindow(QMainWindow):
         trace_layout.setContentsMargins(0, 0, 0, 0)
         trace_layout.setSpacing(0)
         trace_layout.addWidget(wrap_filter_bar(self.filters))
-        trace_layout.addWidget(self.trace, 1)
+        # The pinned events sit above the trace and show only while something is pinned.
+        self.trace_splitter = QSplitter(Qt.Orientation.Vertical)
+        self.trace_splitter.setObjectName("traceSplitter")
+        self.trace_splitter.addWidget(self.pinned_panel)
+        self.trace_splitter.addWidget(self.trace)
+        self.trace_splitter.addWidget(self.detail_panel)
+        self.trace_splitter.setStretchFactor(0, 0)
+        self.trace_splitter.setStretchFactor(1, 1)
+        self.trace_splitter.setStretchFactor(2, 0)
+        self.trace_splitter.setCollapsible(1, False)
+        # The Detail view under the trace is off until the user turns it on.
+        self.detail_panel.setVisible(self._settings.value(DETAIL_VISIBLE_KEY, False, type=bool))
+        trace_layout.addWidget(self.trace_splitter, 1)
 
     def _build_actions(self) -> None:
         self.open_action = self._action("Open Log…", "Ctrl+O", icon="open")
@@ -263,6 +289,13 @@ class LogViewerWindow(QMainWindow):
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
         self.signal_browser_action = self._action("Signal Browser")
+        self.detail_action = self._action("Detail View", checkable=True)
+        self.new_marker_action = self._action("New Marker…", icon="marker")
+        # M works while the graph has the focus, so typing an m in a text field adds nothing.
+        self.add_marker_action = self._action("Add Marker at Cursor", "M")
+        self.add_marker_action.setShortcutContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
+        self.next_marker_action = self._action("Next Marker", "Alt+Right")
+        self.previous_marker_action = self._action("Previous Marker", "Alt+Left")
         self.graph_actions = (self.fit_action, self.fit_x_action, self.fit_y_action,
                               self.zoom_in_action, self.zoom_out_action,
                               self.cursor1_action, self.cursor2_action)
@@ -310,6 +343,8 @@ class LogViewerWindow(QMainWindow):
         self.trace_dock = self._dock("Trace", self.trace_panel, Qt.DockWidgetArea.BottomDockWidgetArea, "traceDock")
         self.logs_dock = self._dock("Logs", self.logs_panel,
                                     Qt.DockWidgetArea.BottomDockWidgetArea, "logsDock")
+        self.markers_dock = self._dock("Markers", self.markers_panel,
+                                       Qt.DockWidgetArea.BottomDockWidgetArea, "markersDock")
         self.statistics_dock = self._dock("Statistics", self.statistics,
                                           Qt.DockWidgetArea.BottomDockWidgetArea, "statisticsDock")
         self.info_dock = self._dock("Log Info", self.info, Qt.DockWidgetArea.BottomDockWidgetArea, "logInfoDock")
@@ -317,6 +352,8 @@ class LogViewerWindow(QMainWindow):
             self.splitDockWidget(self.trace_dock, dock, Qt.Orientation.Horizontal)
         # Logs shares the trace's corner as a tab, the way a second trace would.
         self.tabifyDockWidget(self.trace_dock, self.logs_dock)
+        self.tabifyDockWidget(self.logs_dock, self.markers_dock)
+        self.markers_dock.hide()
         self.trace_dock.raise_()
         # A minimal first screen: toolbar, Graphics and Trace. Everything else is
         # one click away in View, or from the trace's own context menu.
@@ -387,17 +424,23 @@ class LogViewerWindow(QMainWindow):
         self.view_menu = self.menuBar().addMenu("")
         self._binder.bind(self.view_menu.setTitle, "View")
         for dock, key in ((self.trace_dock, "Trace"), (self.logs_dock, "Logs"),
+                          (self.markers_dock, "Markers"),
                           (self.statistics_dock, "Statistics"), (self.info_dock, "Log Info")):
             action = dock.toggleViewAction()
             self._binder.bind(action.setText, key)
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.signal_browser_action)
+        self.view_menu.addAction(self.detail_action)
         self.view_menu.addSeparator()
         for action in self.graph_actions:
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.cursor_mode_one_action)
         self.view_menu.addAction(self.cursor_mode_two_action)
         self.view_menu.addAction(self.go_to_time_action)
+        self.view_menu.addSeparator()
+        for action in (self.new_marker_action, self.add_marker_action, self.next_marker_action,
+                       self.previous_marker_action):
+            self.view_menu.addAction(action)
         self.view_menu.addSeparator()
         self._build_display_menu()
         self.view_menu.addMenu(self.display_menu)
@@ -444,6 +487,8 @@ class LogViewerWindow(QMainWindow):
     def _set_display(self, display: TraceDisplay) -> None:
         """Show IDs, data and values this way, and tick the menu to match."""
         self.model.set_display(display)
+        self.pinned_panel.model.set_display(display)
+        self._refresh_detail()
         for (field, value), action in self._display_actions.items():
             action.setChecked(getattr(display, field) == value)
 
@@ -489,6 +534,12 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.close_requested.connect(self.close_logs)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
         self.trace.selectionModel().currentRowChanged.connect(self._trace_moved)
+        self.detail_action.setChecked(not self.detail_panel.isHidden())
+        self.detail_action.toggled.connect(self.set_detail_visible)
+        self.trace.selectionModel().currentRowChanged.connect(lambda *_: self._refresh_detail())
+        self.model.dataChanged.connect(lambda *_: self._refresh_detail())
+        self.model.modelReset.connect(self._refresh_detail)
+        self.model.layoutChanged.connect(lambda *_: self._refresh_detail())
         self.statistics_dock.visibilityChanged.connect(lambda _visible: self._refresh_statistics())
         self.signal_browser.plot_requested.connect(self.plot_signal)
         self.signal_browser.add_selected.connect(self._plot_selected)
@@ -515,10 +566,194 @@ class LogViewerWindow(QMainWindow):
         self.cursor_mode_one_action.triggered.connect(lambda: self.set_cursor_mode("one"))
         self.cursor_mode_two_action.triggered.connect(lambda: self.set_cursor_mode("two"))
         self.go_to_time_action.triggered.connect(self._choose_go_to_time)
+        self._wire_markers()
+        self._wire_pins()
         self.statistics_action.triggered.connect(lambda: self.open_panel(self.statistics_dock))
         self.info_action.triggered.connect(lambda: self.open_panel(self.info_dock))
         self.signal_search_action.triggered.connect(self._open_signal_search)
         theme_manager.changed.connect(self._theme_changed)  # a bound method: dropped with the window
+
+    def _wire_markers(self) -> None:
+        control, panel = self.marker_control, self.markers_panel
+        self.graph.addAction(self.add_marker_action)
+        self.new_marker_action.triggered.connect(lambda: control.new_dialog())
+        self.add_marker_action.triggered.connect(control.add_at_cursor)
+        self.next_marker_action.triggered.connect(lambda: control.step(True))
+        self.previous_marker_action.triggered.connect(lambda: control.step(False))
+        self.graph.marker_add_requested.connect(control.add_at)
+        self.graph.marker_moved.connect(control.moved)
+        self.graph.marker_move_refused.connect(control.refused)
+        self.graph.marker_menu_requested.connect(control.show_menu)
+        panel.go_to_requested.connect(control.go_to)
+        panel.edit_requested.connect(control.edit_dialog)
+        panel.delete_requested.connect(control.delete)
+        panel.visible_requested.connect(control.set_visible)
+        panel.measure_requested.connect(control.measure)
+        panel.new_requested.connect(lambda: control.new_dialog())
+        panel.delete_all_requested.connect(control.delete_all)
+        panel.show_all_requested.connect(control.show_all)
+
+    def _wire_pins(self) -> None:
+        panel = self.pinned_panel
+        panel.jump_requested.connect(self.jump_to_pinned)
+        panel.unpin_requested.connect(self.unpin)
+        panel.unpin_all_requested.connect(self.unpin_all)
+        self.trace.reference_clear_requested.connect(self.clear_reference)
+        panel.trace.reference_clear_requested.connect(self.clear_reference)
+
+    # -- the reference frame -------------------------------------------------------
+
+    def set_reference_at(self, index) -> None:
+        """Make the frame of a trace row the reference: Time can read Δt to it, Data shows what changed."""
+        from can_toolbox.canlog.events import event_key
+
+        if self.view is None or not index.isValid():
+            return
+        position = self.model.frame_position(index)
+        if position is None or not self.model.is_present(position):
+            return
+        self.reference = event_key(self.view, self.model.frame_row(position))
+        self._refresh_reference()
+
+    def clear_reference(self) -> None:
+        if self.reference is not None:
+            self.reference = None
+            self._refresh_reference()
+
+    def _refresh_reference(self, restoring: bool = False) -> None:
+        """Find the reference frame in the view on screen. Without it Δt is unavailable, and times go back to relative."""
+        from can_toolbox.canlog.events import find_event
+
+        view = self.view
+        row = find_event(view, self.reference) if view is not None and self.reference is not None else None
+        self.model.set_reference(row)
+        self.pinned_panel.model.set_reference(row)
+        self.filters.set_reference_available(row is not None)
+        # While a workspace loads, the frame may sit in a log that is not read yet: judge it once all are.
+        waiting = self._pending_workspace is not None and not restoring
+        if view is not None and row is None and not waiting and self.filters.time_mode() == "reference":
+            self.filters.restore_display_modes(self.filters.mode(), "relative")
+            self._apply_time_mode()
+            message = "The reference frame is not in this view; times are relative again."
+            self._add_session_note("[!] " + self._tr(message))  # the status line is soon replaced by the load status
+            self._set_status(message)
+
+    # -- pinned events -------------------------------------------------------------
+
+    def pin_selection(self) -> None:
+        """Pin the frames selected in the trace (a signal row stands for its frame)."""
+        from can_toolbox.canlog.events import event_key
+
+        if self.view is None:
+            return
+        rows = self.model.frame_rows_at(self.trace.selected_rows())
+        added = 0
+        for row in rows.tolist():
+            key = event_key(self.view, row)
+            if key in self.pins:
+                continue
+            if len(self.pins) >= MAX_PINS:
+                self._set_status("At most {limit} events can be pinned.", limit=MAX_PINS)
+                break
+            self.pins.append(key)
+            added += 1
+        if added:
+            self._refresh_pins()
+
+    def unpin_selection(self) -> None:
+        """Unpin the selected trace frames that are pinned."""
+        if self.view is None:
+            return
+        self.unpin(self._pinned_in(self.model.frame_rows_at(self.trace.selected_rows())))
+
+    def _pinned_in(self, frames) -> list[int]:
+        """Numbers of the pins that name one of ``frames`` (rows of the frame table).
+
+        Looks each pin up instead of keying every frame, so a selection of millions costs the pins only.
+        """
+        from can_toolbox.canlog.events import find_event
+
+        selected = set(frames.tolist())
+        return [number for number, pin in enumerate(self.pins) if find_event(self.view, pin) in selected]
+
+    def unpin(self, numbers) -> None:
+        drop = set(numbers)
+        if drop:
+            self.pins = [pin for number, pin in enumerate(self.pins) if number not in drop]
+            self._refresh_pins()
+
+    def unpin_all(self) -> None:
+        self.unpin(range(len(self.pins)))
+
+    def _refresh_pins(self) -> None:
+        """Find every pin in the view on screen and list the ones it holds; the panel hides when none is pinned."""
+        from can_toolbox.canlog.events import find_event
+
+        view = self.view
+        if view is None or not self.pins:
+            self.pinned_panel.set_pins(None, [], len(self.pins))
+            return
+        resolved = []
+        for number, pin in enumerate(self.pins):
+            row = find_event(view, pin)
+            if row is not None:
+                resolved.append((number, row))
+        self.pinned_panel.set_pins(view, resolved, len(self.pins) - len(resolved))
+        self._sync_pinned_trace()
+
+    def _sync_pinned_trace(self) -> None:
+        """The strip is a second trace: it shows the columns, display and times the trace shows."""
+        panel = self.pinned_panel
+        for column in range(len(COLUMNS)):
+            panel.trace.setColumnHidden(column, self.trace.isColumnHidden(column))
+            panel.trace.setColumnWidth(column, self.trace.columnWidth(column))
+        model = panel.model
+        model.source_names = self.model.source_names
+        model.headers = self.model.headers
+        model.set_time_digits(self.model.time_digits)
+        model.set_display(self.model.display)
+        model.set_time_mode(self.model.time_mode)
+        model.set_reference(self.model.reference_row)
+
+    def jump_to_pinned(self, row: int) -> None:
+        """A pinned frame was chosen: cursor 1 and the graph go there, and the trace selects it if it shows it."""
+        import numpy as np
+
+        view = self.view
+        if view is None:
+            return
+        time_ns = int(view.frames.time_ns[row])
+        seconds = (time_ns - view.origin_ns) / 1e9
+        if not self.cursor1_action.isChecked():
+            self.cursor1_action.setChecked(True)
+        self.graph.go_to(seconds)
+        self._cursor_moved(seconds)
+        self._update_signal_values()
+        if self.filters.mode() != "chronological":
+            return
+        position = int(np.searchsorted(view.row_times, time_ns, side="left"))
+        while position < len(view.rows) and int(view.row_times[position]) == time_ns:
+            if int(view.rows[position]) == row:
+                index = self.model.top_index(position)
+                self._syncing_trace = True
+                try:
+                    self.trace.setCurrentIndex(index)
+                    self.trace.scrollTo(index, QAbstractItemView.ScrollHint.PositionAtCenter)
+                finally:
+                    self._syncing_trace = False
+                return
+            position += 1
+        self._set_status("The pinned frame is hidden by the trace filter.")
+
+    @property
+    def markers(self) -> MarkerSet:
+        """The markers on the graph: the user's and the ones read from the log."""
+        return self.marker_control.markers
+
+    def markers_changed(self) -> None:
+        """The marker set changed: the trace shows the visible ones as rows in chronological mode."""
+        if self.view is not None and self.filters.mode() == "chronological":
+            self.model.set_markers(self.markers.visible())
 
     # -- the open logs -------------------------------------------------------------
 
@@ -553,11 +788,17 @@ class LogViewerWindow(QMainWindow):
         self.filters.update_language()
         self.model.headers = [tr(column) for column in COLUMNS]
         self.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(COLUMNS) - 1)
+        self.pinned_panel.model.headers = self.model.headers
+        self.pinned_panel.model.headerDataChanged.emit(Qt.Orientation.Horizontal, 0, len(COLUMNS) - 1)
+        self.pinned_panel.update_language()
+        self.detail_panel.update_language()
         self.statistics.setHorizontalHeaderLabels([tr(column) for column in STATISTICS_COLUMNS])
         self._update_file_label()
         self.graph.set_languages()
         self.signal_panel.update_language()
         self.signal_browser.update_language()
+        self.markers_panel.update_language()
+        self.marker_control.set_markers(self.marker_control.markers)
         key, parameters = self._status
         self._set_status(key, **parameters)
         self._update_extra_language()
@@ -569,14 +810,14 @@ class LogViewerWindow(QMainWindow):
 
     def stop_workers(self) -> None:
         for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, *self._retired):
+                       self.decode_worker, self.expand_worker, *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
         for worker in (self.worker, self.stats_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, *self._retired):
+                       self.decode_worker, self.expand_worker, *self._retired):
             if worker:
                 worker.wait(timeout_ms)
 
@@ -737,9 +978,32 @@ class LogViewerWindow(QMainWindow):
         index = self.trace.indexAt(point)
         menu = QMenu(self)
         tr = self._tr
+        marker = self.model.marker_at(index)
+        pin_action = unpin_action = reference_action = clear_reference_action = None
+        if self.view is not None and index.isValid() and marker is None:
+            from can_toolbox.canlog.events import event_key
+
+            frames = self.model.frame_rows_at(self.trace.selected_rows())
+            # More frames than pins can exist always include an unpinned one: no need to key them all.
+            pinned = set(self.pins)
+            if any(event_key(self.view, row) not in pinned for row in frames[:MAX_PINS + 1].tolist()):
+                pin_action = menu.addAction(tr("Pin"))
+            if self.pins and self._pinned_in(frames):
+                unpin_action = menu.addAction(tr("Unpin"))
+            if pin_action or unpin_action:
+                menu.addSeparator()
+            reference_action = menu.addAction(tr("Set as Reference"))
+            reference_action.setEnabled(frames.size > 0)
+            if self.reference is not None:
+                clear_reference_action = menu.addAction(tr("Clear Reference"))
+            menu.addSeparator()
+        edit_marker_action = menu.addAction(tr("Edit Marker…")) if marker is not None else None
+        if edit_marker_action is not None:
+            edit_marker_action.setEnabled(not marker.locked)
+            menu.addSeparator()
         plot_action = menu.addAction(tr("Plot signals of this message"))
         cursor_action = menu.addAction(tr("Set cursor here"))
-        plot_action.setEnabled(index.isValid() and self.source is not None)
+        plot_action.setEnabled(index.isValid() and self.source is not None and marker is None)
         cursor_action.setEnabled(index.isValid())
         menu.addSeparator()
         # Ctrl+C is the trace's own key: a window-wide shortcut would also take it from the text fields.
@@ -753,11 +1017,22 @@ class LogViewerWindow(QMainWindow):
         collapse_action = menu.addAction(tr("Collapse All"))
         menu.addSeparator()
         menu.addMenu(self.display_menu)
+        menu.addAction(self.detail_action)
         menu.addSeparator()
         for action in (self.statistics_action, self.info_action, self.signal_search_action):
             menu.addAction(action)
         chosen = menu.exec(self.trace.viewport().mapToGlobal(point))
-        if chosen is plot_action:
+        if chosen is not None and chosen is reference_action:
+            self.set_reference_at(index)
+        elif chosen is not None and chosen is clear_reference_action:
+            self.clear_reference()
+        elif chosen is not None and chosen is pin_action:
+            self.pin_selection()
+        elif chosen is not None and chosen is unpin_action:
+            self.unpin_selection()
+        elif chosen is edit_marker_action and chosen is not None:
+            self.marker_control.edit_dialog(marker.id)
+        elif chosen is plot_action:
             self._plot_message(index)
         elif chosen is cursor_action:
             self.cursor_to_frame(index)
@@ -800,24 +1075,108 @@ class LogViewerWindow(QMainWindow):
         self.export_log(self.logs.current, selection=frames)
 
     def expand_trace(self, expanded: bool) -> None:
-        """Expand or collapse every filtered frame; a huge trace asks first."""
+        """Expand or collapse every filtered frame.
+
+        Expanding counts the signals of every frame on a worker (one decode per kind of frame, not per
+        frame), so a long trace neither freezes the window nor asks first; the rows on screen decode as
+        they are drawn. Collapse All, a new filter or another Expand All cancels a count in progress.
+        """
         if self.view is None:
             return
-        rows = self.model.top_count()
-        if expanded and rows > EXPAND_CONFIRM_ROWS:
-            reply = QMessageBox.question(
-                self,
-                self._tr("Expand All"),
-                self._tr("Expanding {count} rows can take a while. Continue?", count=f"{rows:,}"),
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-                QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                return
-        if expanded:
-            self.model.expand_all()
-        else:
+        self._cancel_expand()
+        if not expanded:
             self.model.collapse_all()
+            self._show_current_row()
+            return
+        from can_toolbox.canlog.database import signal_counts
+
+        view, rows = self.view, self.model.rows
+        if rows is None:
+            return
+        self._set_status("Expanding {count} rows…", count=f"{len(rows):,}")
+        worker = Task(lambda task: signal_counts(view.frames, rows, view.database, task.cancelled.is_set))
+        worker.succeeded.connect(lambda counts: self._on_expanded(worker, view, rows, counts))
+        worker.failed.connect(lambda message: self._on_expand_failed(worker, message))
+        self.expand_worker = worker
+        worker.start()
+
+    def _cancel_expand(self) -> None:
+        """Stop a count in progress; the thread is kept alive until it ends."""
+        old = self.expand_worker
+        self.expand_worker = None
+        if old is not None and old.isRunning():
+            old.cancelled.set()
+            self._retired.append(old)
+            old.finished.connect(lambda: self._retired.remove(old) if old in self._retired else None)
+
+    def _on_expanded(self, worker, view, rows, counts) -> None:
+        # A new filter, reload or Collapse All happened meanwhile: the counts belong to rows no longer shown.
+        # Fixed mode keeps its positions (one per message) while the cursor moves other frames under them.
+        if worker is not self.expand_worker or self.view is not view or self.model.rows is None:
+            return
+        if self.model.rows is not rows and not (self._fixed is not None and len(self.model.rows) == len(rows)):
+            return
+        self._finish_expand(worker)
+        self.model.expand_all(counts, rows)
+        self._set_status("Expanded {count} signal rows.", count=f"{int(counts.sum()):,}")
+        self._show_current_row()
+
+    def _on_expand_failed(self, worker, message: str) -> None:
+        if worker is not self.expand_worker:
+            return
+        self._finish_expand(worker)
+        self._set_status("Cannot expand: {error}", error=message)
+
+    def _finish_expand(self, worker) -> None:
+        """The count is over; the thread may still be leaving run(), so it is kept until it has finished."""
+        self.expand_worker = None
+        if worker.isRunning():
+            self._retired.append(worker)
+            worker.finished.connect(lambda: self._retired.remove(worker) if worker in self._retired else None)
+
+    # -- the Detail view ------------------------------------------------------------
+
+    def set_detail_visible(self, visible: bool) -> None:
+        """Show or hide the Detail view under the trace; the choice is remembered."""
+        self.detail_panel.setVisible(visible)
+        self.detail_action.setChecked(visible)
+        self._settings.setValue(DETAIL_VISIBLE_KEY, visible)
+        if visible:
+            if self.trace_splitter.sizes()[2] < 80:
+                total = sum(self.trace_splitter.sizes())
+                sizes = self.trace_splitter.sizes()
+                sizes[2] = max(160, total // 3)
+                sizes[1] = max(total - sizes[0] - sizes[2], 80)
+                self.trace_splitter.setSizes(sizes)
+            self._refresh_detail()
+
+    def _refresh_detail(self) -> None:
+        """Show what the current trace row stands for: a frame with its signals, a marker, or nothing."""
+        panel = self.detail_panel
+        if panel.isHidden():
+            return
+        index = self.trace.currentIndex()
+        view = self.view
+        if view is None or self.model.rows is None or not index.isValid():
+            panel.clear()
+            return
+        marker = self.model.marker_at(index)
+        if marker is not None:
+            start = view.frames.start_time
+            panel.show_marker(marker, self.marker_control.seconds_of(marker.time_ns),
+                              start + marker.time_ns / 1e9 if start > 0 else None)
+            return
+        position = self.model.frame_position(index)
+        if position is None or not self.model.is_present(position):
+            panel.clear()  # fixed position: that message has not appeared at the cursor yet
+            return
+        from can_toolbox.canlog.detail import describe_frame
+
+        detail = describe_frame(view, self.model.frame_row(position))
+        names = self.model.source_names
+        panel.show_frame(detail, names[detail.source] if 0 <= detail.source < len(names) else "", self.model.display)
+
+    def _show_current_row(self) -> None:
         # The selection stays on its row; the rows around it moved, so bring it back into view.
         current = self.trace.currentIndex()
         if current.isValid():
@@ -830,7 +1189,10 @@ class LogViewerWindow(QMainWindow):
 
         if self.source is None or not index.isValid():
             return
-        row = self.model.frame_row(self.model.locate(index)[0])
+        position = self.model.frame_position(index)
+        if position is None:
+            return
+        row = self.model.frame_row(position)
         frames = self.view.frames
         key = int(frame_keys(frames.take([row]))[0])
         channel = int(frames.channel[row])
@@ -1364,6 +1726,9 @@ class LogViewerWindow(QMainWindow):
             self.model.set_rows(None, None)
             self.signal_browser.populate([])
             self._refresh_graph()
+            self.marker_control.refresh_view()
+            self._refresh_pins()
+            self._refresh_reference()
             self._update_file_label()
             self._update_merge_notice()
             self._set_controls_enabled()
@@ -1377,6 +1742,7 @@ class LogViewerWindow(QMainWindow):
             # A change of settings: the new view opens where the old one was looking.
             state.graph_state, self._inherited = self._inherited, None
         self._show_graph_state(state)
+        self.marker_control.refresh_view()
         self._loaded_summary = {"count": f"{len(view.frames):,}", "duration": f"{self.duration():.3f}"}
         if active is not None and active.is_channel_subset():
             self._loaded_summary["channels"] = active.channel_summary()
@@ -1387,6 +1753,10 @@ class LogViewerWindow(QMainWindow):
         self._reset_signals()
         self._update_file_label()
         self._update_merge_notice()
+        # Last, so what they report (a reference that is gone) is not overwritten by the load status.
+        self._refresh_pins()
+        self._refresh_reference()
+        self._refresh_detail()
 
     def _show_graph_state(self, entry) -> None:
         """Bounds of the log on the time axis, then what the graph showed for it last, or its end.
@@ -1545,11 +1915,17 @@ class LogViewerWindow(QMainWindow):
         import numpy as np
 
         self.filters.populate_channels([channel for channel in np.unique(self.view.frames.channel) if channel])
-        names = [entry.name for entry in self.logs.entries]
+        # Source indexes are those of the view's measurement: every open log in a merged view, but only
+        # the one log in a view built from a single log.
+        measurement = getattr(self.view.log, "measurement", None)
+        if measurement is not None:
+            paths = [str(source.path) for source in measurement.sources]
+        else:
+            paths = [entry.path for entry in self.logs.entries]
+        names = [Path(path).name for path in paths]
         self.model.source_names = names
         members = getattr(self.view.log, "members", ())
-        self.filters.populate_sources([(index, names[index], self.logs.entries[index].path)
-                                       for index in members if index < len(names)])
+        self.filters.populate_sources([(index, names[index], paths[index]) for index in members if index < len(names)])
 
     # -- trace columns -------------------------------------------------------------
 
@@ -1582,6 +1958,7 @@ class LogViewerWindow(QMainWindow):
 
     def set_trace_column_visible(self, column: int, visible: bool) -> None:
         self.trace.setColumnHidden(column, not visible)
+        self.pinned_panel.trace.setColumnHidden(column, not visible)
         hidden = [name for index, name in enumerate(COLUMNS) if self.trace.isColumnHidden(index)]
         self._settings.setValue(TRACE_COLUMNS_KEY, json.dumps(hidden))
 
@@ -1600,6 +1977,9 @@ class LogViewerWindow(QMainWindow):
             lines.append(f"{self._tr('Channels')}: {entry.channel_summary()}")
         if entry is not None and entry.mapping:
             lines.append(f"{self._tr('Channel Mapping')}: {entry.mapping}")
+        if self.marker_control.log_marker_count():
+            count = self.marker_control.log_marker_count()
+            lines.append(f"{self._tr('Markers')}: " + self._tr("{count} from the log", count=count))
         lines += [f"[!] {warning}" for warning in view.log.warnings]
         lines += [f"[!] {text}" for _kind, text in self.merge_notes()]
         lines += [f"[DBC] {error}" for error in view.database.errors]
@@ -1795,6 +2175,9 @@ class LogViewerWindow(QMainWindow):
             plot_mode=self.signal_panel.plot_mode,
             display=self.model.display,
             filter_regex=self.filters.filter_regex(),
+            markers=MarkerSet(self.markers.user(), self.markers.start_time),
+            pins=tuple(self.pins),
+            reference=self.reference,
         )
 
     @staticmethod
@@ -1880,6 +2263,9 @@ class LogViewerWindow(QMainWindow):
         self._set_display(TraceDisplay())
         self.filters.restore_filters("", 0, "all", True, False)
         self.graph.restore_cursors(0.0, 0.0, False)
+        self.marker_control.clear()
+        self.pins = []
+        self.reference = None
         self.log_path = ""
         self._session_notes = []
         self.info.clear()
@@ -1956,6 +2342,8 @@ class LogViewerWindow(QMainWindow):
         missing = [source for source in workspace.sources if source not in present]
         self._pending_workspace = workspace
         self._pending_workspace_path = path
+        # Known before the logs load, so a view shown on the way does not drop the Δt mode.
+        self.reference = workspace.reference
         self.logs.clear()
         self._missing_sources = missing
         for source in missing:
@@ -1991,6 +2379,10 @@ class LogViewerWindow(QMainWindow):
         """The trace settings, signal list and cursors of a workspace, for the view that is on screen."""
         self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors,
                                      workspace.filter_regex)
+        self.pins = list(workspace.pins)
+        self._refresh_pins()
+        self.reference = workspace.reference
+        self._refresh_reference(restoring=True)
         self._apply_filter()
         self.signals.clear()
         missing: list[str] = []
@@ -2016,6 +2408,7 @@ class LogViewerWindow(QMainWindow):
             self.signal_panel.set_plot_mode(False, [])
         self._refresh_graph()
         self.graph.restore_cursors(*workspace.cursors, workspace.measure)
+        self.marker_control.restore(workspace.markers)
         self._cursor_moved(workspace.cursors[0])
         if missing:
             self._set_status("Workspace opened; not found in this log: {signals}", signals=", ".join(missing))
@@ -2032,6 +2425,7 @@ class LogViewerWindow(QMainWindow):
         """
         if self.view is None:
             return
+        self._cancel_expand()
         self.view.apply(self.filters.current_filter())
         if self.filters.mode() == "fixed":
             # One row per channel and ID, showing its newest frame at cursor 1, as CANoe's
@@ -2041,7 +2435,7 @@ class LogViewerWindow(QMainWindow):
         else:
             # Every filtered frame, in time order. Nothing here depends on how many there are.
             self._fixed = None
-            self.model.set_rows(self.view, self.view.rows)
+            self.model.set_rows(self.view, self.view.rows, markers=self.markers.visible())
             self._select_trace_at_cursor()
         self._stats_dirty = True
         self._refresh_statistics()
@@ -2054,7 +2448,9 @@ class LogViewerWindow(QMainWindow):
                              **self._loaded_summary)
 
     def _apply_time_mode(self, *_args) -> None:
-        self.model.set_absolute_time(self.filters.time_mode() == "absolute")
+        mode = self.filters.time_mode()
+        self.model.set_time_mode(mode)
+        self.pinned_panel.model.set_time_mode(mode)
 
     def _find(self, forward: bool) -> None:
         from can_toolbox.canlog.view import FrameQuery
@@ -2063,7 +2459,11 @@ class LogViewerWindow(QMainWindow):
             return
         query = FrameQuery.parse(self.filters.find_input.text())
         selected = self.trace.currentIndex()
-        current = self.model.locate(selected)[0] if selected.isValid() else -1
+        current = -1
+        if selected.isValid():
+            current, child = self.model.locate(selected)
+            if child == MARKER_ROW:  # from a marker: on to the frame after it, or back to the one before
+                current = current - 1 if forward else current
         # Fixed position skips the rows that show no frame at the cursor yet.
         where = self.model.present if self.filters.mode() == "fixed" else None
         position = self.view.find(query, current, forward, rows=self.model.rows, where=where)
@@ -2254,7 +2654,7 @@ class LogViewerWindow(QMainWindow):
         position = self.view.position_at_time(self._cursor_ns(seconds))
         current = self.trace.currentIndex()
         # A signal row of that frame stays selected: it already stands for the frame.
-        keep = current.isValid() and self.model.locate(current)[0] == position
+        keep = current.isValid() and self.model.frame_position(current) == position
         index = current if keep else self.model.top_index(position)
         self._syncing_trace = True
         try:
@@ -2268,6 +2668,10 @@ class LogViewerWindow(QMainWindow):
         if (self.view is None or not current.isValid() or self._syncing_trace
                 or self.trace.selection_is_automatic or self.filters.mode() != "chronological"):
             return
+        marker = self.model.marker_at(current)
+        if marker is not None:
+            self.graph.set_cursor(self.marker_control.seconds_of(marker.time_ns))
+            return
         row = self.model.frame_row(self.model.locate(current)[0])
         # set_cursor does not echo cursor_moved, so the trace is not asked to follow again.
         self.graph.set_cursor((int(self.view.frames.time_ns[row]) - self.view.origin_ns) / 1e9)
@@ -2276,11 +2680,15 @@ class LogViewerWindow(QMainWindow):
         """Put cursor 1 on the frame a trace row shows."""
         if self.view is None or not index.isValid():
             return
-        position = self.model.locate(index)[0]
-        if not self.model.is_present(position):
-            return
-        row = self.model.frame_row(position)
-        seconds = (int(self.view.frames.time_ns[row]) - self.view.origin_ns) / 1e9
+        marker = self.model.marker_at(index)
+        if marker is not None:
+            seconds = self.marker_control.seconds_of(marker.time_ns)
+        else:
+            position = self.model.locate(index)[0]
+            if not self.model.is_present(position):
+                return
+            row = self.model.frame_row(position)
+            seconds = (int(self.view.frames.time_ns[row]) - self.view.origin_ns) / 1e9
         self.graph.set_cursor(seconds)
         if self.filters.mode() == "fixed":
             self._cursor_moved(seconds)
@@ -2339,7 +2747,7 @@ class LogViewerWindow(QMainWindow):
         self._decode_queue.clear()
         if self.is_busy():
             self.stop_workers()
-        for worker in (self.decode_worker, self.stats_worker):
+        for worker in (self.decode_worker, self.stats_worker, self.expand_worker):
             # A QThread destroyed while it runs aborts the process: stop it and wait.
             if worker is not None and worker.isRunning():
                 worker.cancelled.set()

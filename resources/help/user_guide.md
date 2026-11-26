@@ -13,11 +13,14 @@ executable.
 3. The signal list does not change when you switch logs. A signal the log on screen does not carry is greyed out, with *not in this log* in its tooltip, and its lane is not drawn.
 4. **File → DBC Files…** adds databases and assign each to **All channels** or one CAN channel. A channel-specific DBC wins; dropping `.dbc` files on the window adds them for all channels.
 5. The trace lists every frame: time, channel, ID (extended IDs end in `x`, as in CANoe), message name, direction, type, DLC and data. Error frames are red.
-6. **Expand a frame** (the arrow, double-click or →) to read its decoded signals under it: the signal name in **Name** and its physical value, or the value-table text, in **Data**. Frames without a DBC message have nothing to expand. **Expand All** and **Collapse All** are the **+** and **−** buttons at the end of the filter bar and in the right-click menu; above 100,000 rows they ask first, because every expanded row is decoded.
+6. **Expand a frame** (the arrow, double-click or →) to read its decoded signals under it: the signal name in **Name** and its physical value, or the value-table text, in **Data**. Frames without a DBC message have nothing to expand. **Expand All** and **Collapse All** are the **+** and **−** buttons at the end of the filter bar and in the right-click menu; Expand All counts the signals in the background (the status bar says so), so even a very long trace opens without a question, and the rows on screen decode as you scroll.
 7. **View** shows what the first screen leaves out: **Signal Browser**, **Statistics** and **Log Info**. Right-click the trace to open one as its own window, to plot every signal of a message, or to move the cursor to a frame. Drag a panel back onto the window to dock it; the layout comes back next time.
 8. The **filter bar** is part of the Trace panel. It accepts IDs, ranges and name fragments, for example `100, 200-2FF, 18FF00x, Engine`; press Enter to apply. **Channel**, **Direction** and **Errors** narrow the trace further. **Find** jumps to the next or previous matching frame.
 9. **Mode** picks how the trace lists frames. **Fixed position** (the default) has one row per channel and ID, showing its newest frame at or before cursor 1, as CANoe's fixed-position trace does; moving the cursor updates the rows and keeps expanded rows open, and a message that has not appeared yet is greyed. **Chronological** lists every frame in time order: moving cursor 1 selects the frame at it, and selecting a frame moves cursor 1. A new filter or mode collapses expanded rows. **Set cursor here** in a row's menu moves cursor 1 to its frame. **Time → Absolute** shows wall-clock time when the log records its start.
-10. **Statistics** lists counts and cycle times per message. **Log Info** shows the file, start time, DBCs, the engine log of the last export and anything the reader skipped, such as BLF markers or LIN objects.
+10. **Pin** (right-click a frame) keeps it in a strip above the trace, in time order; choosing a pinned frame moves cursor 1 and the graph there and selects it in the trace. Pins follow their frames through filters, offsets and merge changes, and are saved in the workspace; a pin whose log is not on screen is counted as *not in this view*. **Unpin** and **Unpin All** are in the strip's menu.
+11. **Set as Reference** (right-click a frame) marks one frame as the one to compare with: **Time → Δt to reference** then shows signed times from it, and every other frame of the same message (channel and ID) highlights the data bytes that differ from the reference's. **Esc** in the trace clears the reference; it is saved in the workspace and found again after a reload.
+12. **View → Detail View** (also in the trace's right-click menu) opens a panel under the trace with everything about the selected frame: relative and absolute time, channel, ID, message name and comment, DLC, type and flags (FD, BRS, ESI, remote, error), the log it came from, the data bytes, and a table of its signals with value, raw value (`dec (0xHEX)`), unit and DBC comment. A marker row shows the marker instead. The panel follows the **Display** choices (hex or decimal, symbolic or numeric) and is remembered.
+13. **Statistics** lists counts and cycle times per message. **Log Info** shows the file, start time, DBCs, the engine log of the last export and anything the reader skipped, such as LIN objects.
 
 ### Graphics
 
@@ -74,6 +77,18 @@ lasted more than 1.5 send periods (the DBC cycle time, or the measured one); sig
 event are never dashed. Zoom in to see a missed stretch shorter than a few pixels. With **Cursor 2** on, the readout lists the value at each cursor,
 their difference and Δt. The end of the toolbar reads t1 for cursor 1, plus t2 and Δt when
 cursor 2 is on.
+
+### Markers
+
+A marker flags a moment. **Double-click the strip above the plots** (or press **M** with the
+graph focused) to add one at cursor 1, on the nearest sample unless you hold **Shift**; drag a
+flag to move it, right-click it to edit, lock, hide or delete it. **View → Markers Panel**
+lists them all: go to one, edit its name, colour, group and comment, hide it, or pick two and
+**Measure Δt**. **Alt+←** / **Alt+→** jump cursor 1 to the previous or next marker. Markers
+stored in the log (CANoe global markers) show up locked: hide them, but they cannot be moved
+or deleted. Your own markers are saved in the workspace and keep their wall-clock time when
+the merged logs change. In the chronological trace markers are rows at their time;
+choosing one puts cursor 1 on it.
 
 ### Workspaces
 

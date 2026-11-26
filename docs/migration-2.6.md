@@ -1,0 +1,11 @@
+# Migrating to CAN Toolbox 2.6
+
+Version 2.6 adds analysis tools to the log viewer: markers, pinned events, a reference event, a
+detail view, signal-value filters, shared Y axes and bus load.
+
+## What changes
+
+| Before | Now | What to do |
+|---|---|---|
+| Workspace format 6 | Format 7 (markers; later in this release: pinned events, the reference event, signal conditions, graph lanes, Y ranges, bus bitrates) | Older workspaces open as they are, with none of the new items. Workspaces saved by 2.6 do not open in 2.5 and older, which say they were saved by a newer version |
+| A BLF global marker was counted as a skipped object (*Skipped non-CAN objects: N global marker*) | It is read as a locked marker (graph, trace, **Markers** panel). Export reports *Not exported: N global marker(s)*; BLF to MAT still lists them as not converted | Nothing. Hide a log marker instead of deleting it |

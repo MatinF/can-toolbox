@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from can_toolbox.canlog.decode import MessageCodec, message_key
+import numpy as np
+
+from can_toolbox.canlog.decode import MessageCodec, keys_of, message_key
+
+if TYPE_CHECKING:
+    from can_toolbox.canlog.table import FrameTable
 
 ALL_CHANNELS = 0
 
@@ -119,4 +124,59 @@ def decode_frame(codec: MessageCodec, data: bytes) -> list[SignalValue]:
     return values
 
 
-__all__ = ["ALL_CHANNELS", "DbcAssignment", "LogDatabase", "SignalValue", "decode_frame", "message_key"]
+def signal_counts(frames: FrameTable, rows: np.ndarray, database: LogDatabase,
+                  cancel: Callable[[], bool] | None = None) -> np.ndarray:
+    """Number of signal rows each frame of ``rows`` expands to: ``len(decode_frame(codec, data))`` (int64).
+
+    The count depends only on the frame's message (channel and key), its length and, for a multiplexed
+    message, the bytes that carry the multiplexer signals. One frame per such class is decoded and its
+    count shared, so the cost follows the number of classes, not of frames. Error and remote frames and
+    frames without a DBC message count 0. ``cancel`` is polled per message and raises ``ReadCancelled``.
+    """
+    from can_toolbox.canlog.blf import ReadCancelled
+
+    rows = np.asarray(rows, np.int64)
+    counts = np.zeros(len(rows), np.int64)
+    if not len(rows) or not database or not len(frames.payload):
+        return counts
+    keys = keys_of(frames.arbitration_id[rows], frames.flags[rows])
+    data_frames = np.flatnonzero(keys >= 0)
+    if not len(data_frames):
+        return counts
+    pairs = (frames.channel[rows[data_frames]].astype(np.int64) << 32) | keys[data_frames]
+    unique, inverse = np.unique(pairs, return_inverse=True)
+    # The frames of each (channel, message), without scanning every frame once per message.
+    grouped = np.argsort(inverse, kind="stable")
+    bounds = np.concatenate(([0], np.cumsum(np.bincount(inverse, minlength=len(unique)))))
+    offsets, payload = frames.offsets, frames.payload
+    for number, pair in enumerate(unique.tolist()):
+        if cancel is not None and cancel():
+            raise ReadCancelled("Expanding cancelled")
+        codec = database.codec(pair & 0xFFFFFFFF, pair >> 32)
+        if codec is None:
+            continue
+        members = data_frames[grouped[bounds[number]:bounds[number + 1]]]
+        message_rows = rows[members]
+        starts = offsets[message_rows]
+        lengths = offsets[message_rows + 1] - starts
+        # One class per distinct (length, multiplexer bytes): packed into one integer to find them fast.
+        mux_bytes = codec.multiplexer_bytes()
+        if len(mux_bytes) > 6:
+            columns = [lengths] + [np.where(lengths > byte, payload[np.minimum(starts + byte, len(payload) - 1)], 0)
+                                   for byte in mux_bytes]
+            _, first, which = np.unique(np.column_stack(columns).astype(np.int64), axis=0,
+                                        return_index=True, return_inverse=True)
+        else:
+            code = lengths.astype(np.int64)
+            for byte in mux_bytes:
+                value = np.where(lengths > byte, payload[np.minimum(starts + byte, len(payload) - 1)], 0)
+                code = (code << 8) | value.astype(np.int64)
+            _, first, which = np.unique(code, return_index=True, return_inverse=True)
+        per_class = np.array([len(decode_frame(codec, frames.data(int(message_rows[index]))))
+                              for index in first.tolist()], np.int64)
+        counts[members] = per_class[np.asarray(which).reshape(-1)]
+    return counts
+
+
+__all__ = ["ALL_CHANNELS", "DbcAssignment", "LogDatabase", "SignalValue", "decode_frame", "message_key",
+           "signal_counts"]

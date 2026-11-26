@@ -77,3 +77,11 @@ def write_blf(path: Path, objects: list[bytes], *, container_size: int = 4096, c
                                *start, *start)
     path.write_bytes(header.ljust(144, b"\0") + b"".join(containers))
     return path
+
+
+def global_marker(name: str = "", group: str = "", description: str = "", *, foreground: int = 0,
+                  background: int = 0, event_type: int = 0, lengths: tuple[int, int, int] | None = None) -> bytes:
+    """Body of a BLF global marker (object 96); ``lengths`` overrides the stored string lengths (corrupt files)."""
+    raw = (group.encode(), name.encode(), description.encode())
+    stored = lengths if lengths is not None else tuple(len(item) for item in raw)
+    return struct.pack("<LLL4xLLL12x", event_type, foreground, background, *stored) + b"".join(raw)

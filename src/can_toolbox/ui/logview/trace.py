@@ -1,13 +1,14 @@
 """Flat trace table: a :class:`LogView` painted one cell at a time, expandable into signals.
 
 The trace is a list of rows, not a tree: every frame is a top-level row and the signal rows of an
-expanded frame follow it. :class:`TraceLayout` maps flat rows to (frame position, child index), so
+expanded frame follow it; in chronological mode a marker is a row of its own between two frames. :class:`TraceLayout` maps flat rows to (frame position, child index), so
 a view that asks only for the rows on screen costs the same for a thousand frames or for millions.
 """
 
 from __future__ import annotations
 
 import datetime
+from collections import OrderedDict
 
 import numpy as np
 from PySide6.QtCore import QAbstractTableModel, QModelIndex, Qt, Signal
@@ -15,7 +16,7 @@ from PySide6.QtGui import QColor, QFontDatabase
 
 from can_toolbox.canlog.workspace import TraceDisplay
 from can_toolbox.ui import theme as app_theme
-from can_toolbox.ui.logview.trace_layout import TraceLayout
+from can_toolbox.ui.logview.trace_layout import MARKER_ROW, TraceLayout
 
 COLUMNS = ("Time", "Chn", "ID", "Name", "Dir", "Type", "DLC", "Data", "Source")
 NAME_COLUMN = 3
@@ -25,8 +26,15 @@ SOURCE_COLUMN = 8
 # Column 0 of a top-level row answers this role for the delegate: None for a frame without signals,
 # False for one that can be expanded, True for one that is.
 EXPAND_ROLE = Qt.ItemDataRole.UserRole + 1
+# Column 0 of the reference frame's row answers True; the delegate marks it.
+REFERENCE_ROLE = Qt.ItemDataRole.UserRole + 2
+# The Data cell of a frame of the reference's message answers the indexes of the bytes that differ from
+# the reference (None when it is the reference, another message or identical).
+DIFF_ROLE = Qt.ItemDataRole.UserRole + 3
 # Copy refuses a selection larger than this: formatting every cell happens on the GUI thread.
 COPY_LIMIT = 1_000_000
+# Frames whose decoded signals the model keeps; the rows on screen are decoded again when they scroll back.
+DECODE_CACHE = 4096
 
 
 class CopyTooLarge(ValueError):
@@ -62,7 +70,10 @@ class TraceModel(QAbstractTableModel):
         super().__init__(parent)
         self.view = None
         self.rows = None
-        self.absolute_time = False
+        # How the Time column reads: "relative", "absolute" or "reference" (Δt to the reference frame).
+        self.time_mode = "relative"
+        # Row of ``view.frames`` that Time and Data are compared with; None without a reference.
+        self.reference_row: int | None = None
         self.time_digits = 6
         self.display = TraceDisplay()
         self.headers = list(COLUMNS)
@@ -70,12 +81,15 @@ class TraceModel(QAbstractTableModel):
         self.source_names: list[str] = []
         self._mono = QFontDatabase.systemFont(QFontDatabase.SystemFont.FixedFont)
         self._layout = TraceLayout()
-        self._decoded: dict[int, list] = {}
+        # Decoded signals of the rows shown lately (least recently used first), at most DECODE_CACHE.
+        self._decoded: OrderedDict[int, list] = OrderedDict()
         # Per row: whether its frame is at or before the cursor (None: all are).
         self.present = None
         # Frames the user expanded that have no signals right now (the cursor is before their first
         # frame, or a multiplexed message has none); they open again when signals come back.
         self._dormant: set[int] = set()
+        # The markers shown as rows (chronological mode), in time order; see TraceLayout.set_markers.
+        self._markers: list = []
 
     # -- display ---------------------------------------------------------------------
 
@@ -84,6 +98,23 @@ class TraceModel(QAbstractTableModel):
         if display != self.display:
             self.display = display
             self._repaint_all()
+
+    @property
+    def absolute_time(self) -> bool:
+        return self.time_mode == "absolute"
+
+    def set_time_mode(self, mode: str) -> None:
+        if mode != self.time_mode:
+            self.time_mode = mode
+            if self.rowCount():
+                self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, 0))
+
+    def set_reference(self, row: int | None) -> None:
+        """Compare with frame ``row`` of the view's frame table (``None`` clears the reference)."""
+        if row == self.reference_row:
+            return
+        self.reference_row = row
+        self._repaint_all()
 
     def set_time_digits(self, digits: int) -> None:
         if digits != self.time_digits:
@@ -140,22 +171,64 @@ class TraceModel(QAbstractTableModel):
             positions = flat
         else:
             positions = np.unique(self._layout.positions_of(flat))
+            positions = positions[positions >= 0]  # a marker row stands for no frame
         if self.present is not None:
             positions = positions[np.asarray(self.present, np.bool_)[positions]]
         return np.asarray(self.rows)[positions].astype(np.int64)
 
     # -- rows ------------------------------------------------------------------------
 
-    def set_rows(self, view, rows, present=None) -> None:
-        """Show ``rows`` of ``view``; everything is collapsed."""
+    def set_rows(self, view, rows, present=None, markers=()) -> None:
+        """Show ``rows`` of ``view``; everything is collapsed. ``markers`` (time order) become marker rows."""
         self.beginResetModel()
         self.view = view
         self.rows = rows
         self.present = present
         self._layout.reset(0 if rows is None else len(rows))
-        self._decoded = {}
+        self._markers = list(markers) if rows is not None else []
+        self._layout.set_markers(self._anchors_of(self._markers))
+        self._decoded.clear()
         self._dormant = set()
         self.endResetModel()
+
+    def _anchors_of(self, markers) -> np.ndarray:
+        """Per marker, the position of the first frame after it (after the frames at its own time)."""
+        if not markers or self.rows is None:
+            return np.empty(0, np.int64)
+        times = np.asarray(self.view.frames.time_ns)[np.asarray(self.rows, np.int64)]
+        return np.searchsorted(times, np.array([marker.time_ns for marker in markers], np.int64), side="right")
+
+    def set_markers(self, markers) -> None:
+        """Other marker rows (chronological mode); expansion and the selection stay."""
+        if self.rows is None:
+            self._markers = []
+            return
+        markers = list(markers)
+        if [(m.id, m.time_ns, m.name, m.comment, m.group) for m in markers] == [
+                (m.id, m.time_ns, m.name, m.comment, m.group) for m in self._markers]:
+            self._markers = markers  # same rows; a colour or a flag changed
+            return
+        anchors = self._anchors_of(markers)
+
+        def change() -> None:
+            self._markers = markers
+            self._layout.set_markers(anchors)
+
+        self._relayout(change)
+
+    def marker_at(self, index: QModelIndex):
+        """The marker shown in a row, or ``None`` for a frame or signal row."""
+        if not index.isValid() or self.rows is None:
+            return None
+        found = self._layout.marker_index(index.row())
+        return self._markers[found] if found >= 0 else None
+
+    def marker_row(self, marker_id: int) -> int:
+        """The row showing marker ``marker_id``; -1 when it is not shown."""
+        for found, marker in enumerate(self._markers):
+            if marker.id == marker_id:
+                return self._layout.marker_row(found)
+        return -1
 
     def update_rows(self, rows, present=None) -> None:
         """Show other frames under the same rows (the cursor moved); keeps expansion and selection."""
@@ -181,7 +254,6 @@ class TraceModel(QAbstractTableModel):
         top = self._layout.row_of(first)
         bottom = self._layout.row_of(last) + self._layout.child_count(last)
         self.dataChanged.emit(self.index(top, 0), self.index(bottom, len(COLUMNS) - 1))
-        self._trim_cache()
 
     def _resize_children(self, position: int) -> None:
         """Give an expanded (or dormant) frame as many signal rows as its frame now has."""
@@ -208,12 +280,6 @@ class TraceModel(QAbstractTableModel):
         self._layout.collapse(position)
         self._layout.expand(position, count)
 
-    def _trim_cache(self) -> None:
-        """Keep decoded signals only for the expanded frames once the cache grows; a drag adds many."""
-        if len(self._decoded) > 4096:
-            keep = {int(self.rows[position]) for position in self._layout.expanded_positions().tolist()}
-            self._decoded = {row: value for row, value in self._decoded.items() if row in keep}
-
     def top_count(self) -> int:
         """Number of frame rows, whether or not they are expanded."""
         return self._layout.top_count
@@ -226,8 +292,16 @@ class TraceModel(QAbstractTableModel):
         return int(self.rows[position])
 
     def locate(self, index: QModelIndex) -> tuple[int, int]:
-        """``(top-level position, child index)`` of a row; the child index is -1 for a frame row."""
+        """``(top-level position, child index)`` of a row; the child index is -1 for a frame row.
+
+        A marker row gives ``(the position of the frame after it, MARKER_ROW)``.
+        """
         return self._layout.locate(index.row())
+
+    def frame_position(self, index: QModelIndex) -> int | None:
+        """The frame a row stands for (a signal row stands for its frame); ``None`` for a marker row."""
+        position, child = self._layout.locate(index.row())
+        return None if child == MARKER_ROW else position
 
     def top_index(self, position: int, column: int = 0) -> QModelIndex:
         """Index of the frame row at a top-level position."""
@@ -278,14 +352,21 @@ class TraceModel(QAbstractTableModel):
         if not self.expand(position):
             self.collapse(position)
 
-    def expand_all(self) -> None:
-        """Expand every frame that has signals; decodes each of them."""
+    def expand_all(self, counts: np.ndarray, counted_rows: np.ndarray | None = None) -> None:
+        """Expand every frame; ``counts[i]`` is how many signal rows the frame at position ``i`` has.
+
+        The counts come from ``database.signal_counts`` (no decoding here: the signals of the rows on
+        screen are decoded when they are drawn). Frames after the cursor (``present`` False) have none.
+        """
         if self.rows is None:
             return
-        counts = np.zeros(self._layout.top_count, np.int64)
-        for position in range(len(counts)):
-            if self.has_signals(position):
+        counts = np.array(counts, np.int64)
+        if counted_rows is not None and self.rows is not counted_rows:
+            # The cursor moved other frames under these positions while the counts were made: count those again.
+            for position in np.flatnonzero(np.asarray(self.rows) != np.asarray(counted_rows)).tolist():
                 counts[position] = len(self.signals_at(position))
+        if self.present is not None:
+            counts = np.where(self.present, counts, 0)
         self._dormant = set()
         self._relayout(lambda: self._layout.expand_all(counts))
 
@@ -293,8 +374,8 @@ class TraceModel(QAbstractTableModel):
         if self.rows is None:
             return
         self._dormant = set()
-        self._relayout(lambda: self._layout.reset(self._layout.top_count))
-        self._decoded = {}
+        self._relayout(self._layout.collapse_all)
+        self._decoded.clear()
 
     def _relayout(self, change) -> None:
         """Run ``change`` on the layout, then move the persistent indexes (selection) to their rows.
@@ -304,9 +385,20 @@ class TraceModel(QAbstractTableModel):
         self.layoutAboutToBeChanged.emit()
         old = self.persistentIndexList()
         located = [(self._layout.locate(index.row()), index.column()) for index in old]
+        # A marker row is followed by its marker, not by its row number: markers may be replaced.
+        ids = {index.row(): self._markers[self._layout.marker_index(index.row())].id
+               for index in old if self._layout.marker_index(index.row()) >= 0}
+        old_rows = [index.row() for index in old]
         change()
+        last = self._layout.top_count - 1
         new = []
-        for (position, child), column in located:
+        for ((position, child), column), old_row in zip(located, old_rows):
+            if child == MARKER_ROW:
+                row = self.marker_row(ids[old_row])
+                if row < 0 and last >= 0:  # the marker went: its neighbour frame takes the selection
+                    row = self._layout.row_of(min(position, last))
+                new.append(self.index(row, column) if row >= 0 else QModelIndex())
+                continue
             if child >= self._layout.child_count(position):
                 child = -1
             new.append(self.index(self._layout.row_of(position) + child + 1, column))
@@ -326,6 +418,10 @@ class TraceModel(QAbstractTableModel):
         if cached is None:
             cached = self._decode(row)
             self._decoded[row] = cached
+            if len(self._decoded) > DECODE_CACHE:
+                self._decoded.popitem(last=False)
+        else:
+            self._decoded.move_to_end(row)
         return cached
 
     def _codec(self, row: int):
@@ -368,9 +464,7 @@ class TraceModel(QAbstractTableModel):
         return bool(self.view.message_name(self.frame_row(position)))
 
     def set_absolute_time(self, absolute: bool) -> None:
-        self.absolute_time = absolute
-        if self.rowCount():
-            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount() - 1, 0))
+        self.set_time_mode("absolute" if absolute else "relative")
 
     # -- Qt model --------------------------------------------------------------------
 
@@ -391,6 +485,8 @@ class TraceModel(QAbstractTableModel):
         if not index.isValid() or self.rows is None:
             return None
         position, child = self._position_of(index.row())
+        if child == MARKER_ROW:
+            return self._marker_data(self._markers[self._layout.marker_index(index.row())], index.column(), role)
         if child >= 0:
             return self._signal_data(position, child, index.column(), role)
         from can_toolbox.canlog.table import FLAG_ERROR, FLAG_EXTENDED, FLAG_REMOTE, FLAG_RX
@@ -405,6 +501,10 @@ class TraceModel(QAbstractTableModel):
             if column or not self.has_signals(position):
                 return None
             return self._layout.is_expanded(position)
+        if role == REFERENCE_ROLE:
+            return column == 0 and row == self.reference_row
+        if role == DIFF_ROLE:
+            return self._changed_bytes(row) if column == DATA_COLUMN else None
         if not present and role == Qt.ItemDataRole.DisplayRole and column in (0, 4, 5, 6, 7, SOURCE_COLUMN):
             return ""  # the message has not appeared yet at the cursor
         if not present and role == Qt.ItemDataRole.ForegroundRole:
@@ -444,6 +544,53 @@ class TraceModel(QAbstractTableModel):
             return self.message_comment(position) or None
         return None
 
+    def _changed_bytes(self, row: int) -> tuple[int, ...] | None:
+        """Indexes of the data bytes of frame ``row`` that differ from the reference's; ``None`` when none do.
+
+        Only a frame of the reference's own message (channel, ID and its extended flag) is compared; a byte
+        past the end of the shorter frame counts as different.
+        """
+        reference = self.reference_row
+        if reference is None or row == reference or not 0 <= reference < len(self.view.frames):
+            return None
+        from can_toolbox.canlog.table import FLAG_EXTENDED
+
+        frames = self.view.frames
+        if (frames.channel[row] != frames.channel[reference]
+                or frames.arbitration_id[row] != frames.arbitration_id[reference]
+                or (int(frames.flags[row]) ^ int(frames.flags[reference])) & FLAG_EXTENDED):
+            return None
+        mine, theirs = frames.data(row), frames.data(reference)
+        differing = tuple(index for index in range(max(len(mine), len(theirs)))
+                          if index >= len(mine) or index >= len(theirs) or mine[index] != theirs[index])
+        return differing or None
+
+    def _marker_data(self, marker, column: int, role):
+        """A marker row: its time, name and comment, on the theme's marker background."""
+        if role == Qt.ItemDataRole.BackgroundRole:
+            return QColor(app_theme.current_theme().marker_row)
+        if role == Qt.ItemDataRole.DisplayRole:
+            if column == 0:
+                return self._time_text(marker.time_ns)
+            if column == NAME_COLUMN:
+                return marker.name
+            if column == 5:
+                return "Marker"
+            if column == DATA_COLUMN:
+                return " ".join(marker.comment.split())
+            if column == SOURCE_COLUMN:
+                return self.source_names[marker.source] if (
+                    marker.source is not None and 0 <= marker.source < len(self.source_names)) else ""
+            return ""
+        if role == Qt.ItemDataRole.FontRole and column in (0, DATA_COLUMN):
+            return self._mono
+        if role == Qt.ItemDataRole.TextAlignmentRole and column == 0:
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if role == Qt.ItemDataRole.ToolTipRole and column in (0, NAME_COLUMN, 5, DATA_COLUMN):
+            lines = [marker.name] + ([marker.group] if marker.group else []) + ([marker.comment] if marker.comment else [])
+            return "\n".join(lines)
+        return None
+
     def _source_text(self, row: int) -> str:
         index = self.view.source_of(row)
         return self.source_names[index] if 0 <= index < len(self.source_names) else ""
@@ -477,6 +624,9 @@ class TraceModel(QAbstractTableModel):
     def _time_text(self, time_ns: int) -> str:
         view = self.view
         digits = self.time_digits
+        reference = self.reference_row
+        if self.time_mode == "reference" and reference is not None and 0 <= reference < len(view.frames):
+            return f"{(time_ns - int(view.frames.time_ns[reference])) / 1e9:+.{digits}f}"
         if not self.absolute_time:
             return f"{(time_ns - view.origin_ns) / 1e9:.{digits}f}"
         if view.frames.start_time > 0:

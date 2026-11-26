@@ -16,12 +16,20 @@ from PySide6.QtGui import QColor, QMouseEvent, QPixmap  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from can_toolbox.canlog.database import DbcAssignment, LogDatabase  # noqa: E402
+from can_toolbox.canlog.database import DbcAssignment, LogDatabase, signal_counts  # noqa: E402
 from can_toolbox.canlog.reader import LogFile  # noqa: E402
 from can_toolbox.canlog.table import FLAG_ERROR, FLAG_RX, FrameTable  # noqa: E402
 from can_toolbox.canlog.view import FrameFilter, LogView  # noqa: E402
 from can_toolbox.ui.logview.panels import ARROW_WIDTH, TraceView, build_trace_view  # noqa: E402
-from can_toolbox.ui.logview.trace import DATA_COLUMN, EXPAND_ROLE, NAME_COLUMN, TraceModel  # noqa: E402
+from can_toolbox.ui.logview.trace import (  # noqa: E402
+    DATA_COLUMN,
+    DIFF_ROLE,
+    EXPAND_ROLE,
+    NAME_COLUMN,
+    REFERENCE_ROLE,
+    SOURCE_COLUMN,
+    TraceModel,
+)
 
 pytestmark = pytest.mark.gui
 
@@ -222,7 +230,7 @@ def test_expand_all_and_collapse_all_keep_the_selection(app):
     trace.setCurrentIndex(model.index(4, 0))  # the second signal of frame 2
     assert model.locate(trace.currentIndex()) == (2, 1)
 
-    model.expand_all()
+    model.expand_all(np.array(counts))
     assert model.rowCount() == 4 + sum(counts) and all(model.is_expanded(p) for p in (0, 2, 3))
     assert not model.is_expanded(1)
     assert model.locate(trace.currentIndex()) == (2, 1)  # followed its row to the new place
@@ -574,3 +582,224 @@ def test_copy_refuses_more_rows_than_the_limit(app, database, monkeypatch):
     with pytest.raises(trace_module.CopyTooLarge) as caught:
         model.copy_text(range(4), [0])
     assert caught.value.count == 4
+
+
+# -- marker rows ---------------------------------------------------------------------
+
+
+def marker_set(*stamps_ms: float):
+    from can_toolbox.canlog.markers import MarkerSet
+
+    markers = MarkerSet()
+    for stamp in stamps_ms:
+        markers, _ = markers.add(int(stamp * 1_000_000), f"M{stamp:g}", comment="a\nb", group="G")
+    return markers.visible()
+
+
+def row_texts(model, column=NAME_COLUMN):
+    return [model.index(row, column).data() for row in range(model.rowCount())]
+
+
+def test_marker_rows_sit_between_the_frames_around_their_time(app, database):
+    view = synthetic_view(4, database)  # frames at 0, 1, 2, 3 ms: Engine, Brake, 0x200, Engine
+    model = TraceModel()
+    model.set_rows(view, view.rows, markers=marker_set(0.5, 1.0, 9))
+    # M1 at 1 ms shares its time with a frame and goes after it; 9 ms is past the last frame.
+    assert row_texts(model) == ["Engine", "M0.5", "Brake", "M1", "", "Engine", "M9"]
+    marker = model.marker_at(model.index(1, 0))
+    assert marker.name == "M0.5" and model.marker_at(model.index(0, 0)) is None
+    assert model.index(1, 5).data() == "Marker" and model.index(1, 0).data() == "0.000500"
+    assert model.index(1, DATA_COLUMN).data() == "a b"
+    assert model.index(1, 3).data(Qt.ItemDataRole.ToolTipRole) == "M0.5\nG\na\nb"
+    assert model.index(1, 0).data(EXPAND_ROLE) is None
+    assert model.index(1, 0).data(Qt.ItemDataRole.BackgroundRole) is not None
+    assert model.locate(model.index(1, 0)) == (1, -2) and model.frame_position(model.index(1, 0)) is None
+    assert model.frame_position(model.index(2, 0)) == 1
+
+
+def test_markers_keep_their_row_when_a_frame_is_expanded_and_the_selection_follows(app, database):
+    view = synthetic_view(4, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows, markers=marker_set(0.5))
+    trace = shown_trace(app, model)
+    trace.setCurrentIndex(model.index(1, 0))  # the marker row
+    model.expand(0)  # Engine's two signals go between the frame and the marker
+    assert row_texts(model)[:4] == ["Engine", "Rpm", "Gear", "M0.5"]
+    assert model.marker_at(trace.currentIndex()).name == "M0.5"
+    model.expand_all(signal_counts(view.frames, model.rows, view.database))
+    assert model.marker_at(trace.currentIndex()).name == "M0.5"
+    model.collapse_all()
+    assert model.marker_at(trace.currentIndex()).name == "M0.5" and trace.currentIndex().row() == 1
+
+
+def test_changing_the_markers_moves_a_selected_marker_row_or_hands_it_to_a_frame(app, database):
+    view = synthetic_view(4, database)
+    model = TraceModel()
+    first, second = marker_set(0.5, 2.5)
+    model.set_rows(view, view.rows, markers=(first, second))
+    trace = shown_trace(app, model)
+    trace.setCurrentIndex(model.index(model.marker_row(second.id), 0))
+    model.set_markers((second,))
+    assert model.marker_at(trace.currentIndex()).id == second.id
+    model.set_markers(())
+    assert model.marker_at(trace.currentIndex()) is None and trace.currentIndex().isValid()
+    assert model.rowCount() == 4
+
+
+def test_marker_rows_are_copied_but_not_exported(app, database):
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.set_rows(view, view.rows, markers=marker_set(0.5))
+    lines = model.copy_text([0, 1, 2], [0, NAME_COLUMN, 5, SOURCE_COLUMN]).split("\n")
+    assert lines[2].split("\t")[:3] == ["0.000500", "M0.5", "Marker"]
+    assert model.frame_rows_at([0, 1, 2]).tolist() == [0, 1]  # the marker row stands for no frame
+    assert model.frame_rows_at([1]).tolist() == []
+
+
+def test_a_log_marker_row_names_its_file_and_a_fixed_position_trace_has_none(app, database):
+    from dataclasses import replace
+
+    from can_toolbox.canlog.markers import Marker, MarkerOrigin
+
+    view = synthetic_view(3, database)
+    model = TraceModel()
+    model.source_names = ["a.blf", "b.blf"]
+    log = Marker(1, 500_000, "Start", origin=MarkerOrigin.LOG, locked=True, source=1)
+    model.set_rows(view, view.rows, markers=(log,))
+    assert model.index(1, SOURCE_COLUMN).data() == "b.blf"
+    model.set_rows(view, view.rows)  # what fixed position does
+    assert model.rowCount() == 3 and all(model.marker_at(model.index(r, 0)) is None for r in range(3))
+    assert replace(log, source=None).source is None
+
+
+# -- reference frame ------------------------------------------------------------------
+
+
+def table_of(frames) -> FrameTable:
+    """Frames 1 ms apart from ``(arbitration_id, channel, data)``; IDs above 0x7FF are extended."""
+    from can_toolbox.canlog.table import FLAG_EXTENDED
+
+    count = len(frames)
+    flags = np.array([FLAG_RX | (FLAG_EXTENDED if ident > 0x7FF else 0) for ident, _, _ in frames], np.uint8)
+    sizes = [len(data) for _, _, data in frames]
+    return FrameTable(
+        time_ns=np.arange(count, dtype=np.int64) * 1_000_000,
+        arbitration_id=np.array([ident for ident, _, _ in frames], np.uint32),
+        channel=np.array([channel for _, channel, _ in frames], np.uint16),
+        dlc=np.array(sizes, np.uint8), flags=flags,
+        offsets=np.concatenate(([0], np.cumsum(sizes))).astype(np.int64),
+        payload=np.frombuffer(b"".join(data for _, _, data in frames), np.uint8).copy(),
+        start_time=1_700_000_000.0,
+    )
+
+
+def reference_model(frames, database):
+    view = LogView(LogFile(Path("ref.blf"), table_of(frames), "BLF"), database)
+    view.apply(FrameFilter())
+    model = TraceModel()
+    model.set_rows(view, view.rows)
+    return model
+
+
+def test_time_reads_signed_delta_to_the_reference_in_the_configured_digits(app, database):
+    model = reference_model([(0x100, 1, b"\x00")] * 4, database)
+    model.set_time_mode("reference")
+    assert model.index(2, 0).data() == "0.002000"  # no reference yet: as relative
+    model.set_reference(1)
+    assert [model.index(row, 0).data() for row in range(4)] == ["-0.001000", "+0.000000", "+0.001000", "+0.002000"]
+    model.set_time_digits(3)
+    assert model.index(3, 0).data() == "+0.002"
+    model.set_time_mode("relative")
+    assert model.index(3, 0).data() == "0.003"
+    model.set_reference(None)
+    model.set_time_mode("reference")
+    assert model.index(3, 0).data() == "0.003"
+
+
+def test_changed_bytes_are_those_that_differ_from_the_reference_of_the_same_message(app, database):
+    model = reference_model([
+        (0x100, 1, bytes([1, 2, 3, 4])),       # 0: the reference
+        (0x100, 1, bytes([1, 9, 3, 7])),       # 1: bytes 1 and 3 changed
+        (0x100, 1, bytes([1, 2, 3, 4])),       # 2: identical
+        (0x100, 2, bytes([9, 9, 9, 9])),       # 3: another channel
+        (0x100, 1, bytes([1, 2, 3, 4, 5, 6])),  # 4: longer (CAN FD): the extra bytes differ
+        (0x100, 1, bytes([1, 2])),             # 5: shorter: the missing bytes differ
+        (0x80000100, 1, bytes([9, 9, 9, 9])),  # 6: the extended ID with the same number
+    ], database)
+    assert all(model.index(row, DATA_COLUMN).data(DIFF_ROLE) is None for row in range(7))
+    model.set_reference(0)
+    changed = [model.index(row, DATA_COLUMN).data(DIFF_ROLE) for row in range(7)]
+    assert changed == [None, (1, 3), None, None, (4, 5), (2, 3), None]
+    assert model.index(1, 0).data(DIFF_ROLE) is None  # only the Data column answers
+    assert [model.index(row, 0).data(REFERENCE_ROLE) for row in range(3)] == [True, False, False]
+    assert model.index(0, DATA_COLUMN).data(REFERENCE_ROLE) is False
+
+
+def test_the_changed_bytes_do_not_depend_on_how_the_data_is_written(app, database):
+    from can_toolbox.canlog.workspace import TraceDisplay
+
+    model = reference_model([(0x100, 1, bytes([10, 20])), (0x100, 1, bytes([10, 99]))], database)
+    model.set_reference(0)
+    model.set_display(TraceDisplay(data_hex=False))
+    assert model.index(1, DATA_COLUMN).data() == "10 99" and model.index(1, DATA_COLUMN).data(DIFF_ROLE) == (1,)
+    model.set_display(TraceDisplay(data_hex=True))
+    assert model.index(1, DATA_COLUMN).data() == "0A 63"
+
+
+def test_the_trace_paints_changed_bytes_on_the_highlight_in_both_themes(app, database):
+    from can_toolbox.ui import theme as app_theme
+
+    model = reference_model([(0x100, 1, bytes([1, 2, 3, 4])), (0x100, 1, bytes([1, 2, 3, 9]))], database)
+    model.set_reference(0)
+    trace = shown_trace(app, model)
+    trace.setCurrentIndex(model.index(0, 0))  # the second row is not selected
+    for name in ("light", "dark"):
+        app_theme.manager.apply(app, name)
+        theme = app_theme.current_theme()
+        rect = trace.visualRect(model.index(1, DATA_COLUMN))
+        image = trace.viewport().grab().toImage()
+        highlight = QColor(theme.diff_bg).rgb()
+        found = {image.pixelColor(x, rect.center().y()).rgb() for x in range(rect.left(), rect.right())}
+        assert highlight in found, name
+
+
+
+def test_expand_all_takes_the_counts_and_decodes_nothing(app):
+    counts = np.array([2, 0, 3, 1])
+    model = fake_model(counts)
+    decoded = []
+    model._decode = lambda row: decoded.append(row) or []
+    model.expand_all(counts)
+    assert model.rowCount() == 4 + 6 and decoded == [] and model._decoded == {}
+    model.expand_all(np.zeros(4, np.int64))
+    assert model.rowCount() == 4
+
+
+def test_frames_after_the_cursor_have_no_signals_when_everything_expands(app):
+    counts = np.array([2, 2, 2])
+    model = fake_model(counts, present=np.array([True, False, True]))
+    model.expand_all(counts)
+    assert [model.is_expanded(p) for p in range(3)] == [True, False, True]
+
+
+def test_the_decoded_signals_cache_is_capped_and_forgets_the_oldest(app, monkeypatch):
+    from can_toolbox.ui.logview import trace as trace_module
+
+    monkeypatch.setattr(trace_module, "DECODE_CACHE", 3)
+    model = fake_model([1] * 6)
+    for row in range(5):
+        model._decode_cached(row)
+        assert len(model._decoded) <= 3
+    assert list(model._decoded) == [2, 3, 4]
+    model._decode_cached(2)  # touched: now the newest
+    model._decode_cached(5)
+    assert list(model._decoded) == [4, 2, 5]
+
+
+def test_expand_all_counts_again_the_positions_whose_frame_changed_during_the_count(app):
+    counts = [2, 1, 3]
+    model = fake_model(counts, rows=[0, 1, 2])
+    counted = model.rows
+    model.update_rows(np.array([2, 1, 0]))  # the cursor moved: other frames under positions 0 and 2
+    model.expand_all(np.array([2, 1, 3]), counted)  # counts of the old frames
+    assert [model._layout.child_count(p) for p in range(3)] == [3, 1, 2]
