@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from functools import partial
 
-from PySide6.QtCore import QSettings
+from PySide6.QtCore import QSettings, QUrl
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -28,6 +29,10 @@ from can_toolbox.ui.settings_dialog import (
 from can_toolbox.ui.theme import configure_appearance, current_theme
 from can_toolbox.ui.tool_windows import ToolWindow
 from can_toolbox.ui.widgets import dialog_buttons
+
+REPO_URL = "https://github.com/longvo92/can-toolbox"
+# The README's Documentation section links the guide, the migration notes and the architecture.
+DOCS_URL = REPO_URL + "#documentation"
 
 
 def _read_resource_text(filename: str) -> str:
@@ -116,8 +121,11 @@ class MainWindow(LogViewerWindow):
         self._binder.bind(help_menu.setTitle, "Help")
         user_guide_action = help_menu.addAction("")
         release_note_action = help_menu.addAction("")
+        docs_action = help_menu.addAction("")
+        repo_action = help_menu.addAction("")
         about_action = help_menu.addAction("")
         for action, key in ((user_guide_action, "User Guide"), (release_note_action, "Release note"),
+                            (docs_action, "Documentation on GitHub"), (repo_action, "GitHub Repository"),
                             (about_action, "About")):
             self._binder.bind(action.setText, key)
         user_guide_action.triggered.connect(
@@ -126,6 +134,8 @@ class MainWindow(LogViewerWindow):
             )
         )
         release_note_action.triggered.connect(self._show_release_note)
+        docs_action.triggered.connect(partial(self._open_url, DOCS_URL))
+        repo_action.triggered.connect(partial(self._open_url, REPO_URL))
         about_action.triggered.connect(lambda: self._show_help_document(
             "About", "help/about_vi.md" if self.gui_language == "vi" else "help/about.md",
         ))
@@ -240,6 +250,11 @@ class MainWindow(LogViewerWindow):
             QMessageBox.critical(self, title, self._tr("Unable to open help file: {error}", error=exc))
             return
         self._show_markdown(title, content)
+
+    def _open_url(self, url: str) -> None:
+        """Open a page in the default browser; the app itself makes no network call."""
+        if not QDesktopServices.openUrl(QUrl(url)):
+            QMessageBox.critical(self, self._tr("Help"), self._tr("Unable to open {url}", url=url))
 
     def _show_release_note(self) -> None:
         title = self._tr("Release note")

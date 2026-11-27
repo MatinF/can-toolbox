@@ -318,6 +318,12 @@ Added/Removed.
 | M, Alt+← / Alt+→ | Add a marker; previous / next marker |
 | Esc | Clear the reference frame |
 
+## More documentation
+
+**Help → Documentation on GitHub** opens the repository's documentation page: this guide, the
+Vietnamese guide, [Migrating from 1.0](https://github.com/longvo92/can-toolbox/blob/main/docs/migration-2.0.md),
+the architecture notes and the changelog. **Help → GitHub Repository** opens the source and releases.
+
 ## Good to know
 
 - The viewer never replays or simulates a log.

@@ -286,6 +286,18 @@ class GuiInputTests(unittest.TestCase):
                     action.trigger()
                 show.assert_called_once_with("Release note", visible)
 
+    def test_help_menu_opens_the_github_pages(self):
+        help_menu = self.window.menuBar().actions()[-1].menu()
+        expected = {
+            "Documentation on GitHub": "https://github.com/longvo92/can-toolbox#documentation",
+            "GitHub Repository": "https://github.com/longvo92/can-toolbox",
+        }
+        for text, url in expected.items():
+            action = next(item for item in help_menu.actions() if item.text() == text)
+            with patch(f"{_SHELL}.QDesktopServices.openUrl", return_value=True) as open_url:
+                action.trigger()
+            self.assertEqual(open_url.call_args.args[0].toString(), url)
+
     def test_dark_system_palette_does_not_leak_into_workspace(self):
         from can_toolbox.ui import theme as app_theme
 
