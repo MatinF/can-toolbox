@@ -1,211 +1,244 @@
 # User Guide
 
-The window is the Log Viewer. **File** holds everything about the open log, **Tools**
-opens DBC Compare in its own window, and **Settings → Settings…** holds the language, the
-theme (follow Windows, Light or Dark), the graph line and cursor widths and the MATLAB
-executable.
+CAN Toolbox opens on the **Log Viewer**: a trace of your CAN log, a graph of its signals and
+the panels around them. Everything about a log is in the **File**, **View** and **Measurement**
+menus. **Tools → DBC Compare…** opens the DBC comparison in its own window, and **Settings →
+Settings…** holds the language, the theme (follow Windows, Light or Dark), the graph line and
+cursor widths and the MATLAB executable.
 
-## Log Viewer
+## Quick start
 
-1. **File → Open Log…** (Ctrl+O) or drop `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log` (candump) or `.csv` files on the window. Several files can be chosen or dropped at once; each one is read in turn, in the background, and **Cancel** stops the queue. **File → Recent Logs** reopens the last eight logs, and **Reload** (F5) reads the log on screen again.
-2. Logs add up: the **Logs** tab beside the trace lists every open log as a source of the measurement, with **Active**, start and end, **Offset**, **Channel Mapping**, frames, channels and path. Tick **Active** to merge a log into the trace and the graph (see *Several logs in one measurement*); double-click a row, or use **Enable only this**, to show that log alone. Its menu also has **Enable All**, **Disable**, **Export…**, **Reload** and **Close** (several rows at once). Every log keeps its frames in memory, and merging builds one more table, so close the logs you are done with.
-   A log loads every channel it holds; the **Channels** column lists them. To narrow down, use the trace channel filter, then the filtered-frames option of **Export**. A workspace saved by an older version may carry a channel choice: it is ignored, and **Log Info** says so.
-3. The signal list does not change when you switch logs. A signal the log on screen does not carry is greyed out, with *not in this log* in its tooltip, and its lane is not drawn.
-4. **File → DBC Files…** adds databases and assign each to **All channels** or one CAN channel. A channel-specific DBC wins; dropping `.dbc` files on the window adds them for all channels.
-5. The trace lists every frame: time, channel, ID (extended IDs end in `x`, as in CANoe), message name, direction, type, DLC and data. Error frames are red. Click a column header to sort by it (the arrow shows the column and direction), click it again to reverse, and click **Time** to go back to time order (slot order in Fixed position); frames with equal values keep their time order, and **Data** sorts by byte value. In Fixed position the rows are ordered by what they show at cursor 1 when you sort or filter, and moving the cursor does not reorder them. Marker rows are listed only in time order, and the strip of pinned frames is not sorted.
-6. **Expand a frame** (the arrow, double-click or →) to read its decoded signals under it: the signal name in **Name** and its physical value, or the value-table text, in **Data**. Frames without a DBC message have nothing to expand. **Expand All** and **Collapse All** are the **+** and **−** buttons at the end of the filter bar and in the right-click menu; Expand All counts the signals in the background (the status bar says so), so even a very long trace opens without a question, and the rows on screen decode as you scroll.
-7. **View** shows what the first screen leaves out: **Signal Browser**, **Statistics** and **Log Info**. Right-click the trace to open one as its own window, to plot every signal of a message, or to move the cursor to a frame. Drag a panel back onto the window to dock it; the layout comes back next time.
-8. The **filter bar** is part of the Trace panel. It accepts IDs, ranges and name fragments, for example `100, 200-2FF, 18FF00x, Engine`; press Enter to apply. **Channel**, **Direction** and **Errors** narrow the trace further. The **signal condition** field next to it keeps the frames whose decoded signals meet a test, for example `EngSpeed > 3000`, `GearLock == "LOCKED"` or `CAN2::Brake.Pressure >= 10 and not Gear == 0`: comparisons use `==`, `!=`, `<`, `<=`, `>`, `>=` against a number (`0x1F` too) or a value-table text, and combine with `and`, `or`, `not` and brackets. A frame that does not carry a signal never passes a test on it, so `and` across two messages matches nothing (use `or`) and `not` only hides frames that carry the signal. A mistake is marked at the field with its position and the previous condition stays on. **Find** jumps to the next or previous matching frame.
-9. **Mode** picks how the trace lists frames. **Fixed position** (the default) has one row per channel and ID, showing its newest frame at or before cursor 1, as CANoe's fixed-position trace does; moving the cursor updates the rows and keeps expanded rows open, and a message that has not appeared yet is greyed. **Chronological** lists every frame in time order: moving cursor 1 selects the frame at it, and selecting a frame moves cursor 1. A new filter or mode collapses expanded rows. **Set cursor here** in a row's menu moves cursor 1 to its frame. **Time → Absolute** shows wall-clock time when the log records its start.
-10. **Drag** a selected message row onto the graph or the signal list to plot all its signals in a group named after the message, or a selected signal row to plot just that signal (the press must land on a row that is already selected). **Pin** (right-click a frame) keeps it in a strip above the trace, in time order; choosing a pinned frame moves cursor 1 and the graph there and selects it in the trace. Pins follow their frames through filters, offsets and merge changes, and are saved in the workspace; a pin whose log is not on screen is counted as *not in this view*. **Unpin** and **Unpin All** are in the strip's menu.
-11. **Set as Reference** (right-click a frame) marks one frame as the one to compare with: **Time → Δt to reference** then shows signed times from it, and every other frame of the same message (channel and ID) highlights the data bytes that differ from the reference's. **Esc** in the trace clears the reference; it is saved in the workspace and found again after a reload.
-12. **View → Detail View** (also in the trace's right-click menu) opens a panel under the trace with everything about the selected frame: relative and absolute time, channel, ID, message name and comment, DLC, type and flags (FD, BRS, ESI, remote, error), the log it came from, the data bytes, and a table of its signals with value, raw value (`dec (0xHEX)`), unit and DBC comment. A marker row shows the marker instead. The panel follows the **Display** choices (hex or decimal, symbolic or numeric) and is remembered.
-13. **Statistics** lists counts and cycle times per message (tab **Messages**) and, in the **Channels** tab, frames, frames per second (average and busiest second), error, remote, CAN FD and BRS frames and the estimated bus load of every channel. The bus load needs the channel's bitrate (see *Bitrates*) and counts every frame of the log, whatever the trace filter says; it is an estimate from the bits of each frame with stuffing, as a log holds no retransmissions or error frames. A channel without a bitrate shows no load, with the reason as a tooltip. **Log Info** shows the file, start time, DBCs, the engine log of the last export and anything the reader skipped, such as LIN objects.
+1. **File → Open Log…** (Ctrl+O), or drop `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
+   (candump) or `.csv` files on the window.
+2. **File → DBC Files…** and add your databases, for all channels or for one.
+3. Expand a frame in the trace to read its signals.
+4. Open **View → Signal Browser** and double-click a signal to plot it.
+5. **File → Export…** (Ctrl+E) writes the part of the log you need in the formats you need.
 
-### Graphics
+## Opening logs and DBC files
 
-Open **View → Signal Browser** — its own window, with a search box and **Channel** and
-**Message** filters. Double-click a signal, drag a selection onto the graph, or click
-**Add to Graph**. Each signal gets its own plot on a shared time axis and holds its value
-until the next frame.
+- Several files can be opened or dropped at once. They are read one after another in the
+  background; **Cancel** stops the queue. **File → Recent Logs** reopens the last eight, and
+  **Reload** (F5) reads the log on screen again.
+- Logs add up rather than replace each other. The **Logs** tab lists every open log; see
+  *Several logs at once*.
+- A log loads every channel it holds. To narrow down, use the trace's **Channel** filter.
+- **File → DBC Files…** assigns each database to **All channels** or to one CAN channel. A
+  channel-specific DBC wins. Dropping `.dbc` files on the window adds them for all channels.
+- Each open log keeps its frames in memory, so close the logs you are done with.
 
-**View → New Graphics** (or the **+** beside the tabs) opens another Graphics tab with its own signal
-list, groups, layout and Y ranges; double-click a tab, or right-click it, to rename or close it.
-Cursors, markers and the time range are shared by all tabs, and only the tab on screen is drawn.
-A workspace saves every tab.
+## The trace
 
-The list beside the graph is what is plotted. Each row shows the signal in the colour of
-its curve, its **Value** at cursor 1 — the name from the value table where the signal has
-one — the plain number behind it in **y**, its **Value2** at cursor 2, and **Min**, **Max**
-and **Delta** — over the span between the cursors while measuring, otherwise over the time
-range on screen. Rows are banded so a long list stays readable. Untick a row to keep a
-signal in the list without drawing it; the Value2 and Delta columns appear with the second
-cursor, and the header's right-click menu hides the rest.
+The trace lists every frame: time, channel, ID (extended IDs end in `x`, as in CANoe), message
+name, direction, type, DLC and data. Error frames are red.
 
-Group rows carry a tinted band across the whole row, so a group is easy to pick out.
+- **Mode** chooses how frames are listed. **Fixed position** (the default) shows one row per
+  channel and ID with its newest frame at or before cursor 1, like CANoe's fixed-position trace;
+  a message that has not appeared yet is greyed. **Chronological** lists every frame in time
+  order, and cursor 1 follows the selected frame.
+- **Time** shows relative time, **Absolute** wall-clock time (when the log records its start) or
+  **Δt to reference**.
+- **Expand a frame** (the arrow, double-click or →) to read its decoded signals: the name in
+  **Name**, the physical value or value-table text in **Data**. **+** and **−** at the end of the
+  filter bar expand or collapse everything.
+- **Sort** by clicking a column header; click again to reverse and click **Time** to go back to
+  time order. Equal values keep their time order.
+- **View → Display** switches IDs and data between hex and decimal, and signal values between
+  symbolic and numeric.
+- **View → Detail View** (also in the right-click menu) opens a panel under the trace with
+  everything about the selected frame: times, channel, ID, message name and comment, flags,
+  source log, data bytes and a table of its signals with value, raw value, unit and DBC comment.
+- **Source** (right-click the trace header) shows which log each frame came from.
 
-Right-click the list for **Add Signals…**, **New Group**, **Rename**, **Delete**,
-**Move to Group**, **Expand/Collapse All** and **Ctrl+click plot mode**. In plot mode the
-selected rows are exactly what the graph draws: every checkbox is ticked and they stop doing
-anything, so the two ways of choosing lanes never fight. Switching the mode off hands the
-decision back to the checkboxes, with everything ticked. Drag rows to reorder them or to move them between
-groups, and press Delete to remove them. Sixteen lanes are drawn at a time; the list itself
-is not limited.
+### Filter and find
 
-Every lane's Y axis reads like CANoe: the signal name and unit run up its left edge in the signal's colour, the numbers and the axis line take that colour, short minor ticks sit between the labelled ones, and a signal with a value table shows its texts instead of numbers.
+The filter bar takes IDs, ranges and name fragments, for example `100, 200-2FF, 18FF00x, Engine`;
+press Enter to apply. **Channel**, **Direction** and **Errors** narrow the trace further.
 
-A group normally gives each of its signals a lane of its own. **Layout → One Lane** in the group's
-right-click menu draws the group's ticked signals over each other in a single lane with one shared
-Y axis (the group row shows `≡`): the names up the lane's axis keep their curves' colours, hovering lists
-every signal, **Fit Y** covers all of them, and a cursor drag snaps to the selected signal (else the first).
-A lane holds at most 16 signals, and one that mixes units says so in its axis tooltip. **Bus load** of a channel is a
-signal too: right-click the channel in **Statistics → Channels → Plot Bus Load**, or pick *Bus* in the Signal Browser. It
-needs the channel's bitrate (see *Bitrates*) and shows the estimated load in percent per 100 ms. **Separate Lanes**
-undoes it; the zoom and cursors stay either way, and the layout is saved in the workspace.
+The **signal condition** field keeps the frames whose decoded signals meet a test:
 
-**Y Range** (right-click a signal, or a one-lane group, in the list, or right-click its lane in the graph)
-sets how the lane scales: **Auto** follows the data, **Fixed…** shows the minimum and maximum you type.
-**Store Current Scaling** fixes the lane at what it shows now and **Restore** brings the stored range back
-after a Y zoom. **Fit Y** leaves fixed lanes alone (**Fit Y Including Fixed** fits one anyway), and
-**View → Default All Y** sets every lane back to Auto while keeping the stored ranges. Modes and ranges are saved
-in the workspace.
+```text
+EngSpeed > 3000
+GearLock == "LOCKED"
+CAN2::Brake.Pressure >= 10 and not Gear == 0
+```
 
-The graph has its own toolbar:
+Use `==`, `!=`, `<`, `<=`, `>`, `>=` against a number (`0x1F` works) or a value-table text, and
+combine tests with `and`, `or`, `not` and brackets. Prefix `CAN2::` or `Message.` to pick one
+signal. A frame that does not carry the signal never passes, so `and` between two messages
+matches nothing; use `or`. A mistake is marked at the field and the previous condition stays on.
+
+**Find** jumps to the next or previous matching frame.
+
+### Pin, reference and copy
+
+- **Pin** (right-click a frame) keeps it in a strip above the trace. Choosing a pinned frame moves
+  cursor 1 and the graph there. **Unpin** and **Unpin All** are in the strip's menu.
+- **Set as Reference** marks one frame to compare with: **Time → Δt to reference** shows signed
+  times from it, and other frames of the same message highlight the data bytes that differ.
+  **Esc** clears it.
+- **Copy** (Ctrl+C) copies the selected rows; **Export Selection…** exports just those frames.
+
+## Plotting signals
+
+Open **View → Signal Browser**, which has a search box and **Channel** and **Message** filters.
+Double-click a signal, drag a selection onto the graph, or click **Add to Graph**. You can also
+drag a message row from the trace onto the graph or the signal list to plot all its signals in a
+group named after the message. Each signal gets its own plot on a shared time axis and holds its
+value until the next frame.
+
+### The signal list
+
+The list beside the graph holds what is plotted. Each row shows the signal in the colour of its
+curve, its **Value** at cursor 1 (the value-table text where there is one), the plain number in
+**y**, the value at cursor 2 in **Value2**, and **Min**, **Max** and **Delta** over the span
+between the cursors while measuring, otherwise over the time range on screen. Untick a row to
+keep the signal without drawing it. A signal that the log on screen does not carry is greyed out
+and not drawn.
+
+Right-click the list for **Add Signals…**, **New Group**, **Rename**, **Delete**, **Move to
+Group**, **Expand/Collapse All** and **Ctrl+click plot mode** (the selected rows are exactly
+what the graph draws). Drag rows to reorder them or move them between groups; Delete removes
+them. Up to sixteen lanes are drawn at a time.
+
+### Layout and Y axis
+
+- A group gives each signal its own lane. **Layout → One Lane** (group right-click menu) draws
+  the group's ticked signals over each other on one shared Y axis. A lane holds at most 16
+  signals.
+- The Y axis reads like CANoe: the signal name and unit run up its edge in the signal's colour,
+  and a signal with a value table shows its texts instead of numbers.
+- **Y Range** (right-click a signal or a lane) chooses **Auto**, which follows the data, or
+  **Fixed…**, which shows the minimum and maximum you type. **Store Current Scaling** and
+  **Restore** bring a stored range back after zooming. **View → Default All Y** sets every lane
+  back to Auto.
+- **View → New Graphics** (or **+** beside the tabs) adds a Graphics tab with its own signals,
+  groups and layout. Double-click or right-click a tab to rename or close it. Cursors, markers
+  and the time range are shared by all tabs.
+- **Bus load** of a channel plots as a signal too: right-click the channel in **Statistics →
+  Channels → Plot Bus Load**. It needs the channel's bitrate (see *Bitrates*).
+
+### Graph toolbar and cursors
 
 | Button | Does |
 |---|---|
-| **Fit** / **Fit X** / **Fit Y** | Fit both axes, the time axis only, or the plots only. Fit shows the whole log, or at most 1000 s of it around the view |
+| **Fit** / **Fit X** / **Fit Y** | Fit both axes, the time axis only, or the plots only |
 | **Zoom in / out** | Scale the time axis around cursor 1 |
-| **Cursor 1 / Cursor 2** | Show the main cursor and the measurement cursor; switching one on brings it to the middle of the view. **Ctrl+.** shows cursor 1 alone, **Ctrl+,** both; the same shortcut again hides them |
-| **◀ / ▶** | Move cursor 1 to the previous or next time the selected signal changes value |
-| **Show samples** | Mark every sample with a dot, when the zoom leaves room for them |
+| **Cursor 1 / Cursor 2** | Show the main cursor and the measurement cursor |
+| **◀ / ▶** | Move cursor 1 to the previous or next value change of the selected signal |
+| **Show samples** | Mark every sample with a dot, when the zoom leaves room |
 | **Remove plot / Clear** | Drop the selected plot, or all of them |
-| **Image ▾** | Save the plots as a PNG, or copy them to the clipboard |
+| **Image ▾** | Save the plots as a PNG or copy them to the clipboard |
 
-A log opens on its last 50 s with cursor 1 on its last frame; the scroll bar under the graph
-moves along the log, and zooming out stops at 1000 s (**Settings → Graph** changes both).
-Adding, removing or unticking a signal leaves the other plots, the zoom and the cursors as
-they are; every signal in the list is decoded in the background, ticked or not.
-
-Each plot is named in its top-left corner, in the colour of its curve; the left axis shows
-numbers only, and its tooltip has the full name and unit. Hover a plot to read the signal, the
-time under the mouse and the value held there (a signal with a value table also shows the
-number behind the name). **Go to Time…** (**Ctrl+G**, View menu) puts cursor 1 on a time you
-type and centres the graph on it: seconds from the first frame (`12.5`), a time of day
-(`12:34:56.789`, the way the trace shows Absolute times) or a date and time
-(`2024-05-01 12:34:56.789`); the last two need a log with a start time. Moving cursor 1 updates the trace. A dragged cursor snaps to the nearest sample of the plot it is
-dragged in; hold **Shift** to place it freely. **←** / **→** step cursor 1 one sample of the
-selected signal at a time. A dashed stretch of curve means samples went missing: the hold
-lasted more than 1.5 send periods (the DBC cycle time, or the measured one); signals sent on
-event are never dashed. Zoom in to see a missed stretch shorter than a few pixels. With **Cursor 2** on, the readout lists the value at each cursor,
-their difference and Δt. The end of the toolbar reads t1 for cursor 1, plus t2 and Δt when
-cursor 2 is on.
+- A log opens on its last 50 s with cursor 1 on its last frame. The scroll bar under the graph
+  moves along the log; zooming out stops at 1000 s (**Settings → Graph** changes both).
+- Drag a cursor and it snaps to the nearest sample; hold **Shift** to place it freely. ← / →
+  step cursor 1 one sample of the selected signal.
+- **View → Go to Time…** (Ctrl+G) puts cursor 1 on a time you type: seconds from the first
+  frame (`12.5`), a time of day (`12:34:56.789`) or a date and time (`2024-05-01 12:34:56.789`).
+  The last two need a log with a start time.
+- With **Cursor 2** on, the readout lists the value at each cursor, their difference and Δt.
+- A dashed stretch of curve means samples went missing: the value was held for more than 1.5
+  send periods. Signals sent on event are never dashed.
 
 ### Markers
 
-A marker flags a moment. **Double-click the strip above the plots** (or press **M** with the
-graph focused) to add one at cursor 1, on the nearest sample unless you hold **Shift**; drag a
-flag to move it, right-click it to edit, lock, hide or delete it. **View → Markers Panel**
-lists them all: go to one, edit its name, colour, group and comment, hide it, or pick two and
-**Measure Δt**. **Alt+←** / **Alt+→** jump cursor 1 to the previous or next marker. Markers
-stored in the log (CANoe global markers) show up locked: hide them, but they cannot be moved
-or deleted. Your own markers are saved in the workspace and keep their wall-clock time when
-the merged logs change. In the chronological trace markers are rows at their time;
-choosing one puts cursor 1 on it.
+A marker flags a moment. Double-click the strip above the plots, or press **M** with the graph
+focused, to add one at cursor 1. Drag a flag to move it; right-click it to edit, lock, hide or
+delete it. **View → Markers** lists them all: edit name, colour, group and comment, or pick two
+and **Measure Δt**. **Alt+←** / **Alt+→** jump to the previous or next marker. Markers stored in
+the log (CANoe global markers) are locked: you can hide them but not move or delete them. In the
+chronological trace, markers appear as rows at their time.
 
-### Workspaces
+## Statistics and bitrates
 
-**Workspace → Save Workspace…** stores the log, DBC assignments, trace settings, plotted
-signals and cursors in a `.cantoolbox.json` file; **Open Workspace…** (or dropping the file
-on the window) brings it all back. Paths are stored relative to the workspace file, so a
-project folder can be moved or shared. A workspace opens even when its logs are gone: the DBCs,
-signal list, filters and the rest are restored, the trace and graph stay empty, and the Logs tab
-lists each log as **Not found** (or **Cannot read** when the file is damaged). Double-click it, or use
-**Locate…**, to point it at the file: it is read with the offset, channel mapping and tick it had.
-**Close** forgets it; saving the workspace keeps the logs that are still listed.
-
-While a workspace is open, the window title reads **CAN Toolbox | name** (the name of its
-`.cantoolbox.json` file).
-
-### Several logs in one measurement
-
-Every open log is a source of one **measurement**, as in CANoe's Offline Mode. The ticked
-(**Active**) sources are merged into one trace, graph, statistics table and export; with one
-ticked source nothing differs from opening that log alone. **Measurement → Add Logs…** opens
-logs and ticks them beside the others.
-
-- **Merge mode:** *Merge by Date/Time* (default) puts every log at its own start time, so a gap
-  between two files stays a gap on the graph. *Merge by Time Stamp Only* starts every log at 0 and
-  lays the runs over each other. A log with no absolute start time (candump or CSV without a date)
-  cannot be placed by date: it is marked in the Logs tab, left out of the merge and reported in
-  **Log Info**; choose *Time Stamp Only* or give it an **Offset**.
-- **Offset:** double-click the **Offset** cell and type seconds (`1.5`, `-0.25`) to shift one log.
-- **Overlaps:** two ticked logs that hold frames of the same channel (after channel mapping) in the
-  same time span are marked in the Logs tab, in its tooltip and in the status bar, with the
-  channel and the span. Nothing is blocked. Different channels at the same time are normal. The
-  warning compares each log's first and last frame, so it also fires for logs that interleave
-  without ever sharing a moment.
-- **What stays:** ticking, unticking, an offset, a channel mapping or the merge mode builds the
-  merged view again in the background, and the signal list, cursors and zoom stay where they were.
-  **Enable only this** is a switch, not a setting change: the log opens as you left it.
-- **Source:** right-click the trace header and tick **Source** to show which file each frame came
-  from. With two or more logs merged the filter bar also gets a **Source** list to show one of them.
-- **Add Folder…** (Measurement menu, or drop a folder on the window) adds every log in a folder,
-  optionally with its subfolders, ordered by start time. It counts the files and warns before
-  reading a lot of data (more than 20 files or 1 GB). Files that cannot be read are listed in
-  **Log Info**; the others are added.
-- **Memory:** merging builds a second table as large as the ticked logs together, on top of the
-  logs themselves.
-- Workspaces store which logs are ticked, their offsets and mapping sets, and the merge mode.
-
-### Channel mapping
-
-**Measurement → Channel Mapping…** keeps named sets of channel pairs (CAN 1 shown as CAN 3), as
-CANoe's Offline Mode does. Make a set with **New**, add rows or type `1=3, 2=4` and press
-**Apply**, then **Save**. A channel the set does not list keeps its number.
-
-Pick a set per log in the **Channel Mapping** column of the Logs tab. The log is mapped right
-after it is read, so the trace, the graph, statistics, DBC channel scopes and Export all use the
-new numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1. A log that holds
-frames of two channels that land on the same number is reported in **Log Info**. The status bar
-reads *Channel mappings active* while an enabled log uses a set that moves a channel. Deleting a
-set that logs use shows them as logged again; renaming it updates them. Workspaces store the sets.
+**View → Statistics** has two tabs. **Messages** lists counts and cycle times per message.
+**Channels** lists frames, frames per second (average and busiest second), error, remote, CAN FD
+and BRS frames, and the estimated bus load of every channel. **View → Log Info** shows the file,
+start time, DBCs, the log of the last export and anything the reader skipped, such as LIN
+objects.
 
 ### Bitrates
 
-**Measurement → Bitrates…** lists the channels of the log on screen with a
-**Nominal** and a **Data** bitrate in kbit/s; the data bitrate is the CAN FD data phase. They are what the estimated
-bus load is computed from. A DBC that carries the database attributes `Baudrate` and `BaudrateCANFD` supplies them
-without typing (the **From** column names the DBC); a value you type wins, and an empty cell uses the DBC again.
-A channel without any bitrate gets no bus load, never a guess, and a DBC value outside 10–1000 kbit/s (10–15000
-for data) is ignored and explained in **Log Info**. Workspaces store the bitrates you typed.
+The bus load is an estimate from the bits of each frame, including stuffing; a log holds no
+retransmissions or error frames. It counts every frame of the log, whatever the trace filter
+says, and it needs the channel's bitrate. **Measurement → Bitrates…** lists the channels with a
+**Nominal** and a **Data** (CAN FD) bitrate in kbit/s. A DBC with the attributes `Baudrate` and
+`BaudrateCANFD` supplies them; a value you type wins. A channel without a bitrate shows no load,
+with the reason as a tooltip.
+
+## Several logs at once
+
+Every open log is a source of one **measurement**, as in CANoe's Offline Mode. The sources
+ticked as **Active** in the **Logs** tab are merged into one trace, graph, statistics table and
+export. With one ticked source nothing differs from opening that log alone.
+
+- **Measurement → Add Logs…** opens logs and ticks them beside the others. **Add Folder…** (or
+  dropping a folder) adds every log in a folder, optionally with subfolders, ordered by start
+  time, and warns before reading a lot of data (more than 20 files or 1 GB).
+- Double-click a row, or use **Enable only this**, to look at one log alone. The row menu also
+  has **Enable All**, **Disable**, **Export…**, **Reload** and **Close**.
+- **Merge by Date/Time** (default) puts every log at its own start time, so a gap between files
+  stays a gap. **Merge by Time Stamp Only** starts every log at 0 and lays the runs over each
+  other. A log without an absolute start time (candump or CSV without a date) is left out of a
+  date merge and flagged; use *Time Stamp Only* or give it an **Offset**.
+- **Offset:** double-click the cell and type seconds (`1.5`, `-0.25`) to shift one log.
+- **Overlaps:** two active logs with frames of the same channel in the same time span are
+  flagged in the Logs tab and the status bar. Nothing is blocked.
+
+### Channel mapping
+
+**Measurement → Channel Mapping…** keeps named sets of channel pairs (CAN 1 shown as CAN 3). Make
+a set with **New**, add rows or type `1=3, 2=4`, press **Apply**, then **Save**. A channel the
+set does not list keeps its number. Pick a set per log in the **Channel Mapping** column of the
+Logs tab. The trace, graph, statistics, DBC channel assignments and Export all use the new
+numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1.
+
+## Workspaces
+
+A workspace is one `.cantoolbox.json` file that remembers your session: the logs, DBC
+assignments, trace settings, plotted signals, markers, pins, bitrates, channel mappings and
+cursors.
+
+- **File → Save Workspace…** (Ctrl+S) writes it; **Open Workspace…**, or dropping the file on
+  the window, brings it back; **New Workspace** (Ctrl+N) starts clean.
+- Paths are stored relative to the workspace file, so a project folder can be moved or shared.
+- A workspace opens even when its logs are gone. The Logs tab lists each as **Not found** (or
+  **Cannot read**); double-click it or use **Locate…** to point it at the file.
 
 ## Export
 
-**Export…** works on the log that is open and writes every selected format from the same cut.
+**File → Export…** (Ctrl+E) writes the active logs, merged, from one cut into every format you
+tick. **Export…** in a Logs-tab row exports that log alone; **Export Selection…** in the trace
+menu exports only the selected frames.
 
-1. **Range:** the whole log, the span between the two graph cursors, or a from/to in seconds. Tick **Only frames shown in the trace** to apply the current filter. **Channel mapping** renumbers the channels shown once more with one of the sets of **Measurement → Channel Mapping…**, and **Time base** keeps the original times or restarts at 0.
-2. **Output formats:** BLF, ASC, MF4, CSV, **MAT frames**, **MAT signals**, **Simulink Dataset**. The two signal formats decode the cut and need definitions: the DBCs assigned in the viewer, a mapping config, an Excel template, or any combination.
-3. **Signal definitions:** a **Mapping config** (`.yaml`, `.yml`, `.json` or `.txt`) and an optional **Excel template**. **Save Excel template…** writes an empty workbook with the right columns; **Save upgraded config…** rewrites an older config in the current schema.
-4. **Output:** a folder and one file name, written exactly as you type it. Each format adds its own extension. MAT frames, MAT signals and a Dataset all write `<name>.mat`, so ticking more than one of them in a run leaves only the last.
+1. **Range:** the whole log, the span between the two graph cursors, or a from/to in seconds.
+   Tick **Only frames shown in the trace** to apply the current filter.
+2. **Channel mapping** renumbers channels once more with one of your sets. **Time base** keeps
+   the original times or starts at 0.
+3. **Output formats:** BLF, ASC, MF4, CSV, **MAT frames**, **MAT signals**, **Simulink Dataset**.
+   The two signal formats decode the cut and need definitions: the DBCs assigned in the viewer,
+   a mapping config, an Excel template, or any combination.
+4. **Output:** a folder and one file name, written as you type it. Each format adds its own
+   extension. MAT frames, MAT signals and a Dataset all write `<name>.mat`, so ticking more than
+   one of them leaves only the last. Existing files are overwritten.
 
 | Inputs | Files |
 |---|---|
-| No definitions | `<name>.mat` with a `Frames` struct, and whatever frame formats you ticked |
+| No definitions | `<name>.mat` with a `Frames` struct, plus any frame formats you ticked |
 | DBCs only | `<name>.mat`: one group per message, its signals inside |
 | Mapping config or Excel template | `<name>.mat`, or `<name>_input.mat` and `<name>_output.mat` when you declared both sides |
 
-A BLF cut keeps CAN and CAN FD frames, error frames, channels, direction and nanosecond
-times. Markers, comments and non-CAN objects are not copied; **Log Info** names them.
-ASC keeps its start time to the millisecond and stores no ID or data for error frames.
-Signals keep their CAN timestamps relative to the first frame; nothing is resampled.
-Integer datatypes round and saturate like MATLAB, and existing files are overwritten.
+A BLF cut keeps CAN and CAN FD frames, error frames, channels, direction and nanosecond times;
+markers, comments and non-CAN objects are not copied, and **Log Info** names them. ASC keeps its
+start time to the millisecond and stores no ID or data for error frames. Signals keep their CAN
+timestamps; nothing is resampled. A Simulink Dataset needs MATLAB; everything else does not.
 
 ### Mapping files
 
-One schema, written as YAML, JSON or TXT. Each element names its datatype and, optionally,
-the CAN signal it comes from, a `status_mapping` applied first, a `formula` applied after,
-or a constant `value` that is never decoded.
+A mapping config is one schema, written as YAML, JSON or TXT. Each element names its datatype
+and, optionally, the CAN signal it comes from, a `formula` applied after decoding, a
+`status_mapping` applied first, or a constant `value` that is never decoded.
 
 ```yaml
 version: 2
@@ -222,58 +255,73 @@ interfaces:
         value: true
 ```
 
-The Excel template is fixed: sheets **Inputs** and **Outputs**, header in row 1,
-columns `Interface | Data Element | CAN Signal | Datatype | Formula | Status Mapping | Enabled`.
-Where a config and a template describe the same element, the config wins.
-`excel_skip_keywords` drops template rows containing one of the words.
-A `signal_mapping.yaml` (or `.json`, `.txt`) beside the app is used when no config is chosen.
-Files written for 1.0 still load; see [Migrating from 1.0](https://github.com/longvo92/can-toolbox/blob/main/docs/migration-2.0.md).
+The Excel template has sheets **Inputs** and **Outputs**, a header in row 1 and the columns
+`Interface | Data Element | CAN Signal | Datatype | Formula | Status Mapping | Enabled`. **Save
+Excel template…** writes an empty one; **Save upgraded config…** rewrites an older config in the
+current schema. Where a config and a template describe the same element, the config wins.
+`excel_skip_keywords` drops template rows containing one of the words. A `signal_mapping.yaml`
+(or `.json`, `.txt`) beside the app is used when no config is chosen. Files written for 1.0 still
+load; see [Migrating from 1.0](https://github.com/longvo92/can-toolbox/blob/main/docs/migration-2.0.md).
 
 ## DBC Compare
 
-1. **Tools → DBC Compare…**, then choose **Files** or **Folders** and select the OLD and NEW inputs of the same type.
-2. In **Settings → Settings…** choose the **GUI Language** and **Report Language**. The report follows the GUI by default. Leave **Report Path** empty to save `compared_<old>_vs_<new>.xlsx` beside NEW, or choose an explicit `.xlsx` path.
-3. Optional: in folder mode, use **Manual Pairing…** to force DBC pairs or mark OLD files **Removed**. Saved mappings override automatic matching, including Removed rows. Unlisted OLD files are removed; unreferenced NEW files are added.
-4. In **ECU Pairing…**, select nodes to rename; leave other nodes at **Keep original name**. Original names remain in the report.
-5. Enable **ECU Focus** to scan both inputs, then check the nodes to include. Use **Select ECUs…** to edit the selection. Changing the inputs or the ECU mapping clears the selected nodes.
-6. The report includes all change types within the current ECU scope. Enable **Include Unchanged** to also list unchanged messages and signals.
-7. Click **Run Compare**. Export is automatic; then click **Open Report**.
+1. **Tools → DBC Compare…**, then choose **Files** or **Folders** and select the OLD and NEW
+   inputs of the same type.
+2. In **Settings → Settings…** choose the **GUI Language** and **Report Language**. Leave
+   **Report Path** empty to save `compared_<old>_vs_<new>.xlsx` beside NEW, or choose a path.
+3. In folder mode, **Manual Pairing…** forces DBC pairs or marks OLD files **Removed**. Saved
+   pairs override automatic matching; unlisted OLD files count as removed and unreferenced NEW
+   files as added.
+4. **ECU Pairing…** renames ECU nodes for the comparison; the report keeps the original names.
+5. Enable **ECU Focus** to scan both inputs, then check the nodes to include with **Select
+   ECUs…**. A selected transmitter includes all its changed signals; a selected receiver
+   includes only its own signals. Changing the inputs or the ECU pairing clears the selection.
+6. Enable **Include Unchanged** to also list unchanged messages and signals.
+7. Click **Run Compare**; the report is written automatically. Click **Open Report**.
 
-The finished status shows file errors and pairs requiring review. **Report incomplete** means
-some inputs could not be compared; zero changes in that report does not establish equality.
+The finished status shows file errors and pairs that need review. **Report incomplete** means
+some inputs could not be compared, and zero changes in such a report does not mean equality.
 
-### Pairing
+### How matching works
 
-`classic-v067` pairs same-path DBCs first and then searches for renamed files. Within paired
-files it matches messages by frame key, then name, then rename score. Within paired messages it
-matches signals by name and then rename score. Selecting two files directly or saving a manual
-DBC map forces those file pairs.
+Same-path DBCs are paired first, then renamed files are searched for. Inside paired files
+messages match by frame key, then name, then a rename score; signals match by name, then a rename
+score. Rename confidence (**High**, **Medium**, **Low**) is a heuristic, so review Medium and Low
+rows. A message moved to another DBC or a signal moved to another message appears as
+Added/Removed.
 
-Rename scores must reach 0.55 for DBCs, 0.60 for messages, 0.65 for signals or 0.55 for
-event-like signals. Unmatched entities become Added/Removed. **High/Medium/Low** confidence for
-selected renames is heuristic; ambiguity can lower it. Message moves across DBCs and signal moves
-across messages appear as Added/Removed. Split/merge matching and message/signal mapping editors
-are not supported.
+### The Excel report
 
-### ECU focus
+- **Summary** comes first: Complete or Incomplete, the matching policy, change totals, coverage,
+  file diagnostics and ECU mappings.
+- **DBC Overview** appears in folder reports only. **Message Details** and **Signal Details**
+  can be filtered by type, CAN ID or ECU; rename rows show their confidence and match reason.
+- Names have separate OLD and NEW columns. Other fields show an equal value once, or a change as
+  `old->new`. **Changed Properties** lists the deltas, for example `Start Bit: 56->57; Length:
+  8->16`.
+- Close the workbook before running the comparison again. Duplicate message names, frame keys or
+  signal names are parse errors: a direct-file comparison stops, a folder comparison produces a
+  partial report.
 
-Focus uses routes from both inputs, so the report includes changes that add or remove an ECU's Tx
-or Rx role. A selected transmitter includes all its changed signals. A selected receiver includes
-only its own signals and any message-level changes for the messages carrying them. Selecting an
-endpoint of a saved ECU pair also includes its counterpart on the other baseline. The same node
-name applies across all selected DBCs.
+## Keyboard shortcuts
 
-Summary lists the selected nodes, applicable mappings and change counts. DBC Overview shows only
-file pairs represented in the detail sheets, with counts for the whole DBC. Coverage and parse
-diagnostics still describe the full inputs.
+| Keys | Does |
+|---|---|
+| Ctrl+O / F5 | Open a log / reload it |
+| Ctrl+N / Ctrl+S | New workspace / save workspace |
+| Ctrl+E | Export |
+| Ctrl+G | Go to Time |
+| Ctrl+0, Ctrl+Shift+X, Ctrl+Shift+Y | Fit, Fit X, Fit Y |
+| Ctrl++ / Ctrl+- | Zoom in / out |
+| Ctrl+. / Ctrl+, | One cursor / two cursors |
+| ← / → | Step cursor 1 one sample |
+| M, Alt+← / Alt+→ | Add a marker; previous / next marker |
+| Esc | Clear the reference frame |
 
-### Excel report
+## Good to know
 
-- Begin with **Summary**: Complete/Incomplete, matching policy, change totals, coverage, file diagnostics and ECU mappings. Coverage accounts for known entities as paired, unmatched or not compared; unreadable inventory is **Unknown**.
-- Folder reports include **DBC Overview**. Direct-file reports omit it. If a forced counterpart cannot be parsed, its valid peer is **Not compared**, not Added/Removed.
-- Filter **Message Details** and **Signal Details** by type, CAN ID or ECU. Rename confidence and match reasons appear on selected rename rows. Unchanged rows appear only with Include Unchanged.
-- Names and parent names have separate OLD/NEW columns. Other fields show equal values once or changes as `old->new`. Added/removed entries show only the existing side.
-- **Changed Properties** combines deltas, e.g. `Start Bit: 56->57; Length: 8->16`. No property delta means a blank cell. Use **Text Filters → Contains** for cells listing several ECUs.
-- Close the workbook before regenerating it. Duplicate message names/frame keys or signal names are parse errors. Direct-file errors stop export; folder errors allow a partial report.
-
-Matching has synthetic regression coverage; no production corpus with labeled mappings is available.
+- The viewer never replays or simulates a log.
+- BLF objects other than CAN frames (LIN, Ethernet, comments) are listed in **Log Info** but are
+  not shown in the trace or copied into a cut.
+- DBC rename detection is heuristic; moves across messages or files show as Added/Removed.
+- A CSV written by Export opens again here but has no error-state-indicator flag.
