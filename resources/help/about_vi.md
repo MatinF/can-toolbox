@@ -2,9 +2,9 @@
 
 **Phiên bản {version}** · Phát triển bởi **Long Vo Thien** · Giấy phép MIT
 
-[longvo92/can-toolbox](https://github.com/longvo92/can-toolbox)
+Mã nguồn và bản phát hành: [longvo92/can-toolbox](https://github.com/longvo92/can-toolbox)
 
-CAN Toolbox gom hai công việc CAN thường ngày vào một cửa sổ: kiểm tra thay đổi DBC trước khi tích hợp, và chuyển log BLF đã ghi thành dữ liệu MATLAB cho model và test harness.
+CAN Toolbox đọc log CAN như một trace rồi biến chúng thành file cho bước tiếp theo: log đã cắt, dữ liệu MATLAB cho model, hoặc report Excel về thay đổi giữa hai baseline DBC.
 
 ## Bạn có thể làm gì
 
@@ -16,6 +16,8 @@ CAN Toolbox gom hai công việc CAN thường ngày vào một cửa sổ: ki�
 
 Giao diện và report Excel có thể chọn English hoặc Tiếng Việt riêng, với chủ đề sáng hoặc tối.
 
-## Tải bản phát hành và góp ý
+## Tài liệu, tải về và góp ý
 
-[Tải bản phát hành](https://github.com/longvo92/can-toolbox/releases) · [Báo lỗi](https://github.com/longvo92/can-toolbox/issues)
+[Tài liệu](https://github.com/longvo92/can-toolbox#documentation) · [Tải bản phát hành](https://github.com/longvo92/can-toolbox/releases) · [Báo lỗi](https://github.com/longvo92/can-toolbox/issues)
+
+Cùng các trang này nằm trong **Trợ giúp → Tài liệu trên GitHub** và **Trợ giúp → Kho GitHub**.

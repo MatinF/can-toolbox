@@ -2,7 +2,7 @@
 
 **Version {version}** · Developed by **Long Vo Thien** · MIT License
 
-[longvo92/can-toolbox](https://github.com/longvo92/can-toolbox)
+Source and releases: [longvo92/can-toolbox](https://github.com/longvo92/can-toolbox)
 
 CAN Toolbox reads CAN logs like a trace and turns them into the files the next step needs: a cut log, MATLAB data for a model, or an Excel report of what changed between two DBC baselines.
 
@@ -16,6 +16,8 @@ CAN Toolbox reads CAN logs like a trace and turns them into the files the next s
 
 The interface and the Excel report can each use English or Vietnamese, in a light or dark theme.
 
-## Downloads and feedback
+## Documentation, downloads and feedback
 
-[Download a release](https://github.com/longvo92/can-toolbox/releases) · [Report an issue](https://github.com/longvo92/can-toolbox/issues)
+[Documentation](https://github.com/longvo92/can-toolbox#documentation) · [Download a release](https://github.com/longvo92/can-toolbox/releases) · [Report an issue](https://github.com/longvo92/can-toolbox/issues)
+
+The same pages are under **Help → Documentation on GitHub** and **Help → GitHub Repository**.
