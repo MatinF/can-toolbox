@@ -52,6 +52,21 @@ def _sources(path):
     return document["measurement"]["sources"]
 
 
+def test_the_title_names_the_open_workspace(window, log_files, tmp_path):  # noqa: F811
+    assert window.windowTitle() == "CAN Toolbox"
+    saved = _saved_workspace(window, log_files, tmp_path)
+    assert window.windowTitle() == "CAN Toolbox | session"
+
+    window._reset_workspace()
+    assert window.windowTitle() == "CAN Toolbox"
+    window.open_workspace(saved)
+    _settled(window)
+    assert window.windowTitle() == "CAN Toolbox | session"
+
+    window.save_workspace(tmp_path / "drive.v2.cantoolbox.json")
+    assert window.windowTitle() == "CAN Toolbox | drive.v2"
+
+
 def test_a_workspace_without_its_logs_opens_with_everything_else(window, log_files, tmp_path):  # noqa: F811
     saved = _saved_workspace(window, log_files, tmp_path)
     stored = _sources(saved)

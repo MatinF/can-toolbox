@@ -181,7 +181,7 @@ class LogViewerWindow(QMainWindow):
         self.log_path = settings.value(SETTINGS_PREFIX + "last_log", "", type=str)
         self.dbc_assignments: list[tuple[str, int]] = self._load_assignments()
 
-        self.setWindowTitle("CAN Toolbox")
+        self._update_title()
         self.resize(1280, 860)
         self.setMinimumSize(880, 600)
         self.setAcceptDrops(True)
@@ -1898,6 +1898,7 @@ class LogViewerWindow(QMainWindow):
         path, self._pending_workspace_path = self._pending_workspace_path, None
         self._apply_workspace(workspace)
         self._workspace_path = path
+        self._update_title()
         self._mark_clean()
         if not self.logs.entries and self.logs.missing:
             gone = all(item.reason == "not_found" for item in self.logs.missing)
@@ -2367,6 +2368,13 @@ class LogViewerWindow(QMainWindow):
 
     # -- workspace -----------------------------------------------------------------
 
+    def _update_title(self) -> None:
+        """``CAN Toolbox | <name>`` while a workspace file is open, the application name alone otherwise."""
+        from can_toolbox.canlog.workspace import SUFFIX
+
+        path = self._workspace_path
+        self.setWindowTitle("CAN Toolbox" if path is None else f"CAN Toolbox | {path.name.removesuffix(SUFFIX)}")
+
     def _ordered_sources(self):
         """The open logs and the missing ones, in the order the workspace listed them (new logs last)."""
         from can_toolbox.canlog.workspace import SourceEntry
@@ -2514,6 +2522,7 @@ class LogViewerWindow(QMainWindow):
         self._update_file_label()
         self._show_current_view()
         self._workspace_path = None
+        self._update_title()
         self._mark_clean()
 
     def _save_workspace_as(self) -> bool:
@@ -2541,6 +2550,7 @@ class LogViewerWindow(QMainWindow):
             return False
         self._settings.setValue(SETTINGS_PREFIX + "last_workspace", str(path))
         self._workspace_path = path
+        self._update_title()
         self._mark_clean()
         self._set_status("Workspace saved: {name}", name=path.name)
         return True
@@ -2569,6 +2579,7 @@ class LogViewerWindow(QMainWindow):
         # From here the window no longer matches the file it came from: if this workspace does not
         # open, a later Save must ask where to write instead of overwriting that file.
         self._workspace_path = None
+        self._update_title()
         self.sort_control.reset()
         self.dbc_assignments = list(workspace.dbcs)
         self._save_assignments()
