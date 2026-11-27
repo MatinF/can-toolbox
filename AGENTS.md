@@ -37,4 +37,13 @@ GUI-only Windows desktop app shipped as one PyInstaller exe. The window is a CAN
 - The DBC comparison code is vendored from the standalone [dbc-compare-tool](https://github.com/longvo92/dbc-compare-tool) repository, which is its source of truth: `dbc_compare/**` (translations included), `ui/compare_tab.py` and `ui/ecu_focus.py`. They use relative imports only and never import `can_toolbox` (`tests/test_dbc_compare_boundary.py`). Pulling an update means copying those files over and running the compare tests.
 - Dataset export is verified only with a mocked MATLAB in tests; a licensed MATLAB run is separate evidence.
 
+## User documentation
+`resources/help/user_guide.md` (shown by Help → User Guide) and its translation `user_guide_vi.md` are a **user manual**, not a change log or a design note. `README.md` is a short landing page; `CHANGELOG.md` and `docs/` hold history and maintainer detail.
+- Write for someone using the app, in task order (open a log, read the trace, plot, export, compare). Name menus and buttons exactly as the GUI shows them (check `ui/` and `i18n.py`; there is no Workspace menu, those actions are in File). Give the steps and the result; skip how it works inside.
+- A feature or fix updates the guide only when it changes what a user does or sees, and then in the section where a user would look for it, as a rewritten sentence or bullet. Never append a "new in version X" paragraph, and never document cosmetic or incidental behaviour (window title text, tooltips, colours, row banding, default widths, how a menu is ordered). If a user would not look it up or would notice it unaided, leave it out; a changelog bullet is the place for it.
+- Keep out of the guide: architecture, class and file names, caches and algorithms, thresholds a user cannot set, test or CI facts, matching scores. Those belong in `docs/architecture.md`.
+- Keep it short: one fact once, no repeated warnings. When adding a feature, look for text to merge or delete, so the guide does not only grow.
+- Change the Vietnamese guide in the same PR, with the labels from `i18n.py` (`VI`, `SHELL_VI`). README and `about*.md` follow `~/.claude/rules/docs.md`; do not widen them.
+- Write Markdown files with the Write or Edit tool, not shell heredocs: backslashes (`.\run_gui.bat`) get mangled.
+
 Working rules live in the owner's global instructions.
