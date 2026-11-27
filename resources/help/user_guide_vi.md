@@ -115,6 +115,9 @@ cursor vào file `.cantoolbox.json`; **Mở workspace…** (hoặc kéo thả fi
 phục lại tất cả. Đường dẫn lưu tương đối so với file workspace nên có thể di chuyển hoặc
 chia sẻ cả thư mục dự án. Workspace vẫn mở được khi log đã mất: DBC, danh sách signal, bộ lọc... được khôi phục, trace và đồ thị để trống, và danh sách log liệt kê log đó là **Không tìm thấy** (hoặc **Không đọc được** khi file hỏng). Nhấp đúp hoặc dùng **Chỉ đến file…** để trỏ tới file: log được đọc với offset, channel mapping và trạng thái bật như trước. **Close** bỏ nó khỏi danh sách; lưu workspace giữ lại các log còn trong danh sách.
 
+Khi đang mở một workspace, tiêu đề cửa sổ là **CAN Toolbox | tên** (tên của file
+`.cantoolbox.json`).
+
 ### Nhiều log trong một measurement
 
 Mọi log đang mở là nguồn của một **measurement**, như Offline Mode của CANoe. Các nguồn được tích

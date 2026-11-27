@@ -10,6 +10,12 @@ for the procedure.
 
 ## [Unreleased]
 
+## [2.6.1] - 2026-11-27
+
+### Added
+
+- **Workspace name in the title bar.** While a workspace is open, the window title reads **CAN Toolbox | name**, taken from its `name.cantoolbox.json` file, so several windows are easy to tell apart. It follows **Open Workspace…** and **Save Workspace…**; **New Workspace** goes back to **CAN Toolbox**.
+
 ## [2.6.0] - 2026-11-27
 
 ### Added

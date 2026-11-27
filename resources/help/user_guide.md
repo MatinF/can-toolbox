@@ -124,6 +124,9 @@ lists each log as **Not found** (or **Cannot read** when the file is damaged). D
 **Locate…**, to point it at the file: it is read with the offset, channel mapping and tick it had.
 **Close** forgets it; saving the workspace keeps the logs that are still listed.
 
+While a workspace is open, the window title reads **CAN Toolbox | name** (the name of its
+`.cantoolbox.json` file).
+
 ### Several logs in one measurement
 
 Every open log is a source of one **measurement**, as in CANoe's Offline Mode. The ticked
