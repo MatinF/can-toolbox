@@ -9,10 +9,11 @@ error, never silently read as a frame query.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
-from can_toolbox.canlog.condition import Condition, parse_condition
-from can_toolbox.canlog.view import FrameQuery
+if TYPE_CHECKING:  # the window classifies text on start-up; the engines (numba) load with the first parse
+    from can_toolbox.canlog.condition import Condition
+    from can_toolbox.canlog.view import FrameQuery
 
 SearchKind = Literal["none", "frames", "condition"]
 
@@ -59,6 +60,9 @@ def classify(text: str, *, regex: bool = False) -> SearchKind:
 
 def parse_search(text: str, *, regex: bool = False) -> TraceSearch:
     """Parse the search text; raises ``QueryError`` (bad regex) or ``ConditionError`` (bad condition)."""
+    from can_toolbox.canlog.condition import parse_condition
+    from can_toolbox.canlog.view import FrameQuery
+
     kind = classify(text, regex=regex)
     if kind == "none":
         return TraceSearch(text, "none")

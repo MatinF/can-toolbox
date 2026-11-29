@@ -194,25 +194,28 @@ def test_expanding_a_row_lists_its_signals_and_follows_the_cursor(window, log_fi
 def test_filters_find_and_time_display(window, log_files):
     _load(window, log_files[0])
     filters = window.filters
-    filters.filter_input.setText("engine")
-    filters.filter_input.returnPressed.emit()
+    filters.search_input.setText("engine")
+    filters.search_input.returnPressed.emit()
     assert window.model.rowCount() == 1
-    filters.filter_input.clear()
+    filters.search_input.clear()
     assert window.model.rowCount() == 3
-    filters.channel_input.setCurrentIndex(filters.channel_input.findData(2))
+    filters.set_channel(2)
     assert window.model.rowCount() == 1
-    filters.channel_input.setCurrentIndex(0)
-    filters.errors_input.setChecked(False)
+    filters.set_channel(0)
+    filters.set_errors(False)
     assert window.model.rowCount() == 2
-    filters.direction_input.setCurrentIndex(filters.direction_input.findData("tx"))
+    filters.set_direction("tx")
     assert window.model.rowCount() == 1
-    filters.direction_input.setCurrentIndex(0)
+    filters.set_direction("all")
     assert filters.mode() == "fixed"
 
-    filters.find_input.setText("18FF0001x")
+    filters.filter_button.setChecked(False)
+
+    filters.search_input.setText("18FF0001x")
     filters.find_next_button.click()
     assert window.trace.currentIndex().row() == 1
-    filters.find_input.setText("100")
+    filters.filter_button.setChecked(False)
+    filters.search_input.setText("100")
     filters.find_next_button.click()
     assert window.trace.currentIndex().row() == 0
     filters.find_prev_button.click()
@@ -371,8 +374,8 @@ def test_export_writes_every_selected_format_from_one_cut(window, log_files, tmp
     from can_toolbox.canlog import open_log
 
     _load(window, log_files[0])
-    window.filters.filter_input.setText("engine")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("engine")
+    window.filters.search_input.returnPressed.emit()
     from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
 
     # The export writes the channels as shown; a mapping set moves them once more (the typed
@@ -447,9 +450,9 @@ def test_workspace_restores_log_dbcs_trace_settings_and_plots(app, window, legac
     from can_toolbox.canlog.refs import SignalRef
 
     _load(window, log_files[0])
-    window.filters.filter_input.setText("engine")
-    window.filters.filter_input.returnPressed.emit()
-    window.filters.direction_input.setCurrentIndex(window.filters.direction_input.findData("rx"))
+    window.filters.search_input.setText("engine")
+    window.filters.search_input.returnPressed.emit()
+    window.filters.set_direction("rx")
     window.filters.time_input.setCurrentIndex(window.filters.time_input.findData("absolute"))
     window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
     window.graph.restore_cursors(0.05, 0.2, True)
@@ -462,10 +465,10 @@ def test_workspace_restores_log_dbcs_trace_settings_and_plots(app, window, legac
         other.open_workspace(saved)
         wait_until(lambda: other.view is not None and not other.is_busy() and other.graph.series)
         assert other.dbc_assignments == [(str(log_files[1]), 0)]
-        assert other.model.rowCount() == 1 and other.filters.filter_input.text() == "engine"
+        assert other.model.rowCount() == 1 and other.filters.search_input.text() == "engine"
         # The fixed trace follows the restored cursor 1.
         assert other.model.data(other.model.index(0, 7)).startswith("40 1F 01")
-        assert other.filters.direction_input.currentData() == "rx"
+        assert other.filters.direction() == "rx"
         assert other.filters.time_mode() == "absolute"
         assert [series.ref.signal for series in other.graph.series] == ["Gear"]
         assert [entry.ref.signal for entry in other.signals.entries()] == ["Gear"]
@@ -496,7 +499,7 @@ def test_default_screen_is_graphics_and_trace(window):
     assert not window.browser_window.isVisible()
     assert not window.trace_dock.isHidden() and not window.graph.toolbar.isHidden()
     # The filter bar belongs to the trace dock, not to the window
-    assert window.filters.isAncestorOf(window.filters.filter_input)
+    assert window.filters.isAncestorOf(window.filters.search_input)
     assert window.trace_panel.isAncestorOf(window.filters)
     assert window.trace_dock.widget() is window.trace_panel
     hidden = {"Statistics": window.statistics_dock, "Log Info": window.info_dock}
@@ -836,12 +839,12 @@ def test_expand_all_counts_signals_in_the_background(window, log_files, monkeypa
     assert not window.model.is_expanded(0)
 
 
-def test_the_filter_bar_can_expand_and_collapse_the_trace(window, log_files):
+def test_the_view_actions_expand_and_collapse_the_trace(window, log_files):
     _load(window, log_files[0])
-    window.filters.expand_button.click()
+    window.expand_all_action.trigger()
     wait_until(lambda: window.model.is_expanded(0))
     assert window.model.rowCount() == 5
-    window.filters.collapse_button.click()
+    window.collapse_all_action.trigger()
     assert not window.model.is_expanded(0) and window.model.rowCount() == 3
 
 
@@ -962,11 +965,13 @@ def test_find_continues_from_the_frame_of_a_selected_signal_row(window, log_file
     window.model.expand(0)
     window.trace.setCurrentIndex(window.model.index(1, 0))  # the first signal of the Engine frame
     assert window.model.locate(window.trace.currentIndex()) == (0, 0)
-    window.filters.find_input.setText("18FF0001")
+    window.filters.filter_button.setChecked(False)
+    window.filters.search_input.setText("18FF0001")
     window._find(True)
     # The matching row, found from the selected frame on.
     assert window.model.locate(window.trace.currentIndex()) == (2, -1)
-    window.filters.find_input.setText("100")
+    window.filters.filter_button.setChecked(False)
+    window.filters.search_input.setText("100")
     window._find(True)
     assert window.model.locate(window.trace.currentIndex()) == (0, -1)  # wraps round to the Engine row
 
@@ -1415,9 +1420,10 @@ def test_an_expanded_row_empties_when_the_cursor_moves_before_its_first_frame(wi
     assert model.is_expanded(0) and model.rowCount() == 5 and model.data(model.index(2, 3)) == "Gear"
 
     # Find skips rows with no frame at the cursor.
-    window.filters.errors_input.setChecked(False)
+    window.filters.set_errors(False)
     _move_cursor(window, 0.001)  # Engine is there, 18FF0001x not yet
-    window.filters.find_input.setText("18FF0001x")
+    window.filters.filter_button.setChecked(False)
+    window.filters.search_input.setText("18FF0001x")
     window._find(True)
     assert "No frame matches" in window.status_label.text()
 
@@ -1457,10 +1463,10 @@ def test_the_trace_switches_between_chronological_and_fixed_position(window, log
     # Cursor 1 starts on the last frame, and the trace selects it.
     assert _selected(window) == (80, -1)
 
-    window.filters.filter_input.setText("engine")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("engine")
+    window.filters.search_input.returnPressed.emit()
     assert window.model.top_count() == 40 and "40 shown" in window.status_label.text()
-    window.filters.filter_input.clear()
+    window.filters.search_input.clear()
     assert window.model.top_count() == 81
 
     window.model.expand(0)
@@ -1477,7 +1483,7 @@ def test_chronological_does_not_build_the_fixed_index(window, log_files, monkeyp
 
     monkeypatch.setattr(window.view, "fixed_index", refuse)
     window.filters.mode_input.setCurrentIndex(window.filters.mode_input.findData("chronological"))
-    window.filters.errors_input.setChecked(False)
+    window.filters.set_errors(False)
     assert window.model.top_count() == 80
     _move_cursor(window, 0.3)
     assert _selected(window) is not None
@@ -1493,7 +1499,7 @@ def test_chronological_rows_expand_into_their_signals(window, log_files):
     assert model.data(model.index(1, 3)) == "Rpm" and model.data(model.index(2, 7)) == "Park (0)"
     window.expand_trace(False)
     assert model.rowCount() == 81 and not model.is_expanded(0)
-    window.filters.expand_button.click()
+    window.expand_all_action.trigger()
     # Every Engine frame has two signals; the other frames have none.
     wait_until(lambda: model.rowCount() == 81 + 2 * 40)
     assert model.is_expanded(78)
@@ -1501,7 +1507,8 @@ def test_chronological_rows_expand_into_their_signals(window, log_files):
 
 def test_chronological_find_looks_at_every_frame(window, log_files):
     _chronological(window, log_files)
-    window.filters.find_input.setText("18FF0001x")
+    window.filters.filter_button.setChecked(False)
+    window.filters.search_input.setText("18FF0001x")
     window._find(True)
     assert _selected(window) == (1, -1) and window.graph.cursor_time[0] == pytest.approx(0.005, abs=1e-4)
     window._find(True)
@@ -1510,7 +1517,8 @@ def test_chronological_find_looks_at_every_frame(window, log_files):
     assert _selected(window) == (1, -1)
     window._find(False)  # wraps round to the last one
     assert _selected(window) == (79, -1)
-    window.filters.find_input.setText("zzz")
+    window.filters.filter_button.setChecked(False)
+    window.filters.search_input.setText("zzz")
     window._find(True)
     assert "No frame matches" in window.status_label.text()
 
@@ -1576,8 +1584,8 @@ def test_a_new_filter_in_chronological_selects_the_frame_at_the_cursor_again(win
     _chronological(window, log_files)
     _move_cursor(window, 0.0251)
     assert _selected(window) == (5, -1)
-    window.filters.filter_input.setText("engine")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("engine")
+    window.filters.search_input.returnPressed.emit()
     assert _selected(window) == (2, -1)  # the third Engine frame, at 20 ms
 
 
@@ -1821,8 +1829,8 @@ def _fill_workspace(window, log_files):
     from can_toolbox.canlog.refs import SignalRef
 
     _load(window, log_files[0])
-    window.filters.filter_input.setText("engine")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("engine")
+    window.filters.search_input.returnPressed.emit()
     window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
 
 
@@ -1840,8 +1848,8 @@ def test_a_fresh_window_is_clean_and_every_kind_of_edit_makes_it_dirty(window, l
     window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
     assert window.is_dirty()
     window.save_workspace(tmp_path / "state.json")
-    window.filters.filter_input.setText("diag")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("diag")
+    window.filters.search_input.returnPressed.emit()
     assert window.is_dirty()
     window.save_workspace(tmp_path / "state.json")
     window.dbc_assignments = []
@@ -1879,7 +1887,7 @@ def test_new_workspace_empties_the_session(window, log_files, ask, tmp_path):
     assert window.signals.entries() == [] and window.model.rowCount() == 0
     assert window.dbc_assignments == []
     assert json.loads(window._settings.value("logview/dbc_assignments", type=str)) == []
-    assert window.filters.filter_input.text() == "" and window.filters.direction_input.currentData() == "all"
+    assert window.filters.search_input.text() == "" and window.filters.direction() == "all"
     assert window.filters.mode() == "fixed" and window.filters.time_mode() == "relative"
     assert window.graph.cursor_time == [0.0, 0.0] and not window.graph.measuring
     assert window._workspace_path is None and not window.is_dirty()
@@ -1919,7 +1927,7 @@ def test_new_workspace_asks_before_dropping_changes(window, log_files, ask, tmp_
 
 
 def test_an_empty_window_without_a_file_never_asks(window, ask):
-    window.filters.filter_input.setText("engine")  # dirty by the numbers, but nothing worth saving
+    window.filters.search_input.setText("engine")  # dirty by the numbers, but nothing worth saving
     assert window.new_workspace() and ask.asked == 0
 
 
@@ -1929,16 +1937,16 @@ def test_opening_a_workspace_asks_before_replacing_unsaved_changes(window, log_f
     _fill_workspace(window, log_files)
     window.save_workspace(tmp_path / "other.json")
     other = tmp_path / "other.cantoolbox.json"
-    window.filters.filter_input.setText("diag")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("diag")
+    window.filters.search_input.returnPressed.emit()
 
     ask.answer = QMessageBox.StandardButton.Cancel
     window.open_workspace(other)
-    assert ask.asked == 1 and window.filters.filter_input.text() == "diag"  # still the edited state
+    assert ask.asked == 1 and window.filters.search_input.text() == "diag"  # still the edited state
 
     ask.answer = QMessageBox.StandardButton.Discard
     window.open_workspace(other)
-    wait_until(lambda: not window.is_busy() and window.filters.filter_input.text() == "engine")
+    wait_until(lambda: not window.is_busy() and window.filters.search_input.text() == "engine")
     assert ask.asked == 2 and not window.is_dirty()
 
 
@@ -2154,7 +2162,7 @@ def test_a_workspace_with_missing_logs_never_overwrites_the_previous_file(window
     window.open_workspace(broken)
     assert "not found" in window.status_label.text()
     assert window._workspace_path == broken and not window.is_dirty()  # it opened: Save goes to b, not a
-    assert window.filters.filter_input.text() == "abc"
+    assert window.filters.search_input.text() == "abc"
     assert window.confirm_discard_workspace() is True
     assert first.read_text(encoding="utf-8") == saved
 
@@ -2173,7 +2181,7 @@ def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
 
     _load(window, log_files[0])
     window.filters.regex_button.setChecked(True)
-    window.filters.filter_input.setText("^(Engine|Brake)")
+    window.filters.search_input.setText("^(Engine|Brake)")
     saved = window.current_workspace()
     assert saved.filter_regex is True
     window.save_workspace(tmp_path / "r.cantoolbox.json")
@@ -2181,7 +2189,7 @@ def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
     assert window.is_dirty()
     window.open_workspace(tmp_path / "r.cantoolbox.json")
     wait_until(lambda: window._pending_workspace is None and not window.is_busy())
-    assert window.filters.regex_button.isChecked() and window.filters.filter_input.text() == "^(Engine|Brake)"
+    assert window.filters.regex_button.isChecked() and window.filters.search_input.text() == "^(Engine|Brake)"
     assert load_workspace(tmp_path / "r.cantoolbox.json").filter_regex is True
     assert not window.is_dirty()
     window.new_workspace()
@@ -2190,10 +2198,10 @@ def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
 
 def test_an_invalid_regex_in_a_workspace_does_not_keep_the_previous_filter(window, log_files):
     _load(window, log_files[0])
-    window.filters.filter_input.setText("Engine")
+    window.filters.search_input.setText("Engine")
     assert window.filters.current_filter().query
     window.filters.restore_filters("(", 0, "all", True, True)
-    assert window.filters.filter_input.property("invalid")
+    assert window.filters.search_input.property("invalid")
     assert not window.filters.current_filter().query
 
 

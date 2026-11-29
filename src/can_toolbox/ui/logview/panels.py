@@ -8,15 +8,15 @@ from functools import partial
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QColor, QDrag, QKeySequence, QMouseEvent, QPainter, QPalette, QPolygonF
+from PySide6.QtGui import QActionGroup, QColor, QDrag, QKeySequence, QMouseEvent, QPainter, QPalette, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
-    QCheckBox,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -26,6 +26,7 @@ from PySide6.QtWidgets import (
     QTableView,
     QTableWidget,
     QTableWidgetItem,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -43,6 +44,7 @@ from can_toolbox.ui.logview.trace import (
 from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, mark_invalid, regex_toggle
 
 TRACE_REGEX_KEY = "logview/trace/filter_regex"
+TRACE_FILTER_KEY = "logview/trace/search_filters"
 TRACE_COLUMNS_KEY = "logview/trace/columns"
 BROWSER_REGEX_KEY = "logview/browser/search_regex"
 BROWSER_COLUMNS_KEY = "logview/browser/columns"
@@ -446,38 +448,55 @@ def wrap_filter_bar(bar: QWidget) -> QScrollArea:
 
 
 class FilterBar(QWidget):
-    """Trace filter, display mode and find controls; owns no log state."""
+    """The trace's one search field, its Filters menu and the display modes; owns no log state.
+
+    The field holds either a frame query or a signal condition (`canlog.search` decides). With **Filter**
+    on, Enter applies it to the trace; with it off, Enter and ◀ ▶ step through the matches instead.
+    """
 
     filter_changed = Signal()
     condition_changed = Signal()
     mode_changed = Signal()
     time_mode_changed = Signal()
     find_requested = Signal(bool)
-    expand_requested = Signal(bool)
 
     def __init__(self, binder: TextBinder, parent: QWidget | None = None, *,
                  settings: QSettings | None = None) -> None:
         super().__init__(parent)
         self._binder = binder
         self._settings = settings
-        self._last_query = None  # the last filter text that parsed, kept while a new regex is invalid
-        self.filter_input = QLineEdit()
-        self.filter_input.setClearButtonEnabled(True)
-        self.filter_input.setMinimumWidth(170)
+        self._last_query = None  # the last frame query that parsed, kept while a new regex is invalid
+        self._condition_error: str | None = None
+        self._channels: list[int] = []
+        self._sources: list[tuple[int, str]] = []
+        self._source_keys: dict[int, str] = {}  # key (the log's path) of each source index, so a pick survives
+        self._channel = 0
+        self._source: int | None = None
+        self._direction = "all"
+        self._errors = True
+
+        self.kind_label = QLabel()
+        self.kind_label.setObjectName("hintLabel")
+        self.search_input = QLineEdit()
+        self.search_input.setClearButtonEnabled(True)
+        self.search_input.setMinimumWidth(260)
         self.regex_button = regex_toggle(binder)
         if settings is not None:
             self.regex_button.setChecked(settings.value(TRACE_REGEX_KEY, False, type=bool))
-        # A condition on signal values, e.g. EngSpeed > 3000; applied on Enter, checked by the window.
-        self.condition_input = QLineEdit()
-        self.condition_input.setClearButtonEnabled(True)
-        self.condition_input.setMinimumWidth(150)
-        self.channel_input = NoWheelComboBox()
-        self.source_input = NoWheelComboBox()
-        self.direction_input = NoWheelComboBox()
-        for key, value in (("All", "all"), ("Rx", "rx"), ("Tx", "tx")):
-            self.direction_input.addItem(key, value)
-        self.errors_input = QCheckBox()
-        self.errors_input.setChecked(True)
+        self.filter_button = QPushButton()
+        self.filter_button.setObjectName("compactButton")
+        self.filter_button.setCheckable(True)
+        self.filter_button.setMinimumWidth(58)
+        self.filter_button.setChecked(True if settings is None else settings.value(TRACE_FILTER_KEY, True, type=bool))
+        self.find_prev_button = QPushButton("◀")
+        self.find_next_button = QPushButton("▶")
+        for button in (self.find_prev_button, self.find_next_button):
+            button.setObjectName("compactButton")
+            button.setFixedWidth(30)
+        self.filters_button = QToolButton()
+        self.filters_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.filters_menu = QMenu(self.filters_button)
+        self.filters_button.setMenu(self.filters_menu)
         self.mode_input = NoWheelComboBox()
         self.mode_input.setMinimumWidth(130)
         self.mode_input.addItem("Chronological", "chronological")
@@ -490,150 +509,213 @@ class FilterBar(QWidget):
         self.time_input.addItem("Absolute", "absolute")
         self.time_input.addItem("Δt to reference", "reference")
         self.set_reference_available(False)
-        self.find_input = QLineEdit()
-        self.find_input.setClearButtonEnabled(True)
-        self.find_input.setMinimumWidth(110)
-        binder.bind(self.filter_input.setPlaceholderText, "IDs, ranges or names: 100, 200-2FF, 18FF00x, Engine")
-        binder.bind(self.condition_input.setPlaceholderText, "Signal condition, e.g. EngSpeed > 3000")
-        binder.bind(self.find_input.setPlaceholderText, "ID or name")
-        self.find_prev_button = QPushButton("◀")
-        self.find_next_button = QPushButton("▶")
-        binder.bind(self.find_prev_button.setToolTip, "Find previous")
-        binder.bind(self.find_next_button.setToolTip, "Find next")
-        self.expand_button = QPushButton("+")
-        self.collapse_button = QPushButton("−")
-        binder.bind(self.expand_button.setToolTip, "Expand All")
-        binder.bind(self.collapse_button.setToolTip, "Collapse All")
-        # Square buttons: the bar is long enough without them taking button width.
-        for button in (self.find_prev_button, self.find_next_button,
-                       self.expand_button, self.collapse_button):
-            button.setObjectName("compactButton")
-            button.setFixedWidth(30)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 3, 6, 3)
         layout.setSpacing(5)
-        # The fields with a placeholder name themselves; the combos get a label.
-        self._add_labeled(layout, "Filter", self.filter_input, 3, labelled=False)
+        layout.addWidget(self.kind_label)
+        layout.addWidget(self.search_input, 1)
         layout.addWidget(self.regex_button)
-        self._add_labeled(layout, "Signal condition", self.condition_input, 3, labelled=False)
-        self._add_labeled(layout, "Channel", self.channel_input)
-        self.source_label = self._add_labeled(layout, "Source", self.source_input)
-        # Key (the log's path) of each source index on offer, so a pick survives a new order.
-        self._source_keys: dict[int, str] = {}
-        self.populate_sources([])
-        self._add_labeled(layout, "Direction", self.direction_input)
-        layout.addWidget(self.errors_input)
-        layout.addSpacing(8)
-        self._add_labeled(layout, "Mode", self.mode_input, labelled=False)
-        self._add_labeled(layout, "Time", self.time_input, labelled=False)
-        layout.addSpacing(8)
-        self._add_labeled(layout, "Find", self.find_input, 2, labelled=False)
+        layout.addWidget(self.filter_button)
         layout.addWidget(self.find_prev_button)
         layout.addWidget(self.find_next_button)
         layout.addSpacing(8)
-        layout.addWidget(self.expand_button)
-        layout.addWidget(self.collapse_button)
+        layout.addWidget(self.filters_button)
+        layout.addSpacing(8)
+        for key, widget in (("Mode", self.mode_input), ("Time", self.time_input)):
+            binder.bind(widget.setAccessibleName, key)
+            binder.bind(widget.setToolTip, key)
+            layout.addWidget(widget)
 
-        self.filter_input.returnPressed.connect(self.filter_changed)
-        self.filter_input.textChanged.connect(lambda text: self.filter_changed.emit() if not text else None)
-        self.filter_input.textChanged.connect(lambda _text: self._show_regex_error())
+        self.search_input.returnPressed.connect(self._submit)
+        self.search_input.textChanged.connect(self._text_changed)
         self.regex_button.toggled.connect(self._regex_toggled)
-        self.condition_input.returnPressed.connect(self.condition_changed)
-        self.condition_input.textChanged.connect(lambda text: self.condition_changed.emit() if not text else None)
-        for combo in (self.channel_input, self.source_input, self.direction_input):
-            combo.currentIndexChanged.connect(self.filter_changed)
-        self.errors_input.toggled.connect(self.filter_changed)
-        self.mode_input.currentIndexChanged.connect(self.mode_changed)
-        self.time_input.currentIndexChanged.connect(self.time_mode_changed)
-        self.find_input.returnPressed.connect(partial(self.find_requested.emit, True))
+        self.filter_button.toggled.connect(self._filter_toggled)
         self.find_next_button.clicked.connect(partial(self.find_requested.emit, True))
         self.find_prev_button.clicked.connect(partial(self.find_requested.emit, False))
-        self.expand_button.clicked.connect(partial(self.expand_requested.emit, True))
-        self.collapse_button.clicked.connect(partial(self.expand_requested.emit, False))
+        self.mode_input.currentIndexChanged.connect(self.mode_changed)
+        self.time_input.currentIndexChanged.connect(self.time_mode_changed)
         self.update_language()
 
-    def _add_labeled(self, layout: QHBoxLayout, key: str, widget: QWidget, stretch: int = 0, *,
-                     labelled: bool = True) -> QLabel | None:
-        """Add ``widget`` with its name, as a label or only as a tooltip; returns the label."""
-        self._binder.bind(widget.setAccessibleName, key)
-        label = None
-        if labelled:
-            label = self._binder.widget(QLabel, key)
-            label.setBuddy(widget)
-            layout.addWidget(label)
+    # -- the search text -------------------------------------------------------------
+
+    def search(self) -> str:
+        return self.search_input.text()
+
+    def kind(self) -> str:
+        """``"none"``, ``"frames"`` or ``"condition"``: what the text means with the ``.*`` toggle as set."""
+        from can_toolbox.canlog.search import classify
+
+        return classify(self.search_input.text(), regex=self.regex_button.isChecked())
+
+    def filters_on(self) -> bool:
+        return self.filter_button.isChecked()
+
+    def frame_text(self) -> str:
+        """The frame query the trace is filtered by ("" while the text is a condition or Filter is off)."""
+        return self.search_input.text() if self.filters_on() and self.kind() == "frames" else ""
+
+    def condition_text(self) -> str:
+        """The signal condition the trace is filtered by ("" while the text is a query or Filter is off)."""
+        return self.search_input.text() if self.filters_on() and self.kind() == "condition" else ""
+
+    def set_search(self, text: str, regex: bool | None = None) -> None:
+        """Type ``text`` and apply it as Enter would (the window's tests and the workspace use this)."""
+        if regex is not None:
+            self.regex_button.setChecked(regex)
+        self.search_input.setText(text)
+        self._submit()
+
+    def _submit(self) -> None:
+        if self.filters_on():
+            self._emit_filters()
         else:
-            self._binder.bind(widget.setToolTip, key)
-        layout.addWidget(widget, stretch)
-        return label
+            self.find_requested.emit(True)
 
-    # -- state ---------------------------------------------------------------------
+    def _emit_filters(self) -> None:
+        self.filter_changed.emit()
+        self.condition_changed.emit()
 
-    def _regex_error(self) -> str | None:
-        """Why the filter text is not a valid regular expression, or ``None`` (also with regex off)."""
-        if not self.regex_button.isChecked():
-            return None
-        try:
-            re.compile(self.filter_input.text().strip())
-        except re.error as error:
-            return str(error)
-        return None
-
-    def _show_regex_error(self) -> str | None:
-        error = self._regex_error()
-        mark_invalid(self.filter_input, error)
-        return error
+    def _text_changed(self, text: str) -> None:
+        self._update_kind()
+        self._show_errors()
+        if not text and self.filters_on():
+            self._emit_filters()
 
     def _regex_toggled(self, checked: bool) -> None:
         if self._settings is not None:
             self._settings.setValue(TRACE_REGEX_KEY, checked)
-        self._show_regex_error()
-        self.filter_changed.emit()
+        self._update_kind()
+        self._show_errors()
+        if self.filters_on() and self.search_input.text().strip():
+            self._emit_filters()
+
+    def _filter_toggled(self, checked: bool) -> None:
+        if self._settings is not None:
+            self._settings.setValue(TRACE_FILTER_KEY, checked)
+        if self.search_input.text().strip():
+            self._emit_filters()
+
+    def _update_kind(self) -> None:
+        tr = self._binder.tr
+        kind = self.kind()
+        self.kind_label.setText({"frames": "ID", "condition": "ƒ"}.get(kind, ""))
+        tip = {"frames": "Searching frames by ID, range or name",
+               "condition": "Searching by a condition on signal values"}.get(kind)
+        self.kind_label.setToolTip(tr(tip) if tip else "")
+        self.kind_label.setVisible(kind != "none")
+
+    def _regex_error(self) -> str | None:
+        """Why the text is not a valid regular expression, or ``None`` (also with regex off)."""
+        if not self.regex_button.isChecked():
+            return None
+        try:
+            re.compile(self.search_input.text().strip())
+        except re.error as error:
+            return str(error)
+        return None
+
+    def _show_errors(self) -> str | None:
+        error = self._regex_error()
+        mark_invalid(self.search_input, error or self._condition_error)
+        return error
+
+    def set_condition_error(self, message: str | None) -> None:
+        """The signal condition controller reports why the condition cannot be used; ``None`` clears it."""
+        self._condition_error = message
+        self._show_errors()
 
     def current_filter(self):
-        """The filter the controls describe; an invalid regex keeps the previous text filter."""
+        """The filter the controls describe; an invalid regex keeps the previous frame query."""
         from can_toolbox.canlog.view import FrameFilter, FrameQuery
 
-        if self._show_regex_error() is None:
-            self._last_query = FrameQuery.parse(self.filter_input.text(), regex=self.regex_button.isChecked())
+        if self.kind() != "frames" or not self.filters_on():
+            self._last_query = FrameQuery()
+        elif self._show_errors() is None:
+            self._last_query = FrameQuery.parse(self.search_input.text(), regex=self.regex_button.isChecked())
         elif self._last_query is None:
             self._last_query = FrameQuery()
-        channel = int(self.channel_input.currentData() or 0)
-        source = self.source_input.currentData()
         return FrameFilter(
             query=self._last_query,
-            channels=frozenset({channel}) if channel else frozenset(),
-            sources=frozenset() if source is None else frozenset({int(source)}),
-            direction=self.direction_input.currentData(),
-            include_errors=self.errors_input.isChecked(),
+            channels=frozenset({self._channel}) if self._channel else frozenset(),
+            sources=frozenset() if self._source is None else frozenset({self._source}),
+            direction=self._direction,
+            include_errors=self._errors,
         )
 
-    def condition_text(self) -> str:
-        return self.condition_input.text()
+    # -- the Filters menu --------------------------------------------------------------
 
-    def restore_condition(self, text: str) -> None:
-        """Set the condition field without applying it."""
-        self.condition_input.blockSignals(True)
-        try:
-            self.condition_input.setText(text)
-        finally:
-            self.condition_input.blockSignals(False)
-        mark_invalid(self.condition_input, None)
+    def channel(self) -> int:
+        return self._channel
 
-    def mode(self) -> str:
-        """``"fixed"`` (one row per message at the cursor) or ``"chronological"`` (every frame)."""
-        return str(self.mode_input.currentData())
+    def direction(self) -> str:
+        return self._direction
 
-    def time_mode(self) -> str:
-        return str(self.time_input.currentData())
+    def errors(self) -> bool:
+        return self._errors
+
+    def source(self) -> int | None:
+        return self._source
+
+    def has_sources(self) -> bool:
+        return len(self._sources) >= 2
+
+    def set_channel(self, channel: int) -> None:
+        self._set_filter("_channel", int(channel))
+
+    def set_direction(self, direction: str) -> None:
+        self._set_filter("_direction", direction)
+
+    def set_errors(self, errors: bool) -> None:
+        self._set_filter("_errors", bool(errors))
+
+    def set_source(self, source: int | None) -> None:
+        self._set_filter("_source", source)
+
+    def _set_filter(self, name: str, value) -> None:
+        if getattr(self, name) == value:
+            return
+        setattr(self, name, value)
+        self._rebuild_menu()
+        self.filter_changed.emit()
+
+    def _rebuild_menu(self) -> None:
+        tr = self._binder.tr
+        menu = self.filters_menu
+        menu.clear()
+        sections = [("Channel", [(tr("All"), 0)] + [(f"CAN {channel}", channel) for channel in self._channels],
+                     self._channel, self.set_channel)]
+        if self.has_sources():
+            sections.append(("Source", [(tr("All"), None)] + [(name, index) for index, name in self._sources],
+                             self._source, self.set_source))
+        sections.append(("Direction", [(tr("All"), "all"), (tr("Rx"), "rx"), (tr("Tx"), "tx")],
+                         self._direction, self.set_direction))
+        for title, items, current, setter in sections:
+            menu.addSection(tr(title))
+            group = QActionGroup(menu)
+            group.setExclusive(True)
+            for text, value in items:
+                action = menu.addAction(text)
+                action.setCheckable(True)
+                action.setChecked(value == current)
+                action.triggered.connect(partial(setter, value))
+                group.addAction(action)
+        menu.addSeparator()
+        self.errors_action = menu.addAction(tr("Show error frames"))
+        self.errors_action.setCheckable(True)
+        self.errors_action.setChecked(self._errors)
+        self.errors_action.toggled.connect(self.set_errors)
+        changed = sum((self._channel != 0, self._source is not None, self._direction != "all", not self._errors))
+        self.filters_button.setText(tr("Filters") + (f" ({changed})" if changed else ""))
+        self.filters_button.setProperty("active", bool(changed))
+        self.filters_button.style().unpolish(self.filters_button)
+        self.filters_button.style().polish(self.filters_button)
 
     def populate_channels(self, channels) -> None:
-        self.channel_input.blockSignals(True)
-        self.channel_input.clear()
-        self.channel_input.addItem(self._binder.tr("All"), 0)
-        for channel in channels:
-            self.channel_input.addItem(f"CAN {int(channel)}", int(channel))
-        self.channel_input.blockSignals(False)
+        self._channels = [int(channel) for channel in channels]
+        if self._channel and self._channel not in self._channels:
+            self._channel = 0
+        self._rebuild_menu()
 
     def populate_sources(self, sources) -> None:
         """Offer the logs of a merged view as ``(index, name, key)``; shown only with two or more.
@@ -642,27 +724,25 @@ class FilterBar(QWidget):
         closed or reordered) stays picked while it is still among them.
         """
         sources = list(sources)
-        previous = self._source_keys.get(self.source_input.currentData())
+        previous = self._source_keys.get(self._source)
         self._source_keys = {int(index): key for index, _name, key in sources}
-        self.source_input.blockSignals(True)
-        self.source_input.clear()
-        self.source_input.addItem(self._binder.tr("All"), None)
-        for index, name, _key in sources:
-            self.source_input.addItem(name, int(index))
+        self._sources = [(int(index), name) for index, name, _key in sources]
         wanted = next((index for index, key in self._source_keys.items() if key == previous), None)
-        found = self.source_input.findData(wanted) if wanted is not None else 0
-        self.source_input.setCurrentIndex(max(found, 0))
-        self.source_input.blockSignals(False)
-        visible = len(sources) >= 2
-        self.source_input.setVisible(visible)
-        if self.source_label is not None:
-            self.source_label.setVisible(visible)
+        self._source = wanted if len(sources) >= 2 else None
+        self._rebuild_menu()
+
+    # -- the rest ----------------------------------------------------------------------------
+
+    def mode(self) -> str:
+        """``"fixed"`` (one row per message at the cursor) or ``"chronological"`` (every frame)."""
+        return str(self.mode_input.currentData())
+
+    def time_mode(self) -> str:
+        return str(self.time_input.currentData())
 
     def set_controls_enabled(self, enabled: bool) -> None:
-        for widget in (self.filter_input, self.regex_button, self.condition_input, self.channel_input,
-                       self.source_input, self.direction_input,
-                       self.errors_input, self.mode_input, self.time_input, self.find_input, self.find_prev_button,
-                       self.find_next_button, self.expand_button, self.collapse_button):
+        for widget in (self.search_input, self.regex_button, self.filter_button, self.filters_button,
+                       self.mode_input, self.time_input, self.find_prev_button, self.find_next_button):
             widget.setEnabled(enabled)
 
     def restore_display_modes(self, mode: str, time_mode: str) -> None:
@@ -682,41 +762,46 @@ class FilterBar(QWidget):
             item.setEnabled(available)
 
     def restore_filters(self, text: str, channel: int, direction: str, errors: bool, regex: bool = False) -> None:
-        """Set the filter controls without filtering; ``regex`` is part of what the text means.
+        """Set the search and the Filters menu without filtering; ``regex`` is part of what the text means.
 
         The ``.*`` toggle is set without touching the saved preference, and the last good query is
         dropped so an invalid restored pattern cannot show the previous session's filter.
         """
-        widgets = (self.channel_input, self.direction_input, self.errors_input, self.filter_input,
-                   self.regex_button)
+        # A workspace stores a search that was applied, so Filter is on again (the preference is kept).
+        widgets = (self.search_input, self.regex_button, self.filter_button)
         for widget in widgets:
             widget.blockSignals(True)
         try:
             self.regex_button.setChecked(regex)
-            self.filter_input.setText(text)
-            self.channel_input.setCurrentIndex(max(self.channel_input.findData(channel), 0))
-            self.direction_input.setCurrentIndex(max(self.direction_input.findData(direction), 0))
-            self.errors_input.setChecked(errors)
+            self.filter_button.setChecked(True)
+            self.search_input.setText(text)
         finally:
             for widget in widgets:
                 widget.blockSignals(False)
+        self._channel = int(channel)
+        self._direction = direction if direction in ("all", "rx", "tx") else "all"
+        self._errors = bool(errors)
         self._last_query = None
-        self._show_regex_error()
+        self._condition_error = None
+        self._update_kind()
+        self._rebuild_menu()
+        self._show_errors()
 
     def update_language(self) -> None:
         tr = self._binder.tr
-        self.errors_input.setText(tr("Errors"))
-        for index, key in enumerate(("All", "Rx", "Tx")):
-            self.direction_input.setItemText(index, tr(key))
+        self.filter_button.setText(tr("Filter"))
+        self.filter_button.setToolTip(tr("On: the search filters the trace. Off: it steps through the matches."))
         self.mode_input.setItemText(0, tr("Chronological"))
         self.mode_input.setItemText(1, tr("Fixed position"))
         self.time_input.setItemText(0, tr("Relative"))
         self.time_input.setItemText(1, tr("Absolute"))
         self.time_input.setItemText(2, tr("Δt to reference"))
-        if self.channel_input.count():
-            self.channel_input.setItemText(0, tr("All"))
-        if self.source_input.count():
-            self.source_input.setItemText(0, tr("All"))
+        self.search_input.setPlaceholderText(tr("IDs, names or a signal condition: 100, 200-2FF, Engine, EngSpeed > 3000"))
+        self.search_input.setAccessibleName(tr("Search"))
+        self.find_prev_button.setToolTip(tr("Find previous (Shift+F3)"))
+        self.find_next_button.setToolTip(tr("Find next (F3)"))
+        self._update_kind()
+        self._rebuild_menu()
 
 
 class SignalBrowser(QWidget):

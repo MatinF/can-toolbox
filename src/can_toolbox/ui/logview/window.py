@@ -287,6 +287,12 @@ class LogViewerWindow(QMainWindow):
         self.signal_browser_action = self._action("Signal Browser")
         self.new_graphics_action = self._action("New Graphics")
         self.detail_action = self._action("Detail View", checkable=True)
+        self.expand_all_action = self._action("Expand All")
+        self.collapse_all_action = self._action("Collapse All")
+        # The search field's own keys: focus it, and step through the matches while Filter is off.
+        self.find_action = self._action("Find in Trace", "Ctrl+F")
+        self.find_next_action = self._action("Find Next", "F3")
+        self.find_previous_action = self._action("Find Previous", "Shift+F3")
         self.new_marker_action = self._action("New Marker…", icon="marker")
         # M works while the graph has the focus, so typing an m in a text field adds nothing.
         self.add_marker_action = self._action("Add Marker at Cursor", "M")
@@ -537,6 +543,10 @@ class LogViewerWindow(QMainWindow):
         self.view_menu.addAction(self.new_graphics_action)
         self.view_menu.addAction(self.detail_action)
         self.view_menu.addSeparator()
+        for action in (self.expand_all_action, self.collapse_all_action, self.find_action,
+                       self.find_next_action, self.find_previous_action):
+            self.view_menu.addAction(action)
+        self.view_menu.addSeparator()
         for action in self.graph_actions:
             self.view_menu.addAction(action)
         self.view_menu.addAction(self.cursor_mode_one_action)
@@ -629,7 +639,11 @@ class LogViewerWindow(QMainWindow):
         self.filters.mode_changed.connect(self._apply_filter)
         self.filters.time_mode_changed.connect(self._apply_time_mode)
         self.filters.find_requested.connect(self._find)
-        self.filters.expand_requested.connect(self.expand_trace)
+        self.expand_all_action.triggered.connect(lambda: self.expand_trace(True))
+        self.collapse_all_action.triggered.connect(lambda: self.expand_trace(False))
+        self.find_action.triggered.connect(self._focus_search)
+        self.find_next_action.triggered.connect(lambda: self._find(True))
+        self.find_previous_action.triggered.connect(lambda: self._find(False))
         self.logs.view_changed.connect(self._show_current_view)
         self.logs.view_changing.connect(self._remember_graph_state)
         self.add_logs_action.triggered.connect(self._choose_added_logs)
@@ -1129,8 +1143,8 @@ class LogViewerWindow(QMainWindow):
         copy_action.setEnabled(selected)
         export_rows_action.setEnabled(selected and not self.is_busy())
         menu.addSeparator()
-        expand_action = menu.addAction(tr("Expand All"))
-        collapse_action = menu.addAction(tr("Collapse All"))
+        menu.addAction(self.expand_all_action)
+        menu.addAction(self.collapse_all_action)
         menu.addSeparator()
         menu.addMenu(self.display_menu)
         menu.addAction(self.detail_action)
@@ -1156,10 +1170,6 @@ class LogViewerWindow(QMainWindow):
             self.copy_trace_selection()
         elif chosen is export_rows_action:
             self.export_selection()
-        elif chosen is expand_action:
-            self.expand_trace(True)
-        elif chosen is collapse_action:
-            self.expand_trace(False)
 
     def copy_trace_selection(self) -> None:
         """Ctrl+C in the trace: the selected rows as tab-separated text, with a header line."""
@@ -2412,10 +2422,10 @@ class LogViewerWindow(QMainWindow):
             mapping_sets=tuple(self.logs.mapping_sets),
             bitrates=tuple(sorted(self.bitrates.items())),
             dbcs=tuple(self.dbc_assignments),
-            filter=self.filters.filter_input.text(),
-            channel=int(self.filters.channel_input.currentData() or 0),
-            direction=self.filters.direction_input.currentData(),
-            errors=self.filters.errors_input.isChecked(),
+            filter=self.filters.frame_text(),
+            channel=self.filters.channel(),
+            direction=self.filters.direction(),
+            errors=self.filters.errors(),
             mode=self.filters.mode(),
             time=self.filters.time_mode(),
             graphics=tuple(self._graphics_page(page) for page in self.pages.pages),
@@ -2662,7 +2672,14 @@ class LogViewerWindow(QMainWindow):
 
     def _restore_view_settings(self, workspace) -> None:
         """The trace settings, signal list and cursors of a workspace, for the view that is on screen."""
-        self.filters.restore_filters(workspace.filter, workspace.channel, workspace.direction, workspace.errors,
+        # The search holds one query: a workspace saved with both an ID filter and a condition (version
+        # 2.6.1 and older) keeps the condition and says so.
+        text = workspace.condition or workspace.filter
+        if workspace.condition and workspace.filter:
+            self._add_session_note("[!] " + self._tr(
+                'Workspace trace filter "{text}" not applied: the search holds one query; '
+                'the signal condition is applied.', text=workspace.filter))
+        self.filters.restore_filters(text, workspace.channel, workspace.direction, workspace.errors,
                                      workspace.filter_regex)
         self.condition.restore(workspace.condition)
         self.condition.view_changed()
@@ -2751,12 +2768,25 @@ class LogViewerWindow(QMainWindow):
         self.model.set_time_mode(mode)
         self.pinned_panel.model.set_time_mode(mode)
 
+    def _focus_search(self) -> None:
+        self.filters.search_input.setFocus()
+        self.filters.search_input.selectAll()
+
     def _find(self, forward: bool) -> None:
-        from can_toolbox.canlog.view import FrameQuery
+        """Step to the next or previous frame the search matches (the search is a frame query or a condition)."""
+        from can_toolbox.canlog.search import parse_search
 
         if self.view is None or self.model.rows is None:
             return
-        query = FrameQuery.parse(self.filters.find_input.text())
+        text = self.filters.search()
+        try:
+            search = parse_search(text, regex=self.filters.filter_regex())
+            mask = self.condition.find_mask(search.condition) if search.kind == "condition" else None
+        except ValueError as error:  # QueryError and ConditionError
+            self._set_status("Cannot search: {error}", error=error)
+            return
+        if search.kind == "none":
+            return
         selected = self.trace.currentIndex()
         current = -1
         if selected.isValid():
@@ -2765,9 +2795,12 @@ class LogViewerWindow(QMainWindow):
                 current = current - 1 if forward else current
         # Fixed position skips the rows that show no frame at the cursor yet.
         where = self.model.present if self.filters.mode() == "fixed" else None
-        position = self.view.find(query, current, forward, rows=self.model.rows, where=where)
+        if mask is not None:
+            position = self.view.find_in_mask(mask, current, forward, rows=self.model.rows, where=where)
+        else:
+            position = self.view.find(search.query, current, forward, rows=self.model.rows, where=where)
         if position < 0:
-            self._set_status("No frame matches {query}.", query=self.filters.find_input.text())
+            self._set_status("No frame matches {query}.", query=text)
             return
         index = self.model.top_index(position)
         self.trace.setCurrentIndex(index)

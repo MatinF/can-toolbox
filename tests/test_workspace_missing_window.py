@@ -36,8 +36,8 @@ def _saved_workspace(window, log_files, tmp_path):  # noqa: F811
     from can_toolbox.canlog.refs import SignalRef
 
     _load(window, log_files[0])
-    window.filters.filter_input.setText("engine")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("engine")
+    window.filters.search_input.returnPressed.emit()
     window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
     window.signals.new_group("Powertrain")
     window.bitrates = {1: Bitrate(500_000)}
@@ -79,7 +79,7 @@ def test_a_workspace_without_its_logs_opens_with_everything_else(window, log_fil
 
     assert window.view is None and window.model.rowCount() == 0 and window.graph._plots == []
     assert window.dbc_assignments == expected_dbcs
-    assert window.filters.filter_input.text() == "engine"
+    assert window.filters.search_input.text() == "engine"
     assert [entry.ref.signal for entry in window.signals.entries()] == ["Gear"]
     assert window.bitrates == {1: Bitrate(500_000)}
     assert [item.name for item in window.logs.missing] == [log_files[0].name]
@@ -120,7 +120,7 @@ def test_an_unreadable_log_is_a_missing_log_and_the_workspace_still_opens(window
     _settled(window)
 
     assert window.logs.missing[0].reason == "unreadable" and window.logs.missing[0].error
-    assert window.filters.filter_input.text() == "engine"
+    assert window.filters.search_input.text() == "engine"
     assert [entry.ref.signal for entry in window.signals.entries()] == ["Gear"]
     assert window._workspace_path == saved and not window.is_dirty()
 

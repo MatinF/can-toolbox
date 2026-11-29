@@ -7,7 +7,6 @@ import dataclasses
 import numpy as np
 
 from can_toolbox.ui.logview.tasks import Task
-from can_toolbox.ui.widgets import mark_invalid
 
 
 class ConditionController:
@@ -27,9 +26,8 @@ class ConditionController:
         self._generation = 0
         window.filters.condition_changed.connect(self.edited)
 
-    @property
-    def _field(self):
-        return self.window.filters.condition_input
+    def _mark(self, message: str | None) -> None:
+        self.window.filters.set_condition_error(message)
 
     # -- what the window reads ------------------------------------------------------
 
@@ -63,7 +61,7 @@ class ConditionController:
         except ConditionError as error:
             self._show_error(error)
             return
-        mark_invalid(self._field, None)
+        self._mark(None)
         if text == self.text and (self.mask is not None or self.worker is not None or not text):
             return
         self.text = text
@@ -71,7 +69,6 @@ class ConditionController:
 
     def restore(self, text: str) -> None:
         """A workspace sets the condition; it is worked out when its view is there (:meth:`view_changed`)."""
-        self.window.filters.restore_condition(text)
         self.text = text.strip()
         self._cancel()
         self.mask = None
@@ -84,6 +81,16 @@ class ConditionController:
         """Another view or new DBCs are on screen: bind and evaluate the condition again. The caller
         applies the filter; until the result arrives the trace shows the frames without the condition."""
         self.start(apply_now=False)
+
+    def find_mask(self, condition) -> np.ndarray:
+        """The frames ``condition`` (parsed, not bound) passes in the view on screen, for stepping through
+        matches while the trace is not filtered by it; evaluated here, so a very long log pauses the window."""
+        from can_toolbox.canlog.condition import bind, evaluate
+
+        source = self.window.source
+        if source is None:
+            raise ValueError("No log is open")
+        return evaluate(bind(condition, source), source)
 
     # -- work -----------------------------------------------------------------------
 
@@ -99,7 +106,7 @@ class ConditionController:
         self.error = ''
         source = window.source
         if not self.text or window.view is None or source is None:
-            mark_invalid(self._field, None)
+            self._mark(None)
             if refresh:
                 window._apply_filter()
             return
@@ -112,7 +119,7 @@ class ConditionController:
             if refresh:
                 window._apply_filter()
             return
-        mark_invalid(self._field, None)
+        self._mark(None)
         view = window.view
         if refresh:
             window._apply_filter()
@@ -141,7 +148,7 @@ class ConditionController:
         text = str(error)
         if error.position >= 0:
             text = self.window._tr("{message} (at {position})", message=text, position=error.position + 1)
-        mark_invalid(self._field, text)
+        self._mark(text)
 
     def _cancel(self) -> None:
         """Stop a running evaluation; its thread is kept until it ends."""

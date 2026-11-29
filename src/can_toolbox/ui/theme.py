@@ -253,6 +253,7 @@ QToolButton {
 QToolButton:hover { background: $hover; }
 QToolButton:pressed, QToolButton:checked { background: $pressed; }
 QToolButton:disabled { color: $disabled_text; background: $disabled_bg; }
+QToolButton[active="true"] { border: 1px solid $accent; }
 QToolButton::menu-indicator {
     subcontrol-origin: padding;
     subcontrol-position: right center;
