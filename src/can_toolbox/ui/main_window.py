@@ -105,8 +105,7 @@ class MainWindow(LogViewerWindow):
             self._settings, "report_language", ("gui", *LANGUAGES), "gui",
         )
 
-        self.tools_menu = self.menuBar().addMenu("")
-        self._binder.bind(self.tools_menu.setTitle, "Tools")
+        self.tools_menu.addSeparator()
         self.compare_action = self.tools_menu.addAction("")
         self._binder.bind(self.compare_action.setText, "DBC Compare…")
         self.compare_action.triggered.connect(partial(self.open_tool, COMPARE_TOOL))

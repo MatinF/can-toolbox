@@ -13,7 +13,7 @@ cursor widths and the MATLAB executable.
 2. **File → DBC Files…** and add your databases, for all channels or for one.
 3. Expand a frame in the trace to read its signals.
 4. Open **View → Signal Browser** and double-click a signal to plot it.
-5. **File → Export…** (Ctrl+E) writes the part of the log you need in the formats you need.
+5. **Tools → Export…** (Ctrl+E) writes the part of the log you need in the formats you need.
 
 ## Opening logs and DBC files
 
@@ -208,7 +208,7 @@ cursors.
 
 ## Export
 
-**File → Export…** (Ctrl+E) writes the active logs, merged, from one cut into every format you
+**Tools → Export…** (Ctrl+E) writes the active logs, merged, from one cut into every format you
 tick. **Export…** in a Logs-tab row exports that log alone; **Export Selection…** in the trace
 menu exports only the selected frames.
 

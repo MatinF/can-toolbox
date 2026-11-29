@@ -523,9 +523,6 @@ class LogViewerWindow(QMainWindow):
         for action in (self.new_workspace_action, self.open_workspace_action, self.save_workspace_action):
             self.file_menu.addAction(action)
         self.file_menu.addSeparator()
-        self.file_menu.addAction(self.export_action)
-        self.file_menu.addAction(self.export_selection_action)
-        self.file_menu.addSeparator()
         self.file_menu.addAction(self.quit_action)
 
         self.view_menu = self.menuBar().addMenu("")
@@ -568,6 +565,12 @@ class LogViewerWindow(QMainWindow):
         self.measurement_menu.addSeparator()
         self.measurement_menu.addAction(self.channel_mapping_action)
         self.measurement_menu.addAction(self.bitrates_action)
+
+        # The viewer owns the export actions; the shell appends its own tools (DBC Compare…) to this menu.
+        self.tools_menu = self.menuBar().addMenu("")
+        self._binder.bind(self.tools_menu.setTitle, "Tools")
+        self.tools_menu.addAction(self.export_action)
+        self.tools_menu.addAction(self.export_selection_action)
 
     def _build_display_menu(self) -> None:
         """Hex or decimal IDs and data bytes, symbolic or numeric signal values: one choice each."""

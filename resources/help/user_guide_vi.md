@@ -12,7 +12,7 @@ chủ đề (theo Windows, Sáng hoặc Tối), độ dày đường đồ thị
 2. **File → File DBC…** rồi thêm database, cho mọi channel hoặc cho một channel.
 3. Mở rộng một frame trong trace để xem signal của nó.
 4. Mở **Hiển thị → Danh sách signal** và nhấp đúp một signal để vẽ.
-5. **File → Export…** (Ctrl+E) ghi phần log cần dùng ra các định dạng cần dùng.
+5. **Công cụ → Export…** (Ctrl+E) ghi phần log cần dùng ra các định dạng cần dùng.
 
 ## Mở log và file DBC
 
@@ -202,7 +202,7 @@ trace, signal đã vẽ, marker, frame ghim, bitrate, channel mapping và cursor
 
 ## Export
 
-**File → Export…** (Ctrl+E) ghi các log đang bật, đã gộp, từ một lần cắt ra mọi định dạng bạn
+**Công cụ → Export…** (Ctrl+E) ghi các log đang bật, đã gộp, từ một lần cắt ra mọi định dạng bạn
 tick. **Export…** ở một dòng của tab Danh sách log chỉ export log đó; **Xuất phần đã chọn…** trong
 menu trace chỉ export các frame đang chọn.
 
