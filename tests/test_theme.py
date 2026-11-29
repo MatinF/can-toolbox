@@ -83,6 +83,24 @@ def test_text_stays_readable_in_both_themes(theme):
 
 
 @pytest.mark.parametrize("theme", [app_theme.LIGHT, app_theme.DARK], ids=lambda t: t.name)
+def test_hints_selection_and_disabled_fields_stay_readable(theme):
+    for token, background, minimum in (
+        ("placeholder", "surface", 4.5), ("text", "selection", 4.5), ("disabled_soft", "field_disabled_bg", 3.0),
+    ):
+        ratio = contrast(getattr(theme, token), getattr(theme, background))
+        assert ratio >= minimum, f"{theme.name}: {token} on {background} is {ratio:.2f}:1"
+
+
+def test_dark_fields_and_buttons_are_outlined_against_the_surface_and_the_window():
+    """A control's outline needs 3:1 against what it sits on (WCAG 1.4.11); the light theme keeps its softer look."""
+    theme = app_theme.DARK
+    for background in ("window", "surface"):
+        ratio = contrast(theme.control_border, getattr(theme, background))
+        assert ratio >= 3.0, f"control_border on {background} is {ratio:.2f}:1"
+    assert theme.control_border != theme.border
+
+
+@pytest.mark.parametrize("theme", [app_theme.LIGHT, app_theme.DARK], ids=lambda t: t.name)
 def test_curves_and_cursors_stand_out_on_the_plot(theme):
     for index, color in enumerate(theme.curves):
         ratio = contrast(color, theme.plot_bg)
