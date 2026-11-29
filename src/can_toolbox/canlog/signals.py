@@ -6,12 +6,13 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from can_toolbox.canlog.decode import MessageCodec, rows_by_message
+from can_toolbox.canlog.decode import MessageCodec, frame_keys, rows_by_message
 from can_toolbox.canlog.refs import BUS_KEY, BUS_LOAD_SIGNAL, BUS_MESSAGE, SignalRef
 from can_toolbox.canlog.text import clean_comment
 from can_toolbox.canlog.view import LogView
 
-__all__ = ["GAP_FACTOR", "CatalogEntry", "SignalRef", "SignalSeries", "SignalSource", "estimate_period"]
+__all__ = ["GAP_FACTOR", "CatalogEntry", "SignalRef", "SignalSeries", "SignalSource", "decode_window",
+           "estimate_period"]
 
 # Half a microsecond: closer than any CAN timestamp, so a cursor sitting exactly
 # on a change still steps to the next one.
@@ -255,24 +256,7 @@ class SignalSource:
             return self._bus_load(ref)
         codec, (rows, values) = self._signal(ref)
         frames = self.view.frames
-        times = (frames.time_ns[rows] - self.view.origin_ns) / 1e9
-        if len(times) > 1 and not bool(np.all(times[1:] >= times[:-1])):
-            order = np.argsort(times, kind="stable")
-            times, values = times[order], values[order]
-        signal = codec.message.get_signal_by_name(ref.signal)
-        choices = {int(raw): str(text) for raw, text in (signal.conversion.choices or {}).items()}
-        return SignalSeries(
-            period=_signal_period(codec.message, signal, times),
-            ref=ref,
-            time=times,
-            values=values,
-            unit=signal.unit or "",
-            choices=choices,
-            minimum=signal.minimum,
-            maximum=signal.maximum,
-            scale=float(signal.scale),
-            offset=float(signal.offset),
-        )
+        return _build_series(ref, codec, (frames.time_ns[rows] - self.view.origin_ns) / 1e9, values)
 
     def _bus_load(self, ref: SignalRef) -> SignalSeries:
         """The estimated bus load of ``ref.channel`` in percent, one value per 100 ms from the view origin.
@@ -299,6 +283,56 @@ class SignalSource:
             rows = rows[self.view.frames.channel[rows] == channel]
             self._decoded[cache_key] = codec.decode(self.view.frames, rows)
         return self._decoded[cache_key]
+
+
+def _build_series(ref: SignalRef, codec, times: np.ndarray, values: np.ndarray) -> SignalSeries:
+    """The series of ``ref`` from decoded ``values`` at ``times`` (seconds); sorts them when they are not."""
+    if len(times) > 1 and not bool(np.all(times[1:] >= times[:-1])):
+        order = np.argsort(times, kind="stable")
+        times, values = times[order], values[order]
+    signal = codec.message.get_signal_by_name(ref.signal)
+    choices = {int(raw): str(text) for raw, text in (signal.conversion.choices or {}).items()}
+    return SignalSeries(
+        period=_signal_period(codec.message, signal, times),
+        ref=ref,
+        time=times,
+        values=values,
+        unit=signal.unit or "",
+        choices=choices,
+        minimum=signal.minimum,
+        maximum=signal.maximum,
+        scale=float(signal.scale),
+        offset=float(signal.offset),
+    )
+
+
+def decode_window(view: LogView, refs, low_ns: int, high_ns: int) -> dict[SignalRef, SignalSeries]:
+    """The series of ``refs`` over the frames with ``low_ns <= time <= high_ns`` only, so following a live capture
+    costs the width of the window and not the length of the capture. Times are seconds from the view origin, as
+    in :meth:`SignalSource.series`. A ref the view's DBC cannot decode (or the bus load) is left out."""
+    frames = view.frames
+    times = frames.time_ns
+    first = int(np.searchsorted(times, low_ns, side="left"))
+    last = int(np.searchsorted(times, high_ns, side="right"))
+    window = np.arange(first, max(first, last), dtype=np.int64)
+    keys = frame_keys(frames)
+    result: dict[SignalRef, SignalSeries] = {}
+    decoded: dict[tuple[int, int], dict[str, tuple[np.ndarray, np.ndarray]]] = {}
+    for ref in refs:
+        if ref.key == BUS_KEY:
+            continue
+        codec = view.database.codec(ref.key, ref.channel)
+        if codec is None or codec.name != ref.message:
+            continue
+        if ref.signal not in {signal.name for signal in codec.message.signals}:
+            continue
+        cache_key = (ref.key, ref.channel)
+        if cache_key not in decoded:
+            rows = window[(keys[window] == ref.key) & (frames.channel[window] == ref.channel)]
+            decoded[cache_key] = codec.decode(frames, rows)
+        rows, values = decoded[cache_key].get(ref.signal, (np.zeros(0, np.int64), np.zeros(0)))
+        result[ref] = _build_series(ref, codec, (times[rows] - view.origin_ns) / 1e9, values)
+    return result
 
 
 def _signal_period(message, signal, times: np.ndarray) -> float | None:
