@@ -124,3 +124,76 @@ def test_the_window_keeps_the_configuration_in_its_settings(app, settings, legac
     window.edit_hardware()
     assert seen["rows"] == 1
     assert len(window.hardware_config().channels) == 2 and window.capture_folder() == str(tmp_path / "new")
+
+
+@pytest.mark.parametrize("text", [
+    '{"version": 1, "channels": [{"app_channel": 1}]}',
+    '{"version": 1, "channels": 5}',
+    '{"version": 1, "channels": [{"app_channel": "1", "interface": "pcan", "channel": "PCAN_USBBUS1"}]}',
+    '{"version": 1, "channels": [{"app_channel": true, "interface": "pcan", "channel": "PCAN_USBBUS1"}]}',
+    "not json",
+])
+def test_a_damaged_stored_configuration_is_reported_not_lost_silently(app, settings, legacy, text):
+    window = MainWindow(settings, legacy=legacy)
+    settings.setValue("live/hardware", text)
+    assert window.hardware_config() == HardwareConfig() and window.hardware_problem()
+
+
+def test_the_dialog_says_when_the_stored_configuration_will_be_replaced(app, settings, legacy, monkeypatch):
+    window = MainWindow(settings, legacy=legacy)
+    settings.setValue("live/hardware", '{"version": 99}')
+    seen = {}
+
+    class _Dialog(HardwareDialog):
+        def exec(self):
+            seen["notice"] = self.scan_label.text()
+            return 0
+
+    monkeypatch.setattr("can_toolbox.ui.logview.hardware_dialog.HardwareDialog", _Dialog)
+    window.edit_hardware()
+    assert "cannot be used" in seen["notice"] and "version" in seen["notice"]
+    assert settings.value("live/hardware") == '{"version": 99}'  # Cancel keeps it
+
+
+@pytest.mark.parametrize("text", ["inf", "1e400", "nan", "-5", "abc"])
+def test_a_bitrate_that_is_not_a_number_is_a_problem_not_an_exception(app, text):
+    dialog = _dialog(HardwareConfig((HardwareChannel(1, "vector", "0"),)))
+    dialog.table.cellWidget(0, 4).setText(text)
+    assert not _ok(dialog) and dialog.config().channels[0].bitrate <= 0
+
+
+@pytest.mark.parametrize("serial", ["12a45", "²"])
+def test_a_serial_that_is_not_a_number_is_a_problem(app, serial):
+    dialog = _dialog(HardwareConfig((HardwareChannel(1, "vector", "0", serial=1),)))
+    dialog.table.cellWidget(0, 3).setText(serial)
+    assert not _ok(dialog) and "serial" in dialog.problem_label.text()
+    assert dialog.config().channels[0].serial is None  # reading the table never raises
+
+
+def test_closing_the_dialog_during_a_scan_does_not_wait_for_the_driver(app, monkeypatch):
+    import threading
+    import time
+
+    release = threading.Event()
+    monkeypatch.setattr("can_toolbox.canlog.live.detect_channels",
+                        lambda interfaces: (release.wait(5) and [], {}))
+    dialog = _dialog()
+    dialog.scan_button.click()
+    started = time.perf_counter()
+    dialog.reject()
+    assert time.perf_counter() - started < 1.0
+    release.set()
+    from can_toolbox.ui.logview import hardware_dialog
+
+    wait_until(lambda: not hardware_dialog._RUNNING_SCANS)
+
+
+def test_there_is_room_for_64_channels_and_no_more(app):
+    dialog = _dialog(HardwareConfig(tuple(HardwareChannel(n, "vector", str(n - 1)) for n in range(1, 65))))
+    assert dialog.table.rowCount() == 64 and not dialog.add_button.isEnabled()
+    dialog.add_button.click()
+    dialog._add_row()
+    assert dialog.table.rowCount() == 64
+    dialog.table.selectRow(0)
+    dialog.remove_button.click()
+    assert dialog.add_button.isEnabled()

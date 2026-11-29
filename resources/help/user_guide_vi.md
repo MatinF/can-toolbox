@@ -192,10 +192,10 @@ giữ nguyên số. Chọn bộ cho từng log ở cột **Channel Mapping** c�
 thị, thống kê, phần gán DBC theo channel và Export đều dùng số mới: DBC gán cho CAN 3 sẽ decode
 các frame ghi trên CAN 1.
 
-## Capture từ CAN interface
+## Thiết lập channel của CAN interface
 
 **Measurement → Cấu hình phần cứng…** chọn channel nào của CAN interface (Vector hoặc PEAK PCAN)
-được hiển thị thành **CAN n** nào. Ứng dụng chỉ nghe: không gửi và không acknowledge.
+được hiển thị thành **CAN n** nào. Ứng dụng chỉ nghe khi ô **Chỉ nghe** được tick (mặc định); nếu bỏ tick, interface acknowledge frame như mọi node khác.
 
 - **Quét** hỏi các driver đã cài về channel của chúng; nhấp đúp một channel để thêm thành một dòng.
   Driver còn thiếu được nêu tên trong dòng chữ dưới danh sách (cài Vector Driver Setup hoặc driver
@@ -204,9 +204,8 @@ các frame ghi trên CAN 1.
   (Vector: số channel, kèm **Serial** của thiết bị khi nối nhiều thiết bị; PCAN: tên như
   `PCAN_USBBUS1`), **Bitrate** tính bằng kbit/s, **CAN FD** cùng bitrate **Data**, và **Chỉ nghe**.
   Bitrate phải khớp với bus: PCAN chỉ nhận một tập bitrate cố định.
-- Một lần capture chỉ đọc một loại interface, nên đừng trộn dòng Vector và PCAN.
-- **Thư mục capture** là nơi ghi file capture. Lỗi trong bảng được liệt kê bên dưới và **OK** bị
-  khóa cho đến khi hết lỗi.
+- Mọi dòng phải cùng một loại interface: đừng trộn Vector và PCAN.
+- Lỗi trong bảng được liệt kê ở cuối và **OK** bị khóa cho đến khi hết lỗi.
 
 ## Workspace
 

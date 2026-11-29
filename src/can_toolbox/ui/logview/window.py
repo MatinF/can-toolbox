@@ -1561,17 +1561,24 @@ class LogViewerWindow(QMainWindow):
         self.set_bitrates(chosen)
 
     def hardware_config(self):
-        """The CAN interface channels a live capture reads (empty when none is set up, or when the stored text is
-        from a version this one cannot read)."""
+        """The CAN interface channels a live capture reads (empty when none is set up or the stored text cannot be
+        read; :meth:`hardware_problem` says which)."""
+        return self._stored_hardware()[0]
+
+    def hardware_problem(self) -> str:
+        """Why the stored hardware configuration cannot be used, or an empty string."""
+        return self._stored_hardware()[1]
+
+    def _stored_hardware(self):
         from can_toolbox.canlog.live import HardwareConfig
 
         text = str(self._settings.value("live/hardware", "") or "")
         if not text:
-            return HardwareConfig()
+            return HardwareConfig(), ""
         try:
-            return HardwareConfig.from_json(text)
-        except ValueError:
-            return HardwareConfig()
+            return HardwareConfig.from_json(text), ""
+        except ValueError as exc:
+            return HardwareConfig(), str(exc)
 
     def capture_folder(self) -> str:
         """Where capture files are written (``live/capture_dir``; Documents/CAN Toolbox/Captures by default)."""
@@ -1592,8 +1599,11 @@ class LogViewerWindow(QMainWindow):
         from can_toolbox.canlog.live import virtual_bus_enabled
         from can_toolbox.ui.logview.hardware_dialog import HardwareDialog
 
+        problem = self.hardware_problem()
+        notice = (self._binder.tr("The stored hardware configuration cannot be used ({reason}); OK replaces it.")
+                  .format(reason=problem) if problem else "")
         dialog = HardwareDialog(self, self._binder, self.hardware_config(), self.capture_folder(),
-                                allow_virtual=virtual_bus_enabled())
+                                allow_virtual=virtual_bus_enabled(), notice=notice)
         try:
             if dialog.exec() != QDialog.DialogCode.Accepted:
                 return

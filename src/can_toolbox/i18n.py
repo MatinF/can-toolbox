@@ -575,7 +575,7 @@ SHELL_VI = {
     "The reference frame is not in this view; times are relative again.": "Frame tham chiếu không có trong chế độ xem này; thời gian trở về tương đối.",
     "Hardware Configuration…": "Cấu hình phần cứng…",
     "Hardware Configuration": "Cấu hình phần cứng",
-    "Each row reads one channel of a CAN interface and shows it as CAN n. A capture reads one kind of interface at a time and only listens: nothing is sent.": "Mỗi dòng đọc một channel của CAN interface và hiển thị thành CAN n. Một lần capture chỉ đọc một loại interface và chỉ nghe: không gửi gì lên bus.",
+    "Each row reads one channel of a CAN interface and shows it as CAN n. A capture reads one kind of interface at a time and listens only while Listen only is ticked; without it the interface acknowledges frames like any other node.": "Mỗi dòng đọc một channel của CAN interface và hiển thị thành CAN n. Một lần capture chỉ đọc một loại interface và chỉ nghe khi ô Chỉ nghe được tick; nếu bỏ tick, interface sẽ acknowledge frame như mọi node khác.",
     "CAN": "CAN",
     "Interface": "Interface",
     "Serial": "Serial",
@@ -590,6 +590,8 @@ SHELL_VI = {
     "No channel is configured.": "Chưa cấu hình channel nào.",
     "No CAN interface channel was found.": "Không tìm thấy channel CAN interface nào.",
     "in use": "đang được dùng",
+    "CAN {number}: the serial number is digits only.": "CAN {number}: số serial chỉ gồm chữ số.",
+    "The stored hardware configuration cannot be used ({reason}); OK replaces it.": "Không dùng được cấu hình phần cứng đã lưu ({reason}); OK sẽ thay thế nó.",
 }
 
 VI = {**COMPARE_VI, **SHELL_VI}

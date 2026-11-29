@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -23,7 +25,11 @@ from PySide6.QtWidgets import (
 from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder
 
 COLUMNS = ("CAN", "Interface", "Channel", "Serial", "Bitrate (kbit/s)", "CAN FD", "Data (kbit/s)", "Listen only")
+MAX_CHANNELS = 64
 INTERFACE_NAMES = {"vector": "Vector", "pcan": "PEAK PCAN", "virtual": "Virtual (test)"}
+
+
+_RUNNING_SCANS: set = set()  # scans whose dialog is gone: kept alive until the driver answers
 
 
 class _ScanThread(QThread):
@@ -49,8 +55,9 @@ def _kbit(rate: int | None) -> str:
 def _parse_kbit(text: str) -> int:
     """kbit/s typed in a cell to bit/s; 0 for an empty or invalid cell, which the configuration reports."""
     try:
-        return round(float(text.strip().replace(",", ".")) * 1000)
-    except ValueError:
+        value = float(text.strip().replace(",", ".")) * 1000
+        return round(value) if math.isfinite(value) else 0
+    except (ValueError, OverflowError):
         return 0
 
 
@@ -58,7 +65,8 @@ class HardwareDialog(QDialog):
     """One row per CAN n: the interface, its channel and bitrates. OK is available while the configuration has
     no problem; Scan lists what the drivers report and a double click puts a channel into the table."""
 
-    def __init__(self, parent, binder: TextBinder, config, capture_dir: str, *, allow_virtual: bool = False) -> None:
+    def __init__(self, parent, binder: TextBinder, config, capture_dir: str, *, allow_virtual: bool = False,
+                 notice: str = "") -> None:
         super().__init__(parent)
         self._tr = binder.tr
         self._interfaces = ("vector", "pcan") + (("virtual",) if allow_virtual else ())
@@ -68,7 +76,8 @@ class HardwareDialog(QDialog):
         layout = QVBoxLayout(self)
         hint = QLabel(self._tr(
             "Each row reads one channel of a CAN interface and shows it as CAN n. A capture reads one kind of "
-            "interface at a time and only listens: nothing is sent."))
+            "interface at a time and listens only while Listen only is ticked; without it the interface "
+            "acknowledges frames like any other node."))
         hint.setObjectName("hintLabel")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -95,6 +104,8 @@ class HardwareDialog(QDialog):
         self.scan_label = QLabel()
         self.scan_label.setObjectName("hintLabel")
         self.scan_label.setWordWrap(True)
+        if notice:
+            self.scan_label.setText(notice)
         layout.addWidget(self.scan_label)
 
         folder_row = QHBoxLayout()
@@ -122,8 +133,11 @@ class HardwareDialog(QDialog):
         self.remove_button.clicked.connect(self._remove_selected)
         self.scan_button.clicked.connect(self.scan)
         self.browse_button.clicked.connect(self._browse)
+        self.table.model().rowsInserted.connect(self._limit_rows)
+        self.table.model().rowsRemoved.connect(self._limit_rows)
         self.detected.itemDoubleClicked.connect(self._use_detected)
         self.folder_input.textChanged.connect(self._validate)
+        self._limit_rows()
         self._validate()
 
     # -- table
@@ -131,9 +145,11 @@ class HardwareDialog(QDialog):
     def _add_row(self, channel=None) -> None:
         from can_toolbox.canlog.live import HardwareChannel
 
+        if self.table.rowCount() >= MAX_CHANNELS:
+            return
         if channel is None:
             taken = {int(self.table.cellWidget(row, 0).value()) for row in range(self.table.rowCount())}
-            number = next(n for n in range(1, 65) if n not in taken)
+            number = next(n for n in range(1, MAX_CHANNELS + 1) if n not in taken)
             like = self.config().channels[-1] if self.table.rowCount() else None
             interface = like.interface if like else self._interfaces[0]
             device = {"vector": str(number - 1), "pcan": f"PCAN_USBBUS{number}"}.get(interface, f"virtual{number}")
@@ -167,6 +183,9 @@ class HardwareDialog(QDialog):
         number.setProperty("extras", (channel.sample_point, channel.data_sample_point, channel.app_name))
         self._validate()
 
+    def _limit_rows(self, *_args) -> None:
+        self.add_button.setEnabled(self.table.rowCount() < MAX_CHANNELS)
+
     def _remove_selected(self) -> None:
         for row in sorted({index.row() for index in self.table.selectionModel().selectedRows()}, reverse=True):
             self.table.removeRow(row)
@@ -184,7 +203,7 @@ class HardwareDialog(QDialog):
             sample, data_sample, app_name = cell(row, 0).property("extras")
             channels.append(HardwareChannel(
                 app_channel=int(cell(row, 0).value()), interface=cell(row, 1).currentData(),
-                channel=cell(row, 2).text().strip(), serial=int(serial) if serial.isdigit() else None,
+                channel=cell(row, 2).text().strip(), serial=int(serial) if serial.isdecimal() else None,
                 bitrate=_parse_kbit(cell(row, 4).text()), sample_point=sample, fd=fd,
                 data_bitrate=_parse_kbit(cell(row, 6).text()) or None if fd else None,
                 data_sample_point=data_sample, listen_only=cell(row, 7).isChecked(), app_name=app_name))
@@ -195,6 +214,11 @@ class HardwareDialog(QDialog):
 
     def problems(self) -> list[str]:
         found = [self._tr(text) if text == "No channel is configured." else text for text in self.config().problems()]
+        for row in range(self.table.rowCount()):
+            serial = self.table.cellWidget(row, 3).text().strip()
+            if serial and not serial.isdecimal():
+                found.append(self._tr("CAN {number}: the serial number is digits only.").format(
+                    number=self.table.cellWidget(row, 0).value()))
         if not self.capture_dir():
             found.append(self._tr("Choose a folder for the capture files."))
         return found
@@ -249,11 +273,18 @@ class HardwareDialog(QDialog):
         if found is None:
             return
         taken = {int(self.table.cellWidget(row, 0).value()) for row in range(self.table.rowCount())}
-        number = next(n for n in range(1, 65) if n not in taken)
+        number = next((n for n in range(1, MAX_CHANNELS + 1) if n not in taken), None)
+        if number is None:
+            return
         self._add_row(HardwareChannel(number, found.interface, found.channel, serial=found.serial,
                                       fd=found.supports_fd, data_bitrate=2_000_000 if found.supports_fd else None))
 
     def done(self, result: int) -> None:
-        if self._scan is not None:
-            self._scan.wait(6000)
+        """Close without waiting for a driver: a scan still running finishes on its own, unconnected."""
+        scan, self._scan = self._scan, None
+        if scan is not None:
+            scan.found.disconnect(self._scanned)
+            scan.finished.disconnect(self._scan_finished)
+            _RUNNING_SCANS.add(scan)
+            scan.finished.connect(lambda scan=scan: _RUNNING_SCANS.discard(scan))
         super().done(result)
