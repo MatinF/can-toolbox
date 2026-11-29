@@ -312,6 +312,7 @@ Added/Removed.
 | Ctrl+N / Ctrl+S | New workspace / save workspace |
 | Ctrl+E | Export |
 | Ctrl+G | Go to Time |
+| Ctrl+T | New Graphics |
 | Ctrl+0, Ctrl+Shift+X, Ctrl+Shift+Y | Fit, Fit X, Fit Y |
 | Ctrl++ / Ctrl+- | Zoom in / out |
 | Ctrl+. / Ctrl+, | One cursor / two cursors |

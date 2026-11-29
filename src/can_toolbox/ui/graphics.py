@@ -459,8 +459,14 @@ class GraphPanel(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
         layout.addWidget(self.toolbar)
-        layout.addWidget(self.placeholder)
-        layout.addWidget(self.add_signals_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        # The hint and its button sit together in the middle of the empty panel.
+        self.empty_area = QWidget()
+        empty_layout = QVBoxLayout(self.empty_area)
+        empty_layout.addStretch(1)
+        empty_layout.addWidget(self.placeholder)
+        empty_layout.addWidget(self.add_signals_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addStretch(1)
+        layout.addWidget(self.empty_area, 1)
         layout.addWidget(self.scroll, 1)
         layout.addWidget(self.time_scrollbar)
 
@@ -967,8 +973,7 @@ class GraphPanel(QWidget):
 
     def _show_canvas(self) -> None:
         empty = not self._order
-        self.placeholder.setVisible(empty)
-        self.add_signals_button.setVisible(empty)
+        self.empty_area.setVisible(empty)
         self.scroll.setVisible(not empty)
         self.canvas.setMinimumHeight(PLOT_HEIGHT * len(self._order) + 30 + (0 if empty else MARKER_BAR_HEIGHT))
         for action in (self.clear_action, self.remove_action, self.prev_change_action,

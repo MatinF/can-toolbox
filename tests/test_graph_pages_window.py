@@ -191,8 +191,31 @@ def test_an_empty_graph_offers_add_signals_and_hides_it_with_a_signal(window):
     graph = window.graph
     asked = []
     graph.add_signals_requested.connect(lambda: asked.append(True))
-    assert not graph.add_signals_button.isHidden()
+    assert not graph.empty_area.isHidden()
     graph.add_signals_button.click()
     assert asked == [True]
     _plot(window, RPM)
-    assert graph.add_signals_button.isHidden()
+    assert graph.empty_area.isHidden()
+
+
+def test_the_add_button_stays_inside_the_bar_when_the_tabs_overflow(window):
+    window.resize(1200, 800)
+    window.show()
+    pages = window.pages
+    for number in range(14):
+        pages.add(f"A rather long Graphics tab title {number}")
+    QApplication.processEvents()
+    bar = pages.bar
+    assert pages.add_button.geometry().right() <= bar.width()
+    pages.set_current(pages.pages[0])  # the bar scrolls back to the first tab
+    QApplication.processEvents()
+    assert pages.add_button.geometry().right() <= bar.width()
+
+
+def test_the_empty_graph_hint_and_its_button_sit_together(window):
+    window.resize(1200, 800)
+    window.show()
+    QApplication.processEvents()
+    graph = window.graph
+    label, button = graph.placeholder.geometry(), graph.add_signals_button.geometry()
+    assert 0 <= button.top() - label.bottom() <= 40

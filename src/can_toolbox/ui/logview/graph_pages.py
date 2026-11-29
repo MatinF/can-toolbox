@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QObject, QPoint, QSize, Qt, Signal
 from PySide6.QtGui import QMouseEvent
-from PySide6.QtWidgets import QInputDialog, QMenu, QSplitter, QTabBar, QTabWidget, QToolButton
+from PySide6.QtWidgets import QInputDialog, QMenu, QSplitter, QStyle, QTabBar, QTabWidget, QToolButton
 
 if TYPE_CHECKING:  # the plot (pyqtgraph) is imported when the window builds its first page
     from can_toolbox.ui.graphics import GraphPanel
@@ -29,12 +29,16 @@ class GraphTabBar(QTabBar):
         self.add_button.setObjectName("graphAddButton")
         self.add_button.setAutoRaise(True)
         self.add_button.setIconSize(QSize(16, 16))
+        self.currentChanged.connect(lambda _index: self._place_button())  # the bar scrolls to the current tab
 
     def _place_button(self) -> None:
         if not hasattr(self, "add_button"):  # Qt lays the tabs out while the base class is built
             return
         last = self.count() - 1
         left = self.tabRect(last).right() + 6 if last >= 0 else 0
+        # With more tabs than fit, the bar shows two scroll arrows at its right end: stay left of them.
+        arrows = 2 * self.style().pixelMetric(QStyle.PixelMetric.PM_TabBarScrollButtonWidth, None, self)
+        left = min(left, max(self.width() - self.BUTTON - arrows - 2, 0))
         top = max((self.height() - self.BUTTON) // 2, 0)
         self.add_button.setGeometry(left, top, self.BUTTON, self.BUTTON)
         self.add_button.raise_()

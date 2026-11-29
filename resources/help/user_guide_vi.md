@@ -302,6 +302,7 @@ Message chuyển sang DBC khác hoặc signal chuyển sang message khác hiện
 | Ctrl+N / Ctrl+S | Workspace mới / lưu workspace |
 | Ctrl+E | Export |
 | Ctrl+G | Đi tới thời điểm |
+| Ctrl+T | Đồ thị mới |
 | Ctrl+0, Ctrl+Shift+X, Ctrl+Shift+Y | Vừa khung, vừa trục X, vừa trục Y |
 | Ctrl++ / Ctrl+- | Phóng to / thu nhỏ |
 | Ctrl+. / Ctrl+, | Một cursor / hai cursor |
