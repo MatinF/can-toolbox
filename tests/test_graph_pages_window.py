@@ -153,3 +153,69 @@ def test_cursor_1_handed_to_a_tab_keeps_the_trace_on_it(window):
     first.graph.set_cursor(1457.0)
     window.pages.set_current(second)
     assert second.graph.cursor_time[0] == pytest.approx(1457.0)
+
+
+def test_the_add_button_follows_the_last_tab_and_adds_a_page(window):
+    pages = window.pages
+    button, bar = pages.add_button, pages.bar
+
+    def beside_last_tab():
+        return button.geometry().left() > bar.tabRect(bar.count() - 1).right()
+
+    assert beside_last_tab()
+    button.click()
+    assert len(pages.pages) == 2 and beside_last_tab()
+    pages.rename(pages.pages[1], "A much longer tab title than the first")
+    QApplication.processEvents()
+    assert beside_last_tab()
+    window.new_graphics_action.trigger()
+    assert len(pages.pages) == 3 and beside_last_tab()
+    assert window.new_graphics_action.shortcut().toString() == "Ctrl+T"
+
+
+def test_tabs_close_with_their_button_or_middle_click_but_never_the_last_one(window):
+    pages = window.pages
+    assert not pages._tabs.tabsClosable()
+    pages.add()
+    pages.add()
+    assert pages._tabs.tabsClosable()
+    pages.bar.tabCloseRequested.emit(1)
+    assert len(pages.pages) == 2
+    pages.bar.tabCloseRequested.emit(0)
+    assert len(pages.pages) == 1 and not pages._tabs.tabsClosable()
+    pages._close_requested(0)  # the last page stays
+    assert len(pages.pages) == 1
+
+
+def test_an_empty_graph_offers_add_signals_and_hides_it_with_a_signal(window):
+    graph = window.graph
+    asked = []
+    graph.add_signals_requested.connect(lambda: asked.append(True))
+    assert not graph.empty_area.isHidden()
+    graph.add_signals_button.click()
+    assert asked == [True]
+    _plot(window, RPM)
+    assert graph.empty_area.isHidden()
+
+
+def test_the_add_button_stays_inside_the_bar_when_the_tabs_overflow(window):
+    window.resize(1200, 800)
+    window.show()
+    pages = window.pages
+    for number in range(14):
+        pages.add(f"A rather long Graphics tab title {number}")
+    QApplication.processEvents()
+    bar = pages.bar
+    assert pages.add_button.geometry().right() <= bar.width()
+    pages.set_current(pages.pages[0])  # the bar scrolls back to the first tab
+    QApplication.processEvents()
+    assert pages.add_button.geometry().right() <= bar.width()
+
+
+def test_the_empty_graph_hint_and_its_button_sit_together(window):
+    window.resize(1200, 800)
+    window.show()
+    QApplication.processEvents()
+    graph = window.graph
+    label, button = graph.placeholder.geometry(), graph.add_signals_button.geometry()
+    assert 0 <= button.top() - label.bottom() <= 40

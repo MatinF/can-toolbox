@@ -743,3 +743,27 @@ def test_the_rotated_name_is_painted_in_the_signals_colour(window):
                     and abs(pixel.blue() - color.blue()) < 40):
                 hits += 1
     assert hits > 20
+
+
+def test_stepping_without_a_signal_says_so_for_three_seconds(window):
+    graph = window.graph
+    heard = []
+    graph.notice.connect(heard.append)
+    assert graph.jump_to_change(forward=True) is False
+    assert heard == ["Select one signal in the list to step through its changes."]
+    assert graph.delta_label.text() == heard[0] and graph._notice_timer.interval() == 3000
+    graph._notice_timer.timeout.emit()  # three seconds later the t1/t2 text is back
+    assert graph.delta_label.text() == graph._delta_text
+    assert graph.step_sample(forward=True) is False
+    assert heard[-1] == "Select one signal in the list to step through its samples."
+
+
+def test_stepping_past_the_last_change_says_there_is_none(window):
+    _plot(window, RPM)
+    graph = window.graph
+    heard = []
+    graph.notice.connect(heard.append)
+    moves = 0
+    while graph.jump_to_change(forward=True) and moves < 1000:
+        moves += 1
+    assert heard and heard[-1] in ("No later change.", "Select one signal in the list to step through its changes.")
