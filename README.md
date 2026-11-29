@@ -41,7 +41,7 @@ comparison that reports changes in Excel is built in.
 1. Download the Windows `.exe` from [Releases](https://github.com/longvo92/can-toolbox/releases/latest) and open it. No Python is needed.
 2. **File → Open Log…**, or drop log files on the window, then **File → DBC Files…** to assign databases.
 3. Expand a frame to read its signals; double-click a signal in **View → Signal Browser** to plot it.
-4. **File → Export…** writes the formats you tick.
+4. **Tools → Export…** writes the formats you tick.
 5. **Tools → DBC Compare…** opens the comparison; **Settings → Settings…** holds language, theme and MATLAB.
 
 Sample DBCs are in [examples/old](examples/old) and [examples/new](examples/new); mapping examples are in [examples/blf](examples/blf).

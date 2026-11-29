@@ -247,6 +247,15 @@ def test_bad_file_reports_error_and_vietnamese_labels(window, tmp_path):
     assert window.model.headerData(3, Qt.Orientation.Horizontal) == "Tên"
 
 
+def test_export_lives_in_tools_menu_after_the_viewer_entries(window):
+    assert window.export_action not in window.file_menu.actions()
+    assert window.export_selection_action not in window.file_menu.actions()
+    entries = window.tools_menu.actions()
+    assert entries[:2] == [window.export_action, window.export_selection_action]
+    assert entries[2].isSeparator() and entries[3] is window.compare_action
+    assert window.export_action.shortcut().toString() == "Ctrl+E"
+
+
 def test_graph_plots_signals_and_syncs_cursor_with_trace(window, log_files):
     from can_toolbox.ui.graphics import ref_from_mime, ref_to_mime
 

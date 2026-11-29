@@ -2,7 +2,7 @@
 
 CAN Toolbox opens on the **Log Viewer**: a trace of your CAN log, a graph of its signals and
 the panels around them. Everything about a log is in the **File**, **View** and **Measurement**
-menus. **Tools → DBC Compare…** opens the DBC comparison in its own window, and **Settings →
+menus, and **Tools → Export…** writes the result. **Tools → DBC Compare…** opens the DBC comparison in its own window, and **Settings →
 Settings…** holds the language, the theme (follow Windows, Light or Dark), the graph line and
 cursor widths and the MATLAB executable.
 
@@ -13,7 +13,7 @@ cursor widths and the MATLAB executable.
 2. **File → DBC Files…** and add your databases, for all channels or for one.
 3. Expand a frame in the trace to read its signals.
 4. Open **View → Signal Browser** and double-click a signal to plot it.
-5. **File → Export…** (Ctrl+E) writes the part of the log you need in the formats you need.
+5. **Tools → Export…** (Ctrl+E) writes the part of the log you need in the formats you need.
 
 ## Opening logs and DBC files
 
@@ -208,7 +208,7 @@ cursors.
 
 ## Export
 
-**File → Export…** (Ctrl+E) writes the active logs, merged, from one cut into every format you
+**Tools → Export…** (Ctrl+E) writes the active logs, merged, from one cut into every format you
 tick. **Export…** in a Logs-tab row exports that log alone; **Export Selection…** in the trace
 menu exports only the selected frames.
 

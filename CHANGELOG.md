@@ -16,6 +16,7 @@ for the procedure.
 
 ### Changed
 
+- **Export moved to Tools.** **Tools → Export…** (Ctrl+E) and **Tools → Export Selection…** replace the entries in the File menu; **DBC Compare…** follows them in the same menu.
 - **The User Guide is now a manual.** Help → User Guide (English and Tiếng Việt) and the README are shorter and follow what you do: open a log, read the trace, plot, work with several logs, export, compare DBCs. Menu names match the window, and a shortcut table is new.
 
 ## [2.6.1] - 2026-11-27

@@ -1,8 +1,8 @@
 # Hướng dẫn sử dụng
 
 CAN Toolbox mở ra với **Log Viewer**: trace của log CAN, đồ thị signal và các panel xung quanh.
-Mọi thao tác với log nằm trong các menu **File**, **Hiển thị** và **Measurement**. **Công cụ →
-So sánh DBC…** mở phần so sánh DBC trong cửa sổ riêng, còn **Cài đặt → Cài đặt…** gồm ngôn ngữ,
+Mọi thao tác với log nằm trong các menu **File**, **Hiển thị** và **Measurement**, còn **Công cụ → Export…**
+ghi kết quả ra file. **Công cụ → So sánh DBC…** mở phần so sánh DBC trong cửa sổ riêng, còn **Cài đặt → Cài đặt…** gồm ngôn ngữ,
 chủ đề (theo Windows, Sáng hoặc Tối), độ dày đường đồ thị, độ dày cursor và đường dẫn MATLAB.
 
 ## Bắt đầu nhanh
@@ -12,7 +12,7 @@ chủ đề (theo Windows, Sáng hoặc Tối), độ dày đường đồ thị
 2. **File → File DBC…** rồi thêm database, cho mọi channel hoặc cho một channel.
 3. Mở rộng một frame trong trace để xem signal của nó.
 4. Mở **Hiển thị → Danh sách signal** và nhấp đúp một signal để vẽ.
-5. **File → Export…** (Ctrl+E) ghi phần log cần dùng ra các định dạng cần dùng.
+5. **Công cụ → Export…** (Ctrl+E) ghi phần log cần dùng ra các định dạng cần dùng.
 
 ## Mở log và file DBC
 
@@ -202,7 +202,7 @@ trace, signal đã vẽ, marker, frame ghim, bitrate, channel mapping và cursor
 
 ## Export
 
-**File → Export…** (Ctrl+E) ghi các log đang bật, đã gộp, từ một lần cắt ra mọi định dạng bạn
+**Công cụ → Export…** (Ctrl+E) ghi các log đang bật, đã gộp, từ một lần cắt ra mọi định dạng bạn
 tick. **Export…** ở một dòng của tab Danh sách log chỉ export log đó; **Xuất phần đã chọn…** trong
 menu trace chỉ export các frame đang chọn.
 
