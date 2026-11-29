@@ -106,6 +106,11 @@ class FrameTable:
     def lengths(self) -> np.ndarray:
         return np.diff(self.offsets)
 
+    def lengths_at(self, indices: np.ndarray) -> np.ndarray:
+        """Payload lengths of ``indices`` only: costs the indices, not the table (``lengths()[indices]`` does not)."""
+        indices = np.asarray(indices, np.int64)
+        return self.offsets[indices + 1] - self.offsets[indices]
+
     def seconds(self) -> np.ndarray:
         """Seconds since ``start_time``."""
         return self.time_ns / 1e9
@@ -125,7 +130,7 @@ class FrameTable:
         indices = np.asarray(indices)
         if indices.dtype == np.bool_:
             indices = np.flatnonzero(indices)
-        lengths = self.lengths()[indices]
+        lengths = self.lengths_at(indices)
         offsets = np.zeros(len(indices) + 1, np.int64)
         np.cumsum(lengths, out=offsets[1:])
         return FrameTable(
@@ -145,7 +150,7 @@ class FrameTable:
         matrix = np.zeros((len(indices), width), np.uint8)
         if not len(indices):
             return matrix
-        lengths = np.minimum(self.lengths()[indices], width)
+        lengths = np.minimum(self.lengths_at(indices), width)
         starts = self.offsets[indices]
         rows = np.repeat(np.arange(len(indices)), lengths)
         cols = np.arange(int(lengths.sum())) - np.repeat(np.cumsum(lengths) - lengths, lengths)
