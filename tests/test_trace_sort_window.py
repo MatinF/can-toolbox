@@ -108,8 +108,8 @@ def test_a_new_filter_keeps_the_sort_and_lists_only_the_filtered_frames(window, 
     _load(window, log_files[0])
     _chronological(window)
     _click(window, TIME)  # Time descending
-    window.filters.filter_input.setText("engine")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("engine")
+    window.filters.search_input.returnPressed.emit()
     _settled(window)
     times = [time_ns for _, time_ns in _frames(window)]
     assert len(times) == 40 and times == sorted(times, reverse=True)

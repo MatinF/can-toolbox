@@ -76,8 +76,8 @@ def test_a_pin_the_filter_hides_says_so(window, log_files):
     _load(window, log_files[0])
     _chronological(window)
     _pin(window, 4)
-    window.filters.filter_input.setText("18FF0001")  # hides Engine frames
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("18FF0001")  # hides Engine frames
+    window.filters.search_input.returnPressed.emit()
     wait_until(lambda: window.model.top_count() < 81)
     assert len(window.pinned_panel.model.index(0, 0).data()) > 0  # still pinned and listed
     window.pinned_panel.trace.setCurrentIndex(window.pinned_panel.model.index(0, 0))

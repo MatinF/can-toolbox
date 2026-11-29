@@ -226,30 +226,45 @@ def test_the_source_column_names_the_file_of_each_frame_and_copy_follows_the_vis
     assert json.loads(window._settings.value("logview/trace/columns", type=str)) == ["Source"]
 
 
+def _source_actions(win):
+    """The entries of the Source section of the trace's Filters menu (empty while it is not offered)."""
+    found, inside = [], False
+    for action in win.filters.filters_menu.actions():
+        if action.isSeparator():
+            inside = action.text() == "Source"
+            continue
+        if inside:
+            found.append(action)
+    return found
+
+
+def _pick_source(win, name):
+    next(action for action in _source_actions(win) if action.text() == name).trigger()
+
+
 def test_the_source_filter_appears_with_two_logs_and_keeps_one_of_them(window, log_files, tmp_path):  # noqa: F811
     _load(window, log_files[0])
-    assert window.filters.source_input.isHidden()
+    assert not _source_actions(window)
     _two_logs(window, log_files, tmp_path)
     # The log is on screen twice (opened, then opened again as the first of two): go by the frames each holds.
     second = next(entry for entry in window.logs.entries if entry.log.path.name == "other.blf")
-    combo = window.filters.source_input
-    names = [combo.itemText(i) for i in range(combo.count())]
-    assert not combo.isHidden() and sorted(names) == ["All", "drive.blf", "other.blf"] and names[0] == "All"
+    names = [action.text() for action in _source_actions(window)]
+    assert sorted(names) == ["All", "drive.blf", "other.blf"] and names[0] == "All"
 
     # The item named after the second log shows that log's frames, whatever index its source has.
-    combo.setCurrentIndex(combo.findText("other.blf"))
+    _pick_source(window, "other.blf")
     _settled(window)
-    chosen = combo.currentData()
+    chosen = window.filters.source()
     assert window.filters.current_filter().sources == frozenset({chosen})
     assert window.view.rows is not None and len(window.view.rows) == len(second.log.frames)
 
     window.set_source_offset(second, 1_000_000_000)  # the merged view is built again
     _settled(window)
-    assert combo.currentText() == "other.blf" and len(window.view.rows) == len(second.log.frames)
+    assert [a.text() for a in _source_actions(window) if a.isChecked()] == ["other.blf"] and len(window.view.rows) == len(second.log.frames)
 
     window.set_source_enabled(second, False)
     _settled(window)
-    assert combo.isHidden() and window.filters.current_filter().sources == frozenset()
+    assert not _source_actions(window) and window.filters.current_filter().sources == frozenset()
 
 
 def _folder_of_logs(tmp_path):
@@ -323,8 +338,7 @@ def test_add_folder_adds_every_readable_log_in_start_order_and_reports_the_broke
                                                            key=lambda p: {"b_first.blf": 0, "c_middle.blf": 1,
                                                                           "a_last.blf": 2}[Path(p).name])
     # The trace follows the new order: the Source filter lists the logs the way they were sorted.
-    combo = window.filters.source_input
-    assert [combo.itemText(i) for i in range(combo.count())] == ["All", "b_first.blf", "c_middle.blf", "a_last.blf"]
+    assert [action.text() for action in _source_actions(window)] == ["All", "b_first.blf", "c_middle.blf", "a_last.blf"]
 
 
 def test_add_folder_keeps_the_logs_already_open_and_includes_subfolders_on_request(window, log_files, tmp_path, monkeypatch):  # noqa: F811
@@ -417,14 +431,14 @@ def test_the_source_filter_keeps_its_log_when_another_one_is_closed(window, log_
     window.add_logs([str(third)])
     wait_until(lambda: len(window.logs) == 3)
     _settled(window)
-    combo = window.filters.source_input
-    combo.setCurrentIndex(combo.findText("other.blf"))
+    _pick_source(window, "other.blf")
     _settled(window)
     assert window.filters.current_filter().sources == frozenset({1})
 
     window.close_logs([first])  # other.blf is source 0 now
     _settled(window)
-    assert combo.currentText() == "other.blf" and window.filters.current_filter().sources == frozenset({0})
+    assert [a.text() for a in _source_actions(window) if a.isChecked()] == ["other.blf"]
+    assert window.filters.current_filter().sources == frozenset({0})
     assert len(window.view.rows) == len(second.log.frames)
 
 

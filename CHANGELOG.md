@@ -18,6 +18,7 @@ for the procedure.
 
 - **Clearer Graphics tabs.** A new-graphics button (Ctrl+T) sits right after the last tab instead of an ambiguous **+** at the far right, tabs close with **×** or a middle click, and the selected tab is underlined. An empty graph offers **Add Signals…**. Stepping to the next or previous change or sample says why it did nothing (no signal selected, no later change) in the toolbar for a few seconds.
 - **Export moved to Tools.** **Tools → Export…** (Ctrl+E) and **Tools → Export Selection…** replace the entries in the File menu; **DBC Compare…** follows them in the same menu.
+- **One search field above the trace.** The ID/name filter, the signal condition and the Find box are one field: type IDs, ranges, names or a signal condition (the label at its left shows which). **Filter** on filters the trace as before; off, Enter, **▶** (F3) and **◀** (Shift+F3) step through the matches. Channel, Source, Direction and error frames moved into one **Filters** menu. The **+** and **−** buttons are gone: **View → Expand All** and **Collapse All** replace them. A workspace saved with both an ID filter and a condition opens with the condition; Log Info names the filter that was left out. See `docs/migration-2.7.md`.
 - **The User Guide is now a manual.** Help → User Guide (English and Tiếng Việt) and the README are shorter and follow what you do: open a log, read the trace, plot, work with several logs, export, compare DBCs. Menu names match the window, and a shortcut table is new.
 
 ## [2.6.1] - 2026-11-27

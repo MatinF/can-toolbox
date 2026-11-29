@@ -69,9 +69,9 @@ def test_the_m_shortcut_belongs_to_the_graph_not_to_text_fields(window, log_file
     assert window.add_marker_action.shortcutContext() == Qt.ShortcutContext.WidgetWithChildrenShortcut
     assert window.graph in window.add_marker_action.associatedObjects()
     window.show()
-    window.filters.filter_input.setFocus()
-    QTest.keyClick(window.filters.filter_input, Qt.Key.Key_M)
-    assert window.filters.filter_input.text() == "m"
+    window.filters.search_input.setFocus()
+    QTest.keyClick(window.filters.search_input, Qt.Key.Key_M)
+    assert window.filters.search_input.text() == "m"
     assert not window.markers.user()
 
 
@@ -327,7 +327,8 @@ def test_plot_and_find_cope_with_a_selected_marker_row(window, log_files):
     count = len(window.plotted_refs()) if hasattr(window, "plotted_refs") else len(window.graph.series)
     window._plot_message(index)  # nothing to plot for a marker
     assert len(window.graph.series) == count
-    window.filters.find_input.setText("100")
+    window.filters.filter_button.setChecked(False)
+    window.filters.search_input.setText("100")
     window._find(True)
     found = window.trace.currentIndex()
     assert window.model.marker_at(found) is None and found.row() > index.row()
