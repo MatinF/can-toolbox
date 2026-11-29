@@ -12,6 +12,7 @@ for the procedure.
 
 ### Added
 
+- **Hardware Configuration.** **Measurement → Hardware Configuration…** sets up the CAN interface channels (Vector, PEAK PCAN) a live capture will read: scan the drivers for channels, set CAN number, bitrate, CAN FD and the capture folder, with problems listed before OK.
 - **Help links to GitHub.** **Help → Documentation on GitHub** opens the documentation page of the repository and **Help → GitHub Repository** opens the source and releases; **About** and the User Guide link to them too.
 
 ### Changed

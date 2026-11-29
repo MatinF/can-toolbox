@@ -573,6 +573,23 @@ SHELL_VI = {
     "Clear Reference": "Bỏ tham chiếu",
     "Δt to reference": "Δt so với tham chiếu",
     "The reference frame is not in this view; times are relative again.": "Frame tham chiếu không có trong chế độ xem này; thời gian trở về tương đối.",
+    "Hardware Configuration…": "Cấu hình phần cứng…",
+    "Hardware Configuration": "Cấu hình phần cứng",
+    "Each row reads one channel of a CAN interface and shows it as CAN n. A capture reads one kind of interface at a time and only listens: nothing is sent.": "Mỗi dòng đọc một channel của CAN interface và hiển thị thành CAN n. Một lần capture chỉ đọc một loại interface và chỉ nghe: không gửi gì lên bus.",
+    "CAN": "CAN",
+    "Interface": "Interface",
+    "Serial": "Serial",
+    "Bitrate (kbit/s)": "Bitrate (kbit/s)",
+    "Listen only": "Chỉ nghe",
+    "Add": "Thêm",
+    "Scan": "Quét",
+    "Scanning…": "Đang quét…",
+    "Double-click a channel to add it.": "Nhấp đúp một channel để thêm.",
+    "Capture folder": "Thư mục capture",
+    "Choose a folder for the capture files.": "Hãy chọn thư mục lưu file capture.",
+    "No channel is configured.": "Chưa cấu hình channel nào.",
+    "No CAN interface channel was found.": "Không tìm thấy channel CAN interface nào.",
+    "in use": "đang được dùng",
 }
 
 VI = {**COMPARE_VI, **SHELL_VI}

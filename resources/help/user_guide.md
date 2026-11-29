@@ -199,6 +199,23 @@ set does not list keeps its number. Pick a set per log in the **Channel Mapping*
 Logs tab. The trace, graph, statistics, DBC channel assignments and Export all use the new
 numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1.
 
+## Capturing from a CAN interface
+
+**Measurement → Hardware Configuration…** says which channel of a CAN interface (Vector or PEAK
+PCAN) is shown as which **CAN n**. The app only listens: it never sends and never acknowledges.
+
+- **Scan** asks the installed drivers for their channels; double-click one to add it as a row. A
+  missing driver is named in the text under the list (install the Vector Driver Setup or the PEAK
+  PCAN driver).
+- **Add** and **Remove** edit the rows by hand. Each row has the **CAN** number, the **Interface**,
+  the **Channel** (Vector: the channel number, with the device **Serial** when more than one device
+  is connected; PCAN: a name such as `PCAN_USBBUS1`), the **Bitrate** in kbit/s, **CAN FD** with its
+  **Data** bitrate, and **Listen only**. The bitrate must match the bus: PCAN accepts only its fixed
+  set of rates.
+- One capture reads one kind of interface, so do not mix Vector and PCAN rows.
+- **Capture folder** is where capture files will be written. Problems in the table are listed
+  under it and **OK** stays disabled until there are none.
+
 ## Workspaces
 
 A workspace is one `.cantoolbox.json` file that remembers your session: the logs, DBC
