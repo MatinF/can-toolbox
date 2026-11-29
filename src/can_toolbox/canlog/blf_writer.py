@@ -90,6 +90,7 @@ class BlfWriter:
         self._temporary = self.path.with_name(self.path.name + ".tmp")
         self._stream = open(self._temporary, "wb")
         self._closed = False
+        self._aborted = False
         try:
             self._stream.write(b"\0" * _FILE_HEADER_SIZE)
         except BaseException:
@@ -154,6 +155,8 @@ class BlfWriter:
 
     def close(self) -> int:
         """Finish the file and return the number of objects written."""
+        if self._aborted:
+            raise ValueError("The BLF writer was aborted; no file was written.")
         if self._closed:
             return self.count
         try:
@@ -167,8 +170,8 @@ class BlfWriter:
             self._stream.seek(0)
             self._stream.write(header.ljust(_FILE_HEADER_SIZE, b"\0"))
             self._stream.close()
-            self._closed = True
             self._temporary.replace(self.path)
+            self._closed = True
         except BaseException:
             self.abort()
             raise
@@ -176,6 +179,7 @@ class BlfWriter:
 
     def abort(self) -> None:
         """Drop the file: close the stream and delete the temporary file. Safe to call twice."""
+        self._aborted = not self._closed or self._aborted
         self._closed = True
         try:
             self._stream.close()

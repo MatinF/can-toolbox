@@ -106,3 +106,30 @@ def test_close_twice_returns_the_count_and_an_empty_file_reads_back(tmp_path):
     writer = BlfWriter(path, 0.0)
     assert writer.close() == 0 and writer.close() == 0
     assert len(read_blf(path)[0]) == 0
+
+
+def test_close_after_an_abort_or_a_cancel_raises_instead_of_reporting_success(table, tmp_path):
+    aborted = BlfWriter(tmp_path / "a.blf", table.start_time)
+    aborted.write(table.take(np.arange(5)))
+    aborted.abort()
+    with pytest.raises(ValueError):
+        aborted.close()
+    cancelled = BlfWriter(tmp_path / "c.blf", table.start_time)
+    with pytest.raises(ReadCancelled):
+        cancelled.write(table, cancel=lambda: True)
+    with pytest.raises(ValueError):
+        cancelled.close()
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_failed_rename_leaves_the_writer_unfinished_and_a_second_close_raises(table, tmp_path, monkeypatch):
+    path = tmp_path / "r.blf"
+    writer = BlfWriter(path, table.start_time)
+    writer.write(table.take(np.arange(5)))
+    monkeypatch.setattr(type(writer._temporary), "replace", lambda self, target: (_ for _ in ()).throw(OSError("locked")))
+    with pytest.raises(OSError):
+        writer.close()
+    monkeypatch.undo()
+    with pytest.raises(ValueError):
+        writer.close()
+    assert not path.exists()
