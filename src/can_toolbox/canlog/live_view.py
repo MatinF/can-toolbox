@@ -6,7 +6,12 @@ frame of every message and the bits sent on every channel. Nothing is proportion
 a filter change (:meth:`LiveView.apply`) and the rare appearance of a new message, which renumbers the codes once.
 
 Rows are in arrival order, which is time order except for the few late frames a capture counts and keeps; for
-those ``row_times`` is not monotonic, so :meth:`position_at_time` can be off by a late frame.
+those ``row_times`` is not monotonic, so :meth:`position_at_time` can be off by a late frame. Statistics and the
+latest frame of each message are kept in time order regardless.
+
+Arrays handed out (``rows``, ``pair_codes``, ``pair_values``...) are never written again, so a worker holding an
+earlier set keeps a consistent one. :meth:`fixed_index` is the base class's whole-capture build; a window that
+follows a capture in fixed position reads :meth:`latest_rows` instead.
 """
 
 from __future__ import annotations
@@ -39,10 +44,6 @@ class _Growing:
         self._data[self._n: end] = values
         self._n = end
 
-    def reset(self, values: np.ndarray) -> None:
-        self._n = 0
-        self.append(values)
-
     def astype(self, dtype) -> None:
         self._data = self._data.astype(dtype)
 
@@ -69,6 +70,7 @@ class LiveView(LogView):
         # pair -> [count, first_ns, last_ns, gap_min_ns, gap_max_ns, gap_sum_ns, last_row]
         self._stats: dict[int, list[int]] = {}
         self._latest: dict[int, int] = {}
+        self._latest_time: dict[int, int] = {}
         self.channel_bits: dict[int, tuple[int, int]] = {}
 
     # -- growing
@@ -117,9 +119,11 @@ class LiveView(LogView):
             if len(merged) > 0xFFFF and self._codes_buffer.view.dtype == np.uint16:
                 self._codes_buffer.astype(np.uint32)
             if len(self._codes_buffer.view):
+                # A new array: the codes handed out earlier belong to the old ``pair_values`` and stay valid.
                 remap = np.searchsorted(merged, self.pair_values).astype(self._codes_buffer.view.dtype)
-                codes = self._codes_buffer.view
-                codes[:] = remap[codes]
+                renumbered = _Growing(self._codes_buffer.view.dtype, len(self._codes_buffer.view))
+                renumbered.append(remap[self._codes_buffer.view])
+                self._codes_buffer = renumbered
             self.pair_values = merged
             database = self.database
             for pair in unseen.tolist():
@@ -142,13 +146,25 @@ class LiveView(LogView):
                                           before[1] + int(fast[here].sum(dtype=np.int64)))
 
     def _add_latest(self, rows: np.ndarray) -> None:
-        """The newest kept frame of every channel and ID, error and remote frames included (fixed position)."""
+        """The newest kept frame (by time stamp, a tie goes to the later arrival) of every channel and ID, error
+        and remote frames included (fixed position)."""
         if not len(rows):
             return
-        pairs = self._pairs[rows][::-1]
-        unique, first_from_end = np.unique(pairs, return_index=True)
-        for pair, offset in zip(unique.tolist(), first_from_end.tolist()):
-            self._latest[pair] = int(rows[len(rows) - 1 - offset])
+        pairs = self._pairs[rows]
+        times = self.frames.time_ns[rows]
+        order = np.lexsort((np.arange(len(rows)), times, pairs))
+        pairs, times, rows = pairs[order], times[order], rows[order]
+        last = np.concatenate((np.flatnonzero(np.diff(pairs)), [len(pairs) - 1]))
+        for pair, time, row in zip(pairs[last].tolist(), times[last].tolist(), rows[last].tolist()):
+            if time >= self._latest_time.get(pair, time):
+                self._latest[pair] = row
+                self._latest_time[pair] = time
+
+    def _entry(self, times: np.ndarray, row: int) -> list[int]:
+        """``[count, first, last, gap_min, gap_max, gap_sum, last_row]`` of one message from its sorted times."""
+        gaps = np.diff(times)
+        return [len(times), int(times[0]), int(times[-1]), int(gaps.min()) if len(gaps) else -1,
+                int(gaps.max()) if len(gaps) else -1, int(gaps.sum()) if len(gaps) else 0, row]
 
     def _add_statistics(self, rows: np.ndarray) -> None:
         if not len(rows):
@@ -167,20 +183,28 @@ class LiveView(LogView):
             span = times[first:last]
             row = int(data[last - 1])  # the group is sorted by time, ties in arrival order
             entry = self._stats.get(pair)
-            gaps = np.diff(span) if entry is None else np.diff(np.concatenate(([entry[2]], span)))
             if entry is None:
-                entry = [0, int(span[0]), int(span[-1]), 0, 0, 0, row]
-                self._stats[pair] = entry
-                low = int(gaps.min()) if len(gaps) else None
-                high = int(gaps.max()) if len(gaps) else None
-                entry[3], entry[4] = (low if low is not None else -1), (high if high is not None else -1)
-            elif len(gaps):
+                self._stats[pair] = self._entry(span, row)
+            elif int(span[0]) < entry[2]:
+                # A late frame: its gaps cannot be added to the running ones. Rare, so measure the message again.
+                self._stats[pair] = self._measure(pair)
+            else:
+                gaps = np.diff(np.concatenate(([entry[2]], span)))
                 entry[3] = int(gaps.min()) if entry[3] < 0 else min(entry[3], int(gaps.min()))
                 entry[4] = max(entry[4], int(gaps.max()))
-            entry[0] += len(span)
-            entry[2] = int(span[-1])
-            entry[5] += int(gaps.sum()) if len(gaps) else 0
-            entry[6] = row
+                entry[0] += len(span)
+                entry[2] = int(span[-1])
+                entry[5] += int(gaps.sum())
+                entry[6] = row
+
+    def _measure(self, pair: int) -> list[int]:
+        """The statistics entry of one message from all its kept frames."""
+        frames = self.frames
+        rows = self.rows[self._pairs[self.rows] == pair]
+        rows = rows[keys_of(frames.arbitration_id[rows], frames.flags[rows]) >= 0]
+        order = np.argsort(frames.time_ns[rows], kind="stable")
+        rows = rows[order]
+        return self._entry(frames.time_ns[rows], int(rows[-1]))
 
     # -- what the base class computes from the whole table
 
@@ -196,14 +220,17 @@ class LiveView(LogView):
         self._plain = frame_filter == FrameFilter()
         self._stats.clear()
         self._latest.clear()
+        self._latest_time.clear()
         if self._plain:
             self.rows = self.order
             self.row_times = self.frames.time_ns
             kept = self.order
         else:
             kept = self.order[frame_filter.mask(self.frames, self.order, self._names)]
-            self._rows_buffer.reset(kept)
-            self._times_buffer.reset(self.frames.time_ns[kept])
+            self._rows_buffer = _Growing(np.int64, max(len(kept), 1024))
+            self._rows_buffer.append(kept)
+            self._times_buffer = _Growing(np.int64, max(len(kept), 1024))
+            self._times_buffer.append(self.frames.time_ns[kept])
             self.rows = self._rows_buffer.view
             self.row_times = self._times_buffer.view
         self._add_statistics(kept)

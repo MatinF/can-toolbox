@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from can_toolbox.canlog.decode import MessageCodec, frame_keys, rows_by_message
+from can_toolbox.canlog.decode import MessageCodec, keys_of, rows_by_message
 from can_toolbox.canlog.refs import BUS_KEY, BUS_LOAD_SIGNAL, BUS_MESSAGE, SignalRef
 from can_toolbox.canlog.text import clean_comment
 from can_toolbox.canlog.view import LogView
@@ -312,10 +312,13 @@ def decode_window(view: LogView, refs, low_ns: int, high_ns: int) -> dict[Signal
     in :meth:`SignalSource.series`. A ref the view's DBC cannot decode (or the bus load) is left out."""
     frames = view.frames
     times = frames.time_ns
-    first = int(np.searchsorted(times, low_ns, side="left"))
-    last = int(np.searchsorted(times, high_ns, side="right"))
-    window = np.arange(first, max(first, last), dtype=np.int64)
-    keys = frame_keys(frames)
+    order_times = view.order_times
+    first = int(np.searchsorted(order_times, low_ns, side="left"))
+    last = int(np.searchsorted(order_times, high_ns, side="right"))
+    window = view.order[first: max(first, last)]
+    window = window[(times[window] >= low_ns) & (times[window] <= high_ns)]
+    keys = keys_of(frames.arbitration_id[window], frames.flags[window])
+    channels = frames.channel[window]
     result: dict[SignalRef, SignalSeries] = {}
     decoded: dict[tuple[int, int], dict[str, tuple[np.ndarray, np.ndarray]]] = {}
     for ref in refs:
@@ -328,7 +331,7 @@ def decode_window(view: LogView, refs, low_ns: int, high_ns: int) -> dict[Signal
             continue
         cache_key = (ref.key, ref.channel)
         if cache_key not in decoded:
-            rows = window[(keys[window] == ref.key) & (frames.channel[window] == ref.channel)]
+            rows = window[(keys == ref.key) & (channels == ref.channel)]
             decoded[cache_key] = codec.decode(frames, rows)
         rows, values = decoded[cache_key].get(ref.signal, (np.zeros(0, np.int64), np.zeros(0)))
         result[ref] = _build_series(ref, codec, (times[rows] - view.origin_ns) / 1e9, values)
