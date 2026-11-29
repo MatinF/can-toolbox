@@ -200,8 +200,12 @@ trace, signal đã vẽ, marker, frame ghim, bitrate, channel mapping và cursor
 - **File → Lưu workspace…** (Ctrl+S) ghi file; **Mở workspace…**, hoặc kéo thả file vào cửa sổ,
   nạp lại; **Workspace mới** (Ctrl+N) bắt đầu lại từ đầu.
 - Đường dẫn lưu tương đối so với file workspace, nên thư mục dự án có thể di chuyển hoặc chia sẻ.
-- Workspace vẫn mở được khi log đã mất. Tab Danh sách log liệt kê từng log là **Không tìm thấy**
-  (hoặc **Không đọc được**); nhấp đúp hoặc dùng **Chỉ đến file…** để trỏ tới file.
+- Khi workspace nhắc tới file DBC hoặc log không còn ở chỗ cũ, cửa sổ **Không tìm thấy file** liệt
+  kê chúng trước khi nạp gì. Chọn file thay thế cho từng file bằng **Chỉ đến file…** (file có thể đổi
+  tên), để **Tìm trong thư mục…** lấy các file cùng tên từ thư mục bạn chọn, hoặc **Xóa** một mục;
+  **Mở** áp dụng lựa chọn, **Bỏ qua** mở workspace mà không thay. Lưu workspace sẽ ghi đường dẫn mới.
+  File còn thiếu hiện là **Thiếu file** ở thanh trạng thái (bấm để chọn lại) và, với log, là
+  **Không tìm thấy** ở tab Danh sách log.
 
 ## Export
 

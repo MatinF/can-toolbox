@@ -259,6 +259,13 @@ QToolButton::menu-indicator {
     subcontrol-position: right center;
     right: 8px;
 }
+QPushButton#missingButton {
+    border: none;
+    background: transparent;
+    color: $warning;
+    padding: 0 8px;
+    text-decoration: underline;
+}
 QTabWidget#graphTabs QTabBar::tab {
     background: transparent;
     border: none;
