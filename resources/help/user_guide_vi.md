@@ -1,8 +1,8 @@
 # Hướng dẫn sử dụng
 
 CAN Toolbox mở ra với **Log Viewer**: trace của log CAN, đồ thị signal và các panel xung quanh.
-Mọi thao tác với log nằm trong các menu **File**, **Hiển thị** và **Measurement**. **Công cụ →
-So sánh DBC…** mở phần so sánh DBC trong cửa sổ riêng, còn **Cài đặt → Cài đặt…** gồm ngôn ngữ,
+Mọi thao tác với log nằm trong các menu **File**, **Hiển thị** và **Measurement**, còn **Công cụ → Export…**
+ghi kết quả ra file. **Công cụ → So sánh DBC…** mở phần so sánh DBC trong cửa sổ riêng, còn **Cài đặt → Cài đặt…** gồm ngôn ngữ,
 chủ đề (theo Windows, Sáng hoặc Tối), độ dày đường đồ thị, độ dày cursor và đường dẫn MATLAB.
 
 ## Bắt đầu nhanh

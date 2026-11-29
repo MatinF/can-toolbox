@@ -2,7 +2,7 @@
 
 CAN Toolbox opens on the **Log Viewer**: a trace of your CAN log, a graph of its signals and
 the panels around them. Everything about a log is in the **File**, **View** and **Measurement**
-menus. **Tools → DBC Compare…** opens the DBC comparison in its own window, and **Settings →
+menus, and **Tools → Export…** writes the result. **Tools → DBC Compare…** opens the DBC comparison in its own window, and **Settings →
 Settings…** holds the language, the theme (follow Windows, Light or Dark), the graph line and
 cursor widths and the MATLAB executable.
 
