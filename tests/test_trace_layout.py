@@ -413,3 +413,20 @@ def test_children_of_matches_locate_for_every_row_with_and_without_markers():
         rows = np.arange(layout.row_count())
         assert layout.children_of(rows).tolist() == [layout.locate(int(row))[1] for row in rows]
     assert layout.children_of(np.zeros(0, np.int64)).tolist() == []
+
+
+def test_grow_adds_rows_after_everything_and_keeps_the_expanded_ones():
+    layout = TraceLayout(5)
+    layout.expand(2, 3)
+    before = [layout.locate(row) for row in range(layout.row_count())]
+    layout.grow(4)
+    assert layout.top_count == 9 and layout.row_count() == 12
+    assert [layout.locate(row) for row in range(len(before))] == before
+    assert layout.locate(11) == (8, -1)
+    layout.grow(0)
+    assert layout.row_count() == 12
+    with pytest.raises(ValueError):
+        layout.grow(-1)
+    layout.set_markers(np.array([9]))
+    with pytest.raises(ValueError):
+        layout.grow(1)

@@ -11,7 +11,7 @@ from functools import partial
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QTimer, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -225,6 +225,7 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.notes = self.merge_entry_notes
         self.filters = FilterBar(self._binder, settings=self._settings)
         self.condition = ConditionController(self)
+        self._online = None  # the OnlineMeasurement, created on the first Start
         self.sort_control = TraceSortController(self)
         # Graphics is the work surface every dock arranges itself around. Without a
         # real central widget Qt hands the leftover width to the dock areas, which
@@ -272,6 +273,10 @@ class LogViewerWindow(QMainWindow):
         self.merge_date_time_action.setChecked(True)
         self.add_logs_action = self._action("Add Logs…")
         self.add_folder_action = self._action("Add Folder…")
+        self.start_action = self._action("Start Measurement", "F9")
+        self.stop_action = self._action("Stop Measurement")
+        self.stop_action.setShortcuts([QKeySequence(Qt.Key.Key_Escape), QKeySequence("Shift+F9")])
+        self.stop_action.setEnabled(False)
         self.fit_action = self._action("Fit", "Ctrl+0", icon="fit")
         self.fit_x_action = self._action("Fit X", "Ctrl+Shift+X", icon="fit-x")
         self.fit_y_action = self._action("Fit Y", "Ctrl+Shift+Y", icon="fit-y")
@@ -579,6 +584,9 @@ class LogViewerWindow(QMainWindow):
         self._binder.bind(self.measurement_menu.setTitle, "Measurement")
         from PySide6.QtGui import QActionGroup
 
+        self.measurement_menu.addAction(self.start_action)
+        self.measurement_menu.addAction(self.stop_action)
+        self.measurement_menu.addSeparator()
         merge_group = QActionGroup(self)
         for action in (self.merge_date_time_action, self.merge_timestamp_action):
             merge_group.addAction(action)
@@ -661,6 +669,10 @@ class LogViewerWindow(QMainWindow):
         self.logs.view_changed.connect(self._show_current_view)
         self.logs.view_changing.connect(self._remember_graph_state)
         self.add_logs_action.triggered.connect(self._choose_added_logs)
+        self.start_action.triggered.connect(self.start_measurement)
+        self.stop_action.triggered.connect(self.stop_measurement)
+        self.filters.follow_toggled.connect(self._follow_toggled)
+        self.trace.verticalScrollBar().actionTriggered.connect(self._trace_scrolled)
         self.add_folder_action.triggered.connect(self._choose_added_folder)
         self.merge_date_time_action.triggered.connect(lambda: self.set_merge_mode("date_time"))
         self.merge_timestamp_action.triggered.connect(lambda: self.set_merge_mode("timestamp_only"))
@@ -948,9 +960,73 @@ class LogViewerWindow(QMainWindow):
     # -- state ---------------------------------------------------------------------
 
     def is_busy(self) -> bool:
-        return bool(self.worker and self.worker.isRunning())
+        return bool((self.worker and self.worker.isRunning()) or self.is_online())
+
+    def is_online(self) -> bool:
+        """True while an online measurement (a live capture) runs."""
+        return self._online is not None and self._online.running
+
+    def _blocked_online(self) -> bool:
+        """Say so and return True when a measurement runs: what changes the open logs waits for Stop."""
+        if self.is_online():
+            self._set_status("Stop the measurement first.")
+            return True
+        return False
+
+    def start_measurement(self) -> None:
+        """Measurement → Start Measurement (F9): read the configured CAN interfaces and show the frames as they come."""
+        if self._online is None:
+            from can_toolbox.ui.logview.measurement_control import OnlineMeasurement
+
+            self._online = OnlineMeasurement(self)
+        self._online.start()
+
+    def stop_measurement(self) -> None:
+        """Measurement → Stop Measurement (Esc, Shift+F9): finish the capture file and open it as a log."""
+        if self.is_online():
+            self._online.stop()
+
+    def _online_started(self, state) -> None:
+        self.logs.set_live(state)
+        self.filters.follow_button.blockSignals(True)
+        self.filters.follow_button.setChecked(True)
+        self.filters.follow_button.blockSignals(False)
+        self.filters.follow_button.setVisible(True)
+        self.busy_changed.emit(True)
+        self._set_controls_enabled()
+
+    def _online_stopped(self) -> None:
+        self.logs.set_live(None)
+        self.filters.follow_button.setVisible(False)
+        self.busy_changed.emit(self.is_busy())
+        self._set_controls_enabled()
+
+    def scroll_trace_to_end(self) -> None:
+        self.trace.scrollToBottom()
+
+    def _follow_toggled(self, on: bool) -> None:
+        if self.is_online():
+            self._online.follow = on
+            if on:
+                self.scroll_trace_to_end()
+
+    def _trace_scrolled(self, *_args) -> None:
+        """The user moved the scroll bar: leave Follow, or take it up again at the bottom."""
+        if not self.is_online():
+            return
+        bar = self.trace.verticalScrollBar()
+        QTimer.singleShot(0, lambda: self._set_follow(bar.value() >= bar.maximum()))
+
+    def _set_follow(self, on: bool) -> None:
+        if self.is_online() and self._online.follow != on:
+            self._online.follow = on
+            self.filters.follow_button.blockSignals(True)
+            self.filters.follow_button.setChecked(on)
+            self.filters.follow_button.blockSignals(False)
 
     def stop_workers(self) -> None:
+        if self.is_online():
+            self._online.stop(open_log=False)
         for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
                        self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker,
                        *self._retired):
@@ -1049,10 +1125,12 @@ class LogViewerWindow(QMainWindow):
 
     def _set_controls_enabled(self) -> None:
         loaded = self.view is not None
-        busy = self.is_busy()
+        working = bool(self.worker and self.worker.isRunning())
+        online = self.is_online()
+        busy = working or online
         self.open_action.setEnabled(not busy)
         self.reload_action.setEnabled(not busy and bool(self.log_path) and Path(self.log_path).is_file())
-        self.dbc_action.setEnabled(not busy)
+        self.dbc_action.setEnabled(not working)
         self.channel_mapping_action.setEnabled(not busy)
         self.bitrates_action.setEnabled(loaded and not busy)
         self.export_action.setEnabled(loaded and not busy)
@@ -1060,14 +1138,20 @@ class LogViewerWindow(QMainWindow):
         self.new_workspace_action.setEnabled(not busy)
         self.open_workspace_action.setEnabled(not busy)
         self.save_workspace_action.setEnabled(loaded and not busy)
-        self.filters.set_controls_enabled(loaded and not busy)
-        self.signal_browser.set_controls_enabled(loaded and not busy)
+        # While a measurement runs the search, the signal list and the graph stay usable: they act on the capture.
+        self.filters.set_controls_enabled(loaded and not working)
+        self.signal_browser.set_controls_enabled(loaded and not working)
         for action in self.graph_actions:
-            action.setEnabled(loaded and not busy)
-        self.signal_panel.setEnabled(loaded and not busy)
+            action.setEnabled(loaded and not working)
+        self.signal_panel.setEnabled(loaded and not working)
         for action in (self.statistics_action, self.info_action, self.signal_search_action,
                        self.go_to_time_action, self.default_all_y_action):
-            action.setEnabled(loaded and not busy)
+            action.setEnabled(loaded and not working)
+        self.start_action.setEnabled(not busy)
+        self.stop_action.setEnabled(online)
+        for action in (self.add_logs_action, self.add_folder_action, self.merge_date_time_action,
+                       self.merge_timestamp_action, self.expand_all_action, self.collapse_all_action):
+            action.setEnabled(not online)
 
     # -- recent logs ---------------------------------------------------------------
 
@@ -1435,6 +1519,8 @@ class LogViewerWindow(QMainWindow):
 
     def open_logs(self, paths) -> None:
         """Open several logs: one worker at a time, in the order they were given."""
+        if self._blocked_online():
+            return
         queued = []
         for path in paths:
             # A log already waiting is read once, at its first place in the queue.
@@ -1528,6 +1614,8 @@ class LogViewerWindow(QMainWindow):
         view = self.view if view is None else view
         if view is None:
             return []
+        if hasattr(view, "channel_bits"):  # a live capture: counted as the frames arrive
+            return sorted(view.channel_bits)
         import numpy as np
 
         return np.unique(view.frames.channel).tolist()
@@ -1537,7 +1625,10 @@ class LogViewerWindow(QMainWindow):
         view = self.view if view is None else view
         if view is None:
             return {}
-        return resolve_bitrates(self.bus_channels(view), self.bitrates, view.database.bitrates)
+        resolved = resolve_bitrates(self.bus_channels(view), self.bitrates, view.database.bitrates)
+        if self.is_online() and view is self._online.view:
+            resolved.update(self._online.bitrates)  # the interface runs at what the hardware configuration says
+        return resolved
 
     def edit_bitrates(self) -> None:
         """Measurement → Bitrates…: ask for the bus bitrate of every channel on screen."""
@@ -1592,6 +1683,8 @@ class LogViewerWindow(QMainWindow):
 
     def edit_channel_mappings(self) -> None:
         """Open the Channel Mapping dialog and apply what it returns to the open logs."""
+        if self._blocked_online():
+            return
         if self.is_busy():
             return
         from collections import Counter
@@ -1679,6 +1772,8 @@ class LogViewerWindow(QMainWindow):
 
     def set_merge_mode(self, mode: str) -> None:
         """Merge by date/time or by time stamp only; with several enabled logs the view is built again."""
+        if self._blocked_online():
+            return
         if mode == self.logs.merge_mode:
             return
         if self.is_busy():
@@ -1885,6 +1980,8 @@ class LogViewerWindow(QMainWindow):
         A ``batch`` (a folder) is reported as a whole when it is done: logs that could not be read are
         listed in Log Info, and the new logs are ordered by when they start.
         """
+        if self._blocked_online():
+            return
         fresh = []
         for path in paths:
             known = self.logs.find(path)
@@ -2239,6 +2336,11 @@ class LogViewerWindow(QMainWindow):
     def _populate_channels(self) -> None:
         import numpy as np
 
+        if self.is_online():
+            self.filters.populate_channels([channel for channel in self.bus_channels() if channel])
+            self.model.source_names = []
+            self.filters.populate_sources([])
+            return
         self.filters.populate_channels([channel for channel in np.unique(self.view.frames.channel) if channel])
         # Source indexes are those of the view's measurement: every open log in a merged view, but only
         # the one log in a view built from a single log.
@@ -2314,6 +2416,10 @@ class LogViewerWindow(QMainWindow):
     def _info_head(self, view, entry) -> list[str]:
         """The lines that open Log Info: the file of one log, or the logs merged into the view."""
         frames = view.frames
+        if self.is_online():
+            capture = self._online.capture
+            return [f"{self._tr('Online measurement')}: {capture.path}",
+                    f"{self._tr('Frames')}: {len(frames):,}", f"{self._tr('Memory')}: {frames.nbytes / 1e6:.1f} MB"]
         if entry is not None:
             log = entry.log
             return [
@@ -2440,6 +2546,8 @@ class LogViewerWindow(QMainWindow):
 
     def reload_log(self, entry) -> None:
         """Read one log from disk again; the others keep what they hold."""
+        if self._blocked_online():
+            return
         if entry is None or self.is_busy():
             return
         self.open_log(entry.path)
@@ -2456,6 +2564,8 @@ class LogViewerWindow(QMainWindow):
 
     def close_logs(self, entries) -> None:
         """Close logs; the newest of the rest becomes active, or nothing is shown. Missing logs are forgotten."""
+        if self._blocked_online():
+            return
         entries = list(entries)
         self.logs.forget_missing([item.path for item in entries if isinstance(item, MissingSource)])
         self.logs.close([item for item in entries if not isinstance(item, MissingSource)])
@@ -2664,6 +2774,8 @@ class LogViewerWindow(QMainWindow):
             self.open_workspace(Path(path))
 
     def open_workspace(self, path: Path) -> None:
+        if self._blocked_online():
+            return
         from can_toolbox.canlog.missing import apply_replacements, find_missing
         from can_toolbox.canlog.workspace import WorkspaceError, load_workspace
 
@@ -2818,6 +2930,9 @@ class LogViewerWindow(QMainWindow):
         self._cancel_expand()
         self.sort_control.invalidate()
         self.view.apply(self.current_filter())
+        if self.is_online():
+            self._show_online_trace()
+            return
         if self.filters.mode() == "fixed":
             # One row per channel and ID, showing its newest frame at cursor 1, as CANoe's
             # fixed-position trace: a long log costs one row per message, not per frame.
@@ -2837,6 +2952,18 @@ class LogViewerWindow(QMainWindow):
         self._refresh_statistics()
         self._show_filter_status()
         self.sort_control.request(self.view, sort_rows, sort_present)
+
+    def _show_online_trace(self) -> None:
+        """The capture's trace: every frame so far, or the newest frame of each message (no sort, no markers)."""
+        view = self.view
+        self._fixed = None
+        if self.filters.mode() == "fixed":
+            self.model.set_rows(view, view.latest_rows()[1])
+        else:
+            self.model.set_rows(view, view.rows)
+            self.scroll_trace_to_end()
+        self._stats_dirty = True
+        self._refresh_statistics()
 
     def _show_filter_status(self) -> None:
         shown = self.model.top_count()
@@ -2909,6 +3036,14 @@ class LogViewerWindow(QMainWindow):
         if (self.view is None or not self._channels_dirty or not self.statistics_dock.isVisible()
                 or self.statistics_tabs.currentWidget() is not self.channel_panel):
             return
+        if self.is_online():
+            from can_toolbox.canlog.live_signals import live_channel_statistics
+
+            self._channels_dirty = False
+            fill_channel_statistics(self.channel_statistics,
+                                    live_channel_statistics(self.view, self.effective_bitrates(), self._online.peaks),
+                                    self._tr)
+            return
         old = self.channel_worker
         if old and old.isRunning():
             old.cancelled.set()
@@ -2954,6 +3089,11 @@ class LogViewerWindow(QMainWindow):
         self._refresh_channel_statistics()
         if self.view is None or not self._stats_dirty or not self.statistics_dock.isVisible():
             return
+        if self.is_online():
+            # The live view's table is small (one entry per message) and the capture thread-safe only here.
+            self._stats_dirty = False
+            fill_statistics(self.statistics, self.view.statistics())
+            return
         if self.stats_worker and self.stats_worker.isRunning():
             old = self.stats_worker
             old.cancelled.set()
@@ -2992,6 +3132,10 @@ class LogViewerWindow(QMainWindow):
         """Decode every signal in the list the active log has not decoded yet, checked or not."""
         entry = self.logs.current
         if entry is None:
+            return
+        if entry.live:
+            if self._online is not None and self._online.decode_missing():
+                self._refresh_graph()
             return
         wanted = [item.ref for item in self.signals.entries()
                   if item.ref not in entry.series and item.ref not in self._decoding
@@ -3156,6 +3300,8 @@ class LogViewerWindow(QMainWindow):
 
     def _select_trace_at_cursor(self, seconds: float | None = None) -> None:
         """Chronological: select the last frame at or before cursor 1 and scroll it to the middle."""
+        if self.is_online():
+            return
         if self.view is None or not self.model.top_count():
             return
         position = self.sort_control.trace_position(self.view.position_at_time(self._cursor_ns(seconds)))

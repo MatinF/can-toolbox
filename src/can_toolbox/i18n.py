@@ -573,6 +573,23 @@ SHELL_VI = {
     "Clear Reference": "Bỏ tham chiếu",
     "Δt to reference": "Δt so với tham chiếu",
     "The reference frame is not in this view; times are relative again.": "Frame tham chiếu không có trong chế độ xem này; thời gian trở về tương đối.",
+    "Start Measurement": "Bắt đầu measurement",
+    "Stop Measurement": "Dừng measurement",
+    "Follow": "Theo dõi",
+    "Keep the newest frame in view while measuring (End)": "Giữ frame mới nhất trong khung nhìn khi đang measurement (End)",
+    "Set up the hardware first: Measurement → Hardware Configuration…": "Hãy cấu hình phần cứng trước: Measurement → Cấu hình phần cứng…",
+    "The measurement did not start: {error}": "Measurement không bắt đầu được: {error}",
+    "{count} frames arrived late and were kept.": "{count} frame đến muộn và đã được giữ lại.",
+    "{count} frames had an impossible time stamp and were placed at the newest time.": "{count} frame có time stamp không hợp lệ và được đặt vào thời điểm mới nhất.",
+    "The measurement stopped: {error}": "Measurement đã dừng: {error}",
+    "The measurement ended without a frame: {path}": "Measurement kết thúc mà không có frame nào: {path}",
+    "The measurement stopped by itself: {error}": "Measurement tự dừng: {error}",
+    "late {count}": "muộn {count}",
+    "buffer full": "bộ đệm đầy",
+    "Online  ·  {time}  ·  {frames} frames{extra}": "Online  ·  {time}  ·  {frames} frame{extra}",
+    "Stop the measurement first.": "Hãy dừng measurement trước.",
+    "Online measurement": "Measurement online",
+    "Signal conditions apply after Stop": "Điều kiện signal áp dụng sau khi Dừng",
 }
 
 VI = {**COMPARE_VI, **SHELL_VI}

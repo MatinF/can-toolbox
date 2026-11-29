@@ -7,7 +7,7 @@ import re
 from functools import partial
 
 import numpy as np
-from PySide6.QtCore import QPointF, QRect, QSettings, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRect, QSettings, QSize, Qt, Signal
 from PySide6.QtGui import QActionGroup, QColor, QDrag, QKeySequence, QMouseEvent, QPainter, QPalette, QPolygonF
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -250,6 +250,14 @@ class TraceView(QTableView):
                 self.model().toggle(self.model().locate(index)[0])
         event.accept()
 
+    def event(self, event) -> bool:
+        """Esc drops the reference frame while there is one, even where a window shortcut (Stop) also uses it."""
+        if (event.type() == QEvent.Type.ShortcutOverride and event.key() == Qt.Key.Key_Escape
+                and not event.modifiers() and getattr(self.model(), "reference_row", None) is not None):
+            event.accept()
+            return True
+        return super().event(event)
+
     def keyPressEvent(self, event) -> None:
         if event.matches(QKeySequence.StandardKey.Copy):
             self.copy_requested.emit()
@@ -459,6 +467,7 @@ class FilterBar(QWidget):
     mode_changed = Signal()
     time_mode_changed = Signal()
     find_requested = Signal(bool)
+    follow_toggled = Signal(bool)
 
     def __init__(self, binder: TextBinder, parent: QWidget | None = None, *,
                  settings: QSettings | None = None) -> None:
@@ -510,6 +519,12 @@ class FilterBar(QWidget):
         self.time_input.addItem("Absolute", "absolute")
         self.time_input.addItem("Δt to reference", "reference")
         self.set_reference_available(False)
+        # While an online measurement runs: keep the newest frame in view (shown only then).
+        self.follow_button = QPushButton()
+        self.follow_button.setObjectName("compactButton")
+        self.follow_button.setCheckable(True)
+        self.follow_button.setMinimumWidth(58)
+        self.follow_button.setVisible(False)
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(6, 3, 6, 3)
@@ -527,6 +542,7 @@ class FilterBar(QWidget):
             binder.bind(widget.setAccessibleName, key)
             binder.bind(widget.setToolTip, key)
             layout.addWidget(widget)
+        layout.addWidget(self.follow_button)
 
         self.search_input.returnPressed.connect(self._submit)
         self.search_input.textChanged.connect(self._text_changed)
@@ -536,6 +552,7 @@ class FilterBar(QWidget):
         self.find_prev_button.clicked.connect(partial(self.find_requested.emit, False))
         self.mode_input.currentIndexChanged.connect(self.mode_changed)
         self.time_input.currentIndexChanged.connect(self.time_mode_changed)
+        self.follow_button.toggled.connect(self.follow_toggled)
         self.update_language()
 
     # -- the search text -------------------------------------------------------------
@@ -812,6 +829,8 @@ class FilterBar(QWidget):
         self.time_input.setItemText(2, tr("Δt to reference"))
         self.search_input.setPlaceholderText(tr("IDs, names or a signal condition: 100, 200-2FF, Engine, EngSpeed > 3000"))
         self.search_input.setAccessibleName(tr("Search"))
+        self.follow_button.setText(tr("Follow"))
+        self.follow_button.setToolTip(tr("Keep the newest frame in view while measuring (End)"))
         self.find_prev_button.setToolTip(tr("Find previous (Shift+F3)"))
         self.find_next_button.setToolTip(tr("Find next (F3)"))
         self._update_kind()

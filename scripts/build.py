@@ -28,6 +28,17 @@ APP_NAME = "CanToolbox"
 _ADD_DATA_SEP = ";" if sys.platform == "win32" else ":"
 # Reachable only through optional code paths the app never takes (asammdf's own
 # viewer, Qt Quick/WebEngine); bundling them would add hundreds of megabytes.
+# python-can loads its interfaces by name at run time (``can.Bus(interface="vector")``), so PyInstaller cannot see
+# them. The drivers themselves (vxlapi64.dll, PCANBasic.dll) are not bundled: the vendor installs them.
+_HIDDEN_IMPORTS = (
+    "can.interfaces.vector",
+    "can.interfaces.pcan",
+    "can.interfaces.virtual",
+)
+_COLLECTED_SUBMODULES = (
+    "can.interfaces.vector",
+    "can.interfaces.pcan",
+)
 _EXCLUDED_MODULES = (
     "asammdf.gui",
     "asammdf.app",
@@ -117,6 +128,8 @@ def build_exe(version: str) -> Path:
         str(build_dir / "work"),
         "--specpath",
         str(build_dir),
+        *(argument for module in _HIDDEN_IMPORTS for argument in ("--hidden-import", module)),
+        *(argument for module in _COLLECTED_SUBMODULES for argument in ("--collect-submodules", module)),
         *(argument for module in _EXCLUDED_MODULES for argument in ("--exclude-module", module)),
         str(SRC_PKG / "__main__.py"),
     ]

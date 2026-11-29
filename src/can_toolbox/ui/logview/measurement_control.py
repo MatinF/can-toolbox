@@ -1,0 +1,291 @@
+"""Measurement → Start / Stop: an online measurement of CAN interfaces shown in the log viewer window.
+
+While it runs the window shows the capture's :class:`LiveView` instead of the open logs, which stay listed and
+untouched. A timer takes the capture's newest snapshot (15 Hz), grows the view by the new frames and appends them to
+the trace; the graph, the statistics and the status line follow at lower rates. Stop finalizes the capture's BLF and
+opens it like any log, so everything afterwards is the offline behaviour.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
+from PySide6.QtWidgets import QMessageBox
+
+from can_toolbox.ui.logview.log_set import ViewState
+
+TRACE_INTERVAL_MS = 66  # about 15 Hz
+GRAPH_EVERY = 3  # every third tick: about 5 Hz
+STATISTICS_EVERY = 15  # about 1 Hz
+
+
+class LiveState(ViewState):
+    """The state of the capture on screen: a view that grows, and signals decoded over its newest window."""
+
+    live = True
+
+    def signal_source(self, bitrates: dict | None = None):
+        if self.source is None:
+            from can_toolbox.canlog.live_signals import LiveSignalSource
+
+            self.source = LiveSignalSource(self.view, bitrates)
+        return self.source
+
+
+def hardware_bitrates(config) -> dict:
+    """The bitrate of each application channel as the hardware configuration sets it (a value outside the
+    ranges a bus runs at is left out: its load is not shown)."""
+    from can_toolbox.canlog.bitrate import Bitrate, BitrateError
+
+    result = {}
+    for channel in config.channels:
+        try:
+            result[channel.app_channel] = Bitrate(channel.bitrate, channel.data_bitrate if channel.fd else None,
+                                                  origin="hardware")
+        except BitrateError:
+            continue
+    return result
+
+
+class OnlineMeasurement(QObject):
+    """Owns the capture, the live view and the timers of one online measurement at a time."""
+
+    running_changed = Signal(bool)
+
+    def __init__(self, window) -> None:
+        super().__init__(window)
+        self.window = window
+        self.capture = None
+        self.state: LiveState | None = None
+        self.config = None
+        self.bitrates: dict = {}
+        self.follow = True
+        self._ticks = 0
+        self._loads: dict[int, float] = {}
+        self._peaks: dict[int, float] = {}
+        self._channels: tuple[int, ...] = ()
+        self._timer = QTimer(self)
+        self._timer.setInterval(TRACE_INTERVAL_MS)
+        self._timer.timeout.connect(self._tick)
+        self._finishing = False
+
+    @property
+    def running(self) -> bool:
+        return self.capture is not None
+
+    @property
+    def view(self):
+        return self.state.view if self.state is not None else None
+
+    # -- start and stop --------------------------------------------------------------
+
+    def start(self) -> bool:
+        """Open the configured interfaces and show the capture. ``False`` (with the reason on screen) when it
+        cannot start; nothing is left half open."""
+        window = self.window
+        tr = window._tr
+        if self.running or window.is_busy():
+            return False
+        config = window.hardware_config()
+        if not config.channels:
+            window._set_status("Set up the hardware first: Measurement → Hardware Configuration…")
+            window.edit_hardware()
+            return False
+        problems = config.problems()
+        if problems:
+            QMessageBox.warning(window, tr("Start Measurement"), "\n".join(problems))
+            return False
+        from can_toolbox.canlog.database import LogDatabase
+        from can_toolbox.canlog.live import Capture, CaptureError
+        from can_toolbox.canlog.live_view import LiveView
+
+        window.setCursor(Qt.CursorShape.WaitCursor)
+        try:
+            capture = Capture.start(config, Path(window.capture_folder()))
+        except CaptureError as error:
+            self._start_failed(str(error))
+            return False
+        except Exception as error:  # a driver can fail in any way
+            self._start_failed(f"{type(error).__name__}: {error}")
+            return False
+        finally:
+            window.unsetCursor()
+        self.capture, self.config = capture, config
+        self.bitrates = hardware_bitrates(config)
+        view = LiveView(LogDatabase.load(window._assignments()), capture.start_time)
+        self.state = LiveState(view=view)
+        self.follow = True
+        self._ticks = 0
+        self._loads, self._peaks = {}, {}
+        self._finishing = False
+        window._online_started(self.state)
+        self._timer.start()
+        self.running_changed.emit(True)
+        for note in capture.poll().warnings:
+            window._add_session_note("[!] " + note)
+        return True
+
+    def _start_failed(self, message: str) -> None:
+        window = self.window
+        QMessageBox.warning(window, window._tr("Start Measurement"), message)
+        window._set_status("The measurement did not start: {error}", error=message.splitlines()[0])
+
+    def stop(self, open_log: bool = True) -> None:
+        """Stop reading, finalize the BLF and open it as a log (not when the window is closing). Safe to call twice."""
+        if self.capture is None or self._finishing:
+            return
+        self._finishing = True
+        self._timer.stop()
+        window = self.window
+        capture, state = self.capture, self.state
+        window.setCursor(Qt.CursorShape.WaitCursor)
+        try:
+            self._drain(capture, state)
+            result = capture.stop()
+        finally:
+            window.unsetCursor()
+        self.capture = self.state = None
+        window._online_stopped()
+        self.running_changed.emit(False)
+        notes = list(result.warnings)
+        if result.late:
+            notes.append(window._tr("{count} frames arrived late and were kept.", count=result.late))
+        if result.stale:
+            notes.append(window._tr("{count} frames had an impossible time stamp and were placed at the newest time.",
+                                    count=result.stale))
+        for note in notes:
+            window._add_session_note("[!] " + note)
+        if result.error:
+            QMessageBox.warning(window, window._tr("Measurement"),
+                                window._tr("The measurement stopped: {error}", error=result.error))
+        if not open_log:
+            return
+        if result.frames:
+            window.open_logs([str(result.path)])
+        else:
+            window._set_status("The measurement ended without a frame: {path}", path=str(result.path))
+
+    def _drain(self, capture, state) -> None:
+        """Show what arrived since the last tick, so the screen and the file end with the same frames."""
+        try:
+            state.view.extend(capture.snapshot())
+        except Exception:  # the file is the record; a failing last refresh must not keep Stop from finishing
+            pass
+
+    # -- ticks ---------------------------------------------------------------------
+
+    def _tick(self) -> None:
+        capture, state = self.capture, self.state
+        if capture is None or self._finishing:
+            return
+        status = capture.poll()
+        view = state.view
+        added = view.extend(capture.snapshot())
+        self._ticks += 1
+        window = self.window
+        if len(added):
+            self._append(added)
+        if self._ticks % GRAPH_EVERY == 0:
+            self._graph()
+        if self._ticks % STATISTICS_EVERY == 0:
+            self._statistics()
+        self._status(status)
+        if status.state != "running":
+            window._set_status("The measurement stopped by itself: {error}", error=status.error or "")
+            self.stop()
+
+    def _append(self, added) -> None:
+        window = self.window
+        view = self.view
+        if window.filters.mode() == "fixed":
+            _pairs, rows = view.latest_rows()
+            window.model.update_rows(rows, None)
+        else:
+            window.model.append_rows(view.rows)
+            if self.follow:
+                window.scroll_trace_to_end()
+
+    def _graph(self) -> None:
+        window = self.window
+        state = self.state
+        from can_toolbox.ui.settings_dialog import fit_limit_s
+
+        duration = state.duration
+        graph = window.graph
+        graph.set_time_bounds(duration, fit_limit_s(window._settings))
+        if self.follow:
+            low, high = graph.x_range()
+            width = max(high - low, 1.0)
+            graph.set_x_range(max(duration - width, 0.0), max(duration, width))
+        refs = [item.ref for item in window.signals.entries()]
+        if refs:
+            state.series.update(state.signal_source(self.bitrates).series_for(refs))
+        window._refresh_graph()
+
+    def decode_missing(self) -> bool:
+        """Signals just added to the list get their curve now (the window asks); True when there were any."""
+        state = self.state
+        refs = [item.ref for item in self.window.signals.entries() if item.ref not in state.series]
+        if refs:
+            state.series.update(state.signal_source(self.bitrates).series_for(refs))
+        return bool(refs)
+
+    def _statistics(self) -> None:
+        window = self.window
+        view = self.view
+        self._loads = self._measure_loads()
+        for channel, load in self._loads.items():
+            self._peaks[channel] = max(self._peaks.get(channel, 0.0), load)
+        channels = tuple(window.bus_channels())
+        if channels != self._channels:
+            self._channels = channels
+            window._populate_channels()
+        window._stats_dirty = True
+        window._channels_dirty = True
+        window._refresh_statistics()
+
+    def _measure_loads(self) -> dict[int, float]:
+        """Percent of each channel's bandwidth used by the frames of the last second."""
+        from can_toolbox.canlog.busstats import slice_bits
+
+        frames = self.view.frames
+        count = len(frames)
+        if not count:
+            return {}
+        times = frames.time_ns
+        start = int(np.searchsorted(times, int(times[-1]) - 10**9, side="left"))
+        nominal, fast = slice_bits(frames, start, count)
+        channels = frames.channel[start:count]
+        loads = {}
+        for channel in np.unique(channels).tolist():
+            bitrate = self.bitrates.get(channel)
+            if bitrate is None:
+                continue
+            here = channels == channel
+            seconds = float(nominal[here].sum(dtype=np.int64)) / bitrate.nominal
+            fast_bits = float(fast[here].sum(dtype=np.int64))
+            if fast_bits:
+                if not bitrate.data:
+                    continue
+                seconds += fast_bits / bitrate.data
+            loads[channel] = seconds * 100.0
+        return loads
+
+    @property
+    def peaks(self) -> dict[int, float]:
+        return dict(self._peaks)
+
+    def _status(self, status) -> None:
+        window = self.window
+        tr = window._tr
+        elapsed = int(status.elapsed_s)
+        clock = f"{elapsed // 3600:02d}:{elapsed // 60 % 60:02d}:{elapsed % 60:02d}"
+        extra = "".join(f"  ·  CAN {channel} {load:.0f} %" for channel, load in sorted(self._loads.items()))
+        if status.late:
+            extra += "  ·  " + tr("late {count}", count=status.late)
+        if status.dropped or status.buffer_full:
+            extra += "  ·  " + tr("buffer full")
+        window._set_status("Online  ·  {time}  ·  {frames} frames{extra}", time=clock, frames=f"{status.frames:,}",
+                           extra=extra)
