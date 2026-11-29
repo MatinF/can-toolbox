@@ -12,6 +12,7 @@ CAN Toolbox is a GUI-only PySide6 app. The application window is the log viewer;
 | `canlog/warmup.py` | The Numba warm-up run after the window shows |
 | `canlog/decode.py` | `MessageCodec`: vectorized DBC signal decoding, multiplexers included |
 | `canlog/signals.py` | `SignalSource`: catalog of decodable messages per channel and cached per-message decode into `SignalSeries` (time, values, unit, value table) |
+| `canlog/live.py` | Live capture (Qt-free, python-can imported inside functions): `HardwareConfig` (hardware channel to CAN n, Vector/PCAN/virtual, listen-only by default) with `bus_kwargs` and `detect_channels`, `LiveBuffer` (append-only `FrameTable` read through zero-copy snapshots) and `Capture` (one thread per bus, 50 ms reorder window, PCAN boot-time anchoring, frames to the buffer and to a streaming `BlfWriter`) |
 | `canlog/export.py`, `blf_writer.py` | `select_rows`/`cut_table` (time range, trace filter, channel map, time base), `export_table` per format and `run_export` for one `ExportJob`: BLF (own writer, `BlfWriter`, which also streams batches for a live capture), ASC/MF4 (python-can), CSV, MAT frames, and MAT signals / Simulink Dataset through `blf_mat`; `frame_fields` is the shared `Frames` MAT layout |
 | `canlog/workspace.py`, `refs.py` | Versioned JSON workspace (paths relative to the file) and the light `SignalRef` shared with the GUI |
 | `canlog/database.py`, `view.py` | Per-channel DBC lookup and single-frame display decode; `LogView`: time order, filters, find, fixed-position rows and statistics |
