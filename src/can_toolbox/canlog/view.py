@@ -304,6 +304,20 @@ class FrameSet(Protocol):
     warnings: tuple[str, ...]
 
 
+def _next_hit(matched: np.ndarray, start: int, forward: bool, where: np.ndarray | None) -> int:
+    """Index of the next ``True`` after ``start`` (wrapping round the ends), or -1; ``where`` limits it."""
+    if where is not None:
+        matched = matched & np.asarray(where, np.bool_)
+    hits = np.flatnonzero(matched)
+    if not len(hits):
+        return -1
+    if forward:
+        later = hits[hits > start]
+        return int(later[0] if len(later) else hits[0])
+    earlier = hits[hits < start]
+    return int(earlier[-1] if len(earlier) else hits[-1])
+
+
 class LogView:
     """Time-ordered rows of a log with an optional filter.
 
@@ -374,17 +388,15 @@ class LogView:
         rows = self.rows if rows is None else np.asarray(rows)
         if not query or not len(rows):
             return -1
-        matched = query.mask(self.frames, rows, self._names)
-        if where is not None:
-            matched &= np.asarray(where, np.bool_)
-        hits = np.flatnonzero(matched)
-        if not len(hits):
+        return _next_hit(query.mask(self.frames, rows, self._names), start, forward, where)
+
+    def find_in_mask(self, frames: np.ndarray, start: int, forward: bool = True, rows: np.ndarray | None = None,
+                     where: np.ndarray | None = None) -> int:
+        """Like :meth:`find` for a mask over the frame table (a signal condition's result)."""
+        rows = self.rows if rows is None else np.asarray(rows)
+        if not len(rows):
             return -1
-        if forward:
-            later = hits[hits > start]
-            return int(later[0] if len(later) else hits[0])
-        earlier = hits[hits < start]
-        return int(earlier[-1] if len(earlier) else hits[-1])
+        return _next_hit(np.asarray(frames, np.bool_)[rows], start, forward, where)
 
     def position_at_time(self, time_ns: int) -> int:
         """Position in :attr:`rows` of the last frame at or before ``time_ns`` (0 when none)."""

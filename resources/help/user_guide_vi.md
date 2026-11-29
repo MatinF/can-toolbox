@@ -38,8 +38,8 @@ message, hướng, loại, DLC và dữ liệu. Error frame màu đỏ.
 - **Thời gian** hiện thời gian tương đối, **Tuyệt đối** (giờ thực, khi log ghi mốc bắt đầu) hoặc
   **Δt so với tham chiếu**.
 - **Mở rộng một frame** (mũi tên, nhấp đúp hoặc →) để xem signal đã decode: tên ở cột **Tên**,
-  giá trị vật lý hoặc text theo value table ở cột **Dữ liệu**. Nút **+** và **−** ở cuối thanh
-  lọc mở hết hoặc thu hết.
+  giá trị vật lý hoặc text theo value table ở cột **Dữ liệu**. **Hiển thị → Mở hết** và
+  **Thu hết** (cũng có trong menu chuột phải của trace) áp dụng cho mọi frame.
 - **Sắp xếp** bằng cách nhấp tiêu đề cột; nhấp lần nữa để đảo chiều, nhấp **Time** để về thứ tự
   thời gian. Giá trị bằng nhau giữ thứ tự thời gian.
 - **Hiển thị → Hiển thị** đổi ID và dữ liệu giữa hex và thập phân, giá trị signal giữa ký hiệu
@@ -51,10 +51,12 @@ message, hướng, loại, DLC và dữ liệu. Error frame màu đỏ.
 
 ### Lọc và tìm
 
-Thanh lọc nhận ID, khoảng ID và một phần tên, ví dụ `100, 200-2FF, 18FF00x, Engine`; nhấn Enter
-để áp dụng. **Channel**, **Hướng** và **Error frame** thu hẹp thêm.
+Một ô phía trên trace làm cả hai việc. Gõ ID, khoảng ID và một phần tên, ví dụ
+`100, 200-2FF, 18FF00x, Engine`, hoặc một **điều kiện signal**; nhãn bên trái ô cho biết nó hiểu là
+loại nào (**ID** hay **ƒ**). Nhấn Enter để áp dụng. **Bộ lọc** thu hẹp thêm theo **Channel**,
+**Hướng** và **Hiện error frame**; nút **.\*** đọc nội dung ô như một regular expression.
 
-Ô **điều kiện signal** chỉ giữ các frame có signal đã decode thỏa một phép thử:
+Điều kiện signal chỉ giữ các frame có signal đã decode thỏa một phép thử:
 
 ```text
 EngSpeed > 3000
@@ -67,7 +69,8 @@ bằng `and`, `or`, `not` và dấu ngoặc. Thêm tiền tố `CAN2::` hoặc `
 signal. Frame không chứa signal thì không bao giờ thỏa phép thử, nên `and` giữa hai message
 không khớp frame nào; hãy dùng `or`. Lỗi được đánh dấu tại ô và điều kiện trước đó vẫn được giữ.
 
-**Tìm** nhảy tới frame khớp kế tiếp hoặc trước đó.
+Tắt **Lọc** để giữ nguyên mọi frame và nhảy qua các kết quả: Enter hoặc **▶** (F3) tới frame khớp
+kế tiếp, **◀** (Shift+F3) tới frame khớp trước đó. Ctrl+F đưa con trỏ vào ô.
 
 ### Ghim, tham chiếu và sao chép
 
@@ -306,6 +309,7 @@ Message chuyển sang DBC khác hoặc signal chuyển sang message khác hiện
 | Ctrl+N / Ctrl+S | Workspace mới / lưu workspace |
 | Ctrl+E | Export |
 | Ctrl+G | Đi tới thời điểm |
+| Ctrl+F / F3 / Shift+F3 | Tìm trong trace / kết quả kế tiếp / kết quả trước |
 | Ctrl+T | Đồ thị mới |
 | Ctrl+0, Ctrl+Shift+X, Ctrl+Shift+Y | Vừa khung, vừa trục X, vừa trục Y |
 | Ctrl++ / Ctrl+- | Phóng to / thu nhỏ |

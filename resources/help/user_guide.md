@@ -39,8 +39,8 @@ name, direction, type, DLC and data. Error frames are red.
 - **Time** shows relative time, **Absolute** wall-clock time (when the log records its start) or
   **Δt to reference**.
 - **Expand a frame** (the arrow, double-click or →) to read its decoded signals: the name in
-  **Name**, the physical value or value-table text in **Data**. **+** and **−** at the end of the
-  filter bar expand or collapse everything.
+  **Name**, the physical value or value-table text in **Data**. **View → Expand All** and
+  **Collapse All** (also in the trace's right-click menu) do it for every frame.
 - **Sort** by clicking a column header; click again to reverse and click **Time** to go back to
   time order. Equal values keep their time order.
 - **View → Display** switches IDs and data between hex and decimal, and signal values between
@@ -52,10 +52,12 @@ name, direction, type, DLC and data. Error frames are red.
 
 ### Filter and find
 
-The filter bar takes IDs, ranges and name fragments, for example `100, 200-2FF, 18FF00x, Engine`;
-press Enter to apply. **Channel**, **Direction** and **Errors** narrow the trace further.
+One field above the trace does both jobs. Type IDs, ranges and name fragments, for example
+`100, 200-2FF, 18FF00x, Engine`, or a **signal condition**; the label at its left shows which one
+it took (**ID** or **ƒ**). Press Enter to apply. **Filters** narrows the trace by **Channel**,
+**Direction** and **Show error frames**; the **.\*** button reads the text as a regular expression.
 
-The **signal condition** field keeps the frames whose decoded signals meet a test:
+A signal condition keeps the frames whose decoded signals meet a test:
 
 ```text
 EngSpeed > 3000
@@ -68,7 +70,9 @@ combine tests with `and`, `or`, `not` and brackets. Prefix `CAN2::` or `Message.
 signal. A frame that does not carry the signal never passes, so `and` between two messages
 matches nothing; use `or`. A mistake is marked at the field and the previous condition stays on.
 
-**Find** jumps to the next or previous matching frame.
+Switch **Filter** off to keep every frame on screen and step through the matches instead: Enter or
+**▶** (F3) goes to the next matching frame, **◀** (Shift+F3) to the previous one. Ctrl+F puts the
+cursor in the field.
 
 ### Pin, reference and copy
 
@@ -316,6 +320,7 @@ Added/Removed.
 | Ctrl+N / Ctrl+S | New workspace / save workspace |
 | Ctrl+E | Export |
 | Ctrl+G | Go to Time |
+| Ctrl+F / F3 / Shift+F3 | Search the trace / next match / previous match |
 | Ctrl+T | New Graphics |
 | Ctrl+0, Ctrl+Shift+X, Ctrl+Shift+Y | Fit, Fit X, Fit Y |
 | Ctrl++ / Ctrl+- | Zoom in / out |

@@ -90,8 +90,8 @@ def test_the_trace_filter_does_not_change_the_channels_tab(window, log_files):
     window.set_bitrates({1: Bitrate(500_000)})
     _show_channels(window)
     before = _rows(window)
-    window.filters.filter_input.setText("100")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.search_input.setText("100")
+    window.filters.search_input.returnPressed.emit()
     wait_until(lambda: not window.is_busy())
     assert window.model.rowCount() != 0 and not window._channels_dirty
     assert _rows(window) == before
