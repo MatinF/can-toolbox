@@ -40,6 +40,7 @@ from can_toolbox.ui.logview.dialogs import (
     WORKSPACE_FILTER,
     DbcDialog,
     GoToTimeDialog,
+    MissingFilesDialog,
 )
 from can_toolbox.ui.logview.export_dialog import ExportDialog
 from can_toolbox.ui.logview.graph_pages import GraphPage, GraphPages
@@ -84,6 +85,8 @@ RECENT_LOGS = 8
 WARM_UP_ENV = "CAN_TOOLBOX_WARM_UP"
 # "0" turns off the Save / Discard / Cancel question before the workspace is replaced (tests set it).
 SAVE_PROMPT_ENV = "CAN_TOOLBOX_SAVE_PROMPT"
+# "0" opens a workspace without asking about the files it cannot find (tests set it; the question stays testable).
+MISSING_PROMPT_ENV = "CAN_TOOLBOX_MISSING_PROMPT"
 
 
 def _plotted(entry, drawn) -> PlottedSignal:
@@ -169,6 +172,7 @@ class LogViewerWindow(QMainWindow):
         # Finishes a workspace once its merged view exists.
         self._deferred_workspace = None
         self._pending_workspace_path: Path | None = None
+        self._pending_replaced = False  # the workspace being opened had missing files replaced
         # The workspace file opened or saved in this session, and what it held then (see is_dirty).
         self._workspace_path: Path | None = None
         self._saved_workspace = None
@@ -501,6 +505,13 @@ class LogViewerWindow(QMainWindow):
         self.merge_label = QLabel()
         self.merge_label.setObjectName("warningLabel")
         self.merge_label.hide()
+        # DBC files and logs the workspace names that are not there; a click offers to locate them.
+        self.missing_button = QPushButton()
+        self.missing_button.setObjectName("missingButton")
+        self.missing_button.setFlat(True)
+        self.missing_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.missing_button.hide()
+        self.missing_button.clicked.connect(self.resolve_missing_files)
         self.progress = QProgressBar()
         self.progress.setRange(0, 1000)
         self.progress.setTextVisible(False)
@@ -510,6 +521,7 @@ class LogViewerWindow(QMainWindow):
         self.cancel_button.hide()
         bar = self.statusBar()
         bar.addWidget(self.status_label, 1)
+        bar.addPermanentWidget(self.missing_button)
         bar.addPermanentWidget(self.merge_label)
         bar.addPermanentWidget(self.mapping_label)
         bar.addPermanentWidget(self.file_label)
@@ -972,6 +984,68 @@ class LogViewerWindow(QMainWindow):
         self.mapping_label.setVisible(bool(mapped))
         self.mapping_label.setText(self._tr("Channel mappings active"))
         self.mapping_label.setToolTip(", ".join(f"{entry.name}: {entry.mapping}" for entry in mapped))
+        self._refresh_missing_button()
+
+    def _missing_files(self):
+        """The DBC files and logs this window names that are not files (from its own state, not the workspace file)."""
+        from can_toolbox.canlog.missing import MissingFile
+
+        items = [MissingFile("dbc", path, int(channel)) for path, channel in self.dbc_assignments
+                 if not Path(path).is_file()]
+        return items + [MissingFile("log", item.path) for item in self.logs.missing if item.reason == "not_found"]
+
+    def _refresh_missing_button(self) -> None:
+        items = self._missing_files()
+        self.missing_button.setVisible(bool(items))
+        self.missing_button.setText(self._tr("Missing files: {count}", count=len(items)))
+        paths = os.linesep.join(item.path for item in items)
+        self.missing_button.setToolTip(self._tr("Click to locate the files this workspace needs.") + os.linesep + paths)
+
+    def _ask_missing_files(self, items, *, opening: bool):
+        """The dialog for files that are not there: the replacements chosen (an empty list to go on without),
+        or ``None`` to stop. The tests replace this."""
+        if os.environ.get(MISSING_PROMPT_ENV, "1") == "0":
+            return []
+        dialog = MissingFilesDialog(self, items, self._binder, opening=opening)
+        try:
+            dialog.exec()
+            choice, replacements = dialog.choice, dialog.replacements()
+        finally:
+            dialog.deleteLater()
+        if choice == "cancel":
+            return None
+        return replacements if choice == "open" else []
+
+    def resolve_missing_files(self) -> None:
+        """Offer to locate the DBC files and logs that are missing now and apply the answer to the open window."""
+        items = self._missing_files()
+        if not items or self.is_busy():
+            return
+        replacements = self._ask_missing_files(items, opening=False)
+        if not replacements:
+            return
+        dbc_changed = False
+        located: list[tuple[MissingSource, str]] = []
+        for replacement in replacements:
+            item = replacement.item
+            if item.kind == "dbc":
+                self.dbc_assignments = [
+                    entry for entry in (
+                        (replacement.path if (path, channel) == (item.path, item.channel) and replacement.path else path,
+                         channel)
+                        for path, channel in self.dbc_assignments
+                        if not ((path, channel) == (item.path, item.channel) and replacement.path is None))]
+                dbc_changed = True
+            elif replacement.path is None:
+                self.logs.forget_missing([item.path])
+            elif (missing := self.logs.find_missing(item.path)) is not None:
+                located.append((missing, replacement.path))
+        if dbc_changed:
+            self._save_assignments()
+            self.apply_databases()
+        if located:
+            self.locate_sources(located)
+        self._update_file_label()
 
     def _set_controls_enabled(self) -> None:
         loaded = self.view is not None
@@ -1879,24 +1953,31 @@ class LogViewerWindow(QMainWindow):
     def locate_source(self, missing: MissingSource, path: str) -> bool:
         """Read ``path`` in place of a log of the workspace that is missing, with the offset, channel mapping and
         enabled state the workspace stored. False (with the reason in the status) when it cannot be used."""
+        return self.locate_sources([(missing, path)]) == 1
+
+    def locate_sources(self, pairs: list[tuple[MissingSource, str]]) -> int:
+        """Locate several missing logs with one read. Each usable path is read in place of its missing log; the
+        others leave the reason in the status. Returns how many paths were accepted."""
         from can_toolbox.canlog.reader import SUPPORTED_SUFFIXES
 
-        key = str(Path(path))
         if self.is_busy():
             self._set_status("Wait for the running task to finish.")
-            return False
-        if not Path(path).is_file():
-            self._set_status("Not found: {paths}", paths=key)
-            return False
-        if Path(path).suffix.lower() not in SUPPORTED_SUFFIXES:
-            self._set_status("Unsupported log format: {name}", name=Path(path).name)
-            return False
-        if self.logs.find(key) is not None:
-            self._set_status("{name} is already open.", name=Path(path).name)
-            return False
-        self._locating[key] = missing
-        self.open_logs([key])
-        return True
+            return 0
+        keys: list[str] = []
+        for missing, path in pairs:
+            key = str(Path(path))
+            if not Path(path).is_file():
+                self._set_status("Not found: {paths}", paths=key)
+            elif Path(path).suffix.lower() not in SUPPORTED_SUFFIXES:
+                self._set_status("Unsupported log format: {name}", name=Path(path).name)
+            elif self.logs.find(key) is not None or key in self._locating:
+                self._set_status("{name} is already open.", name=Path(path).name)
+            else:
+                self._locating[key] = missing
+                keys.append(key)
+        if keys:
+            self.open_logs(keys)
+        return len(keys)
 
     def _locate_dialog(self, missing: MissingSource) -> None:
         from PySide6.QtWidgets import QFileDialog
@@ -1916,6 +1997,9 @@ class LogViewerWindow(QMainWindow):
         self._workspace_path = path
         self._update_title()
         self._mark_clean()
+        if self._pending_replaced:
+            self._pending_replaced = False
+            self._saved_workspace = None  # replaced paths are a change: Save writes them
         if not self.logs.entries and self.logs.missing:
             gone = all(item.reason == "not_found" for item in self.logs.missing)
             self._set_status("Workspace opened; logs not found: {paths}" if gone
@@ -2580,6 +2664,7 @@ class LogViewerWindow(QMainWindow):
             self.open_workspace(Path(path))
 
     def open_workspace(self, path: Path) -> None:
+        from can_toolbox.canlog.missing import apply_replacements, find_missing
         from can_toolbox.canlog.workspace import WorkspaceError, load_workspace
 
         if self.is_busy():
@@ -2591,6 +2676,14 @@ class LogViewerWindow(QMainWindow):
             return
         if not self.confirm_discard_workspace():
             return
+        replaced = False
+        if missing_files := find_missing(workspace):
+            answer = self._ask_missing_files(missing_files, opening=True)
+            if answer is None:
+                return
+            if answer:
+                workspace = apply_replacements(workspace, answer)
+                replaced = True
         self._settings.setValue(SETTINGS_PREFIX + "last_workspace", str(path))
         # From here the window no longer matches the file it came from: if this workspace does not
         # open, a later Save must ask where to write instead of overwriting that file.
@@ -2605,6 +2698,7 @@ class LogViewerWindow(QMainWindow):
         missing = [source for source in workspace.sources if source not in present]
         self._pending_workspace = workspace
         self._pending_workspace_path = path
+        self._pending_replaced = replaced
         # Known before the logs load, so a view shown on the way does not drop the Δt mode.
         self.reference = workspace.reference
         self.logs.clear()

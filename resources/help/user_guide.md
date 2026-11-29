@@ -208,8 +208,12 @@ cursors.
 - **File → Save Workspace…** (Ctrl+S) writes it; **Open Workspace…**, or dropping the file on
   the window, brings it back; **New Workspace** (Ctrl+N) starts clean.
 - Paths are stored relative to the workspace file, so a project folder can be moved or shared.
-- A workspace opens even when its logs are gone. The Logs tab lists each as **Not found** (or
-  **Cannot read**); double-click it or use **Locate…** to point it at the file.
+- When a workspace names DBC files or logs that are no longer there, a **Files not found** window
+  lists them before anything loads. Pick a replacement for each with **Locate…** (the file may have
+  another name), let **Find in folder…** take same-named files from a folder you choose, or
+  **Remove** an entry; **Open** applies the choices, **Skip** opens the workspace without them. Save
+  writes the new paths. What is still missing shows as **Missing files** in the status bar (click it
+  to choose again) and, for logs, as **Not found** in the Logs tab.
 
 ## Export
 

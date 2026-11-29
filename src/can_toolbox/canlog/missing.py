@@ -1,0 +1,109 @@
+"""Files a workspace names that are no longer there: find them, and swap or drop them (Qt-free).
+
+A workspace stores the DBC files and logs of a measurement by path. When it is opened on another
+machine, or after files moved, some paths lead nowhere. :func:`find_missing` lists them,
+:func:`match_by_name` proposes replacements from a folder the user picked, and
+:func:`apply_replacements` returns the workspace with the chosen files in place of the missing ones.
+Nothing is searched for or replaced on its own.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Literal
+
+from can_toolbox.canlog.workspace import SourceEntry, Workspace
+
+Kind = Literal["dbc", "log"]
+
+
+@dataclass(frozen=True)
+class MissingFile:
+    """A DBC or a log of a workspace whose file is not there. ``channel`` is a DBC's scope (0: every channel)."""
+
+    kind: Kind
+    path: str
+    channel: int = 0
+
+    @property
+    def name(self) -> str:
+        return Path(self.path).name
+
+
+@dataclass(frozen=True)
+class Replacement:
+    """What to do with one missing file: read ``path`` instead, or drop it (``path`` is ``None``)."""
+
+    item: MissingFile
+    path: str | None = None
+
+
+def find_missing(workspace: Workspace) -> tuple[MissingFile, ...]:
+    """The DBCs, then the logs, of ``workspace`` that are not files, each in workspace order."""
+    items = [MissingFile("dbc", path, int(channel)) for path, channel in workspace.dbcs if not Path(path).is_file()]
+    items += [MissingFile("log", source.path) for source in workspace.sources if not Path(source.path).is_file()]
+    return tuple(items)
+
+
+def match_by_name(items: Iterable[MissingFile], folder: str | Path) -> dict[MissingFile, str]:
+    """For each missing file, the file of the same name in ``folder`` or below it (first match, name compared
+    case-insensitively). Files with no match are left out; the caller shows the result before using it."""
+    items = list(items)
+    wanted = {item.name.casefold() for item in items}
+    found: dict[str, str] = {}
+    root = Path(folder)
+    if not root.is_dir() or not wanted:
+        return {}
+    for candidate in sorted(root.rglob("*")):
+        key = candidate.name.casefold()
+        if key in wanted and key not in found and candidate.is_file():
+            found[key] = str(candidate)
+    return {item: found[item.name.casefold()] for item in items if item.name.casefold() in found}
+
+
+def apply_replacements(workspace: Workspace, replacements: Iterable[Replacement]) -> Workspace:
+    """``workspace`` with each replacement applied.
+
+    A replaced DBC keeps its channel; a replaced log keeps its offset, channel mapping and enabled state, and
+    the pins and the reference that point at it follow. A dropped log takes its pins with it. Entries the
+    replacements do not name stay exactly as they are, whether or not their files exist.
+    """
+    chosen = {(r.item.kind, r.item.path, r.item.channel): r.path for r in replacements}
+    dbcs = []
+    for path, channel in workspace.dbcs:
+        key = ("dbc", path, int(channel))
+        if key not in chosen:
+            dbcs.append((path, channel))
+        elif chosen[key] is not None:
+            dbcs.append((chosen[key], channel))
+    sources: list[SourceEntry] = []
+    moved: dict[str, str | None] = {}
+    for source in workspace.sources:
+        key = ("log", source.path, 0)
+        if key not in chosen:
+            sources.append(source)
+            continue
+        moved[str(Path(source.path))] = chosen[key]
+        if chosen[key] is not None:
+            sources.append(dataclasses.replace(source, path=chosen[key]))
+    return dataclasses.replace(
+        workspace,
+        dbcs=tuple(dbcs),
+        sources=tuple(sources),
+        pins=tuple(_follow(pin, moved) for pin in workspace.pins if not _dropped(pin, moved)),
+        reference=None if _dropped(workspace.reference, moved) else _follow(workspace.reference, moved),
+    )
+
+
+def _dropped(key, moved: dict[str, str | None]) -> bool:
+    return key is not None and moved.get(str(Path(key.source)), "") is None
+
+
+def _follow(key, moved: dict[str, str | None]):
+    if key is None:
+        return None
+    target = moved.get(str(Path(key.source)))
+    return dataclasses.replace(key, source=target) if target else key
