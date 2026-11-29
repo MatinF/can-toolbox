@@ -197,3 +197,34 @@ def test_a_workspace_file_is_valid_json_after_replacements(window, log_files, tm
     _settled(window)
     window.save_workspace(path)
     assert json.loads(path.read_text(encoding="utf-8"))
+
+
+def test_the_status_label_locates_every_missing_log_in_one_answer(window, log_files, tmp_path, monkeypatch):
+    blf, dbc = log_files
+    second = tmp_path / "second.blf"
+    shutil.copy(blf, second)
+    _load(window, blf)
+    window.open_logs([str(second)])
+    _settled(window)
+    path = tmp_path / "two.cantoolbox.json"
+    assert window.save_workspace(path)
+    moved = tmp_path / "moved"
+    moved.mkdir()
+    new_first, new_second = moved / "a.blf", moved / "b.blf"
+    shutil.copy(blf, new_first)
+    shutil.copy(second, new_second)
+    blf.unlink()
+    second.unlink()
+    window.new_workspace()
+    _settled(window)
+    monkeypatch.setattr(window, "_ask_missing_files", lambda items, *, opening: [])
+    window.open_workspace(path)
+    _settled(window)
+    monkeypatch.setattr(window, "_ask_missing_files", lambda items, *, opening: [
+        Replacement(MissingFile("log", str(blf)), str(new_first)),
+        Replacement(MissingFile("log", str(second)), str(new_second)),
+    ])
+    window.missing_button.click()
+    _settled(window)
+    assert sorted(entry.path for entry in window.logs) == sorted([str(new_first), str(new_second)])
+    assert not window.logs.missing and window.missing_button.isHidden()

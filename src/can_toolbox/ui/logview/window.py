@@ -1008,6 +1008,7 @@ class LogViewerWindow(QMainWindow):
         if not replacements:
             return
         dbc_changed = False
+        located: list[tuple[MissingSource, str]] = []
         for replacement in replacements:
             item = replacement.item
             if item.kind == "dbc":
@@ -1021,10 +1022,12 @@ class LogViewerWindow(QMainWindow):
             elif replacement.path is None:
                 self.logs.forget_missing([item.path])
             elif (missing := self.logs.find_missing(item.path)) is not None:
-                self.locate_source(missing, replacement.path)
+                located.append((missing, replacement.path))
         if dbc_changed:
             self._save_assignments()
             self.apply_databases()
+        if located:
+            self.locate_sources(located)
         self._update_file_label()
 
     def _set_controls_enabled(self) -> None:
@@ -1937,24 +1940,31 @@ class LogViewerWindow(QMainWindow):
     def locate_source(self, missing: MissingSource, path: str) -> bool:
         """Read ``path`` in place of a log of the workspace that is missing, with the offset, channel mapping and
         enabled state the workspace stored. False (with the reason in the status) when it cannot be used."""
+        return self.locate_sources([(missing, path)]) == 1
+
+    def locate_sources(self, pairs: list[tuple[MissingSource, str]]) -> int:
+        """Locate several missing logs with one read. Each usable path is read in place of its missing log; the
+        others leave the reason in the status. Returns how many paths were accepted."""
         from can_toolbox.canlog.reader import SUPPORTED_SUFFIXES
 
-        key = str(Path(path))
         if self.is_busy():
             self._set_status("Wait for the running task to finish.")
-            return False
-        if not Path(path).is_file():
-            self._set_status("Not found: {paths}", paths=key)
-            return False
-        if Path(path).suffix.lower() not in SUPPORTED_SUFFIXES:
-            self._set_status("Unsupported log format: {name}", name=Path(path).name)
-            return False
-        if self.logs.find(key) is not None:
-            self._set_status("{name} is already open.", name=Path(path).name)
-            return False
-        self._locating[key] = missing
-        self.open_logs([key])
-        return True
+            return 0
+        keys: list[str] = []
+        for missing, path in pairs:
+            key = str(Path(path))
+            if not Path(path).is_file():
+                self._set_status("Not found: {paths}", paths=key)
+            elif Path(path).suffix.lower() not in SUPPORTED_SUFFIXES:
+                self._set_status("Unsupported log format: {name}", name=Path(path).name)
+            elif self.logs.find(key) is not None or key in self._locating:
+                self._set_status("{name} is already open.", name=Path(path).name)
+            else:
+                self._locating[key] = missing
+                keys.append(key)
+        if keys:
+            self.open_logs(keys)
+        return len(keys)
 
     def _locate_dialog(self, missing: MissingSource) -> None:
         from PySide6.QtWidgets import QFileDialog
