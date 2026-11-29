@@ -194,24 +194,24 @@ def bar(app, settings):
 
 
 def test_the_trace_filter_regex_toggle_changes_the_syntax(bar, view):
-    bar.filter_input.setText("^eng")
+    bar.set_search("^eng")
     assert view.apply(bar.current_filter()).tolist() == []  # substring syntax: no name contains "^eng"
     bar.regex_button.setChecked(True)
     assert view.apply(bar.current_filter()).tolist() == [0]
-    bar.filter_input.setText(r"^2\d\d$")  # the ID text of Brake
+    bar.set_search(r"^2\d\d$")  # the ID text of Brake
     assert view.apply(bar.current_filter()).tolist() == [1]
 
 
 def test_an_invalid_trace_regex_keeps_the_previous_filter(bar, view):
     bar.regex_button.setChecked(True)
-    bar.filter_input.setText("^eng")
+    bar.set_search("^eng")
     assert view.apply(bar.current_filter()).tolist() == [0]
-    bar.filter_input.setText("^eng(")
+    bar.set_search("^eng(")
     frame_filter = bar.current_filter()
-    assert bar.filter_input.property("invalid") is True and "missing )" in bar.filter_input.toolTip()
+    assert bar.search_input.property("invalid") is True and "missing )" in bar.search_input.toolTip()
     assert view.apply(frame_filter).tolist() == [0]  # the previous result stays
-    bar.filter_input.setText("brake")
-    assert bar.filter_input.property("invalid") is False
+    bar.set_search("brake")
+    assert bar.search_input.property("invalid") is False
     assert view.apply(bar.current_filter()).tolist() == [1]
 
 

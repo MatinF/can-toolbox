@@ -30,8 +30,8 @@ def _settle(window) -> None:
 
 
 def _apply(window, text: str) -> None:
-    window.filters.condition_input.setText(text)
-    window.filters.condition_input.returnPressed.emit()
+    window.filters.search_input.setText(text)
+    window.filters.search_input.returnPressed.emit()
     _settle(window)
 
 
@@ -48,7 +48,7 @@ def test_a_condition_that_cannot_be_read_is_marked_and_changes_nothing(window, l
     assert window.model.rowCount() == ENGINE
 
     _apply(window, "Rpm = 5")
-    field = window.filters.condition_input
+    field = window.filters.search_input
     assert field.property("invalid") and "==" in field.toolTip() and "(at 5)" in field.toolTip()
     assert window.condition.text == "Rpm > 1000" and window.model.rowCount() == ENGINE
 
@@ -81,14 +81,14 @@ def test_a_condition_combines_with_the_other_filters_and_unknown_never_passes(wi
     _apply(window, 'not Gear == "Drive"')
     # Frames that do not carry Gear (the extended frames, the error frame) are UNKNOWN, not "not Drive".
     assert window.model.rowCount() == ENGINE // 2
-    window.filters.filter_input.setText("18FF0001")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.set_channel(99)  # a channel the log does not have: the condition and the menu both apply
+    _settle(window)
     assert window.model.rowCount() == 0
-    window.filters.filter_input.setText("100")
-    window.filters.filter_input.returnPressed.emit()
+    window.filters.set_channel(0)
+    _settle(window)
     assert window.model.rowCount() == ENGINE // 2
     _apply(window, "")
-    assert window.model.rowCount() == ENGINE
+    assert window.model.rowCount() == TOTAL
 
 
 def test_clearing_the_field_shows_every_frame_again(window, log_files):
@@ -96,7 +96,7 @@ def test_clearing_the_field_shows_every_frame_again(window, log_files):
     _chronological(window)
     _apply(window, "Rpm > 5000")
     assert window.model.rowCount() == 0
-    window.filters.condition_input.clear()
+    window.filters.search_input.clear()
     _settle(window)
     assert window.condition.text == "" and window.model.rowCount() == TOTAL
 
@@ -112,13 +112,13 @@ def test_new_dbcs_evaluate_the_condition_again(window, log_files):
     window.apply_databases()
     _settle(window)
     # Without the DBC the condition cannot be bound: it is marked, the trace shows every frame, the text stays.
-    assert window.filters.condition_input.property("invalid")
+    assert window.filters.search_input.property("invalid")
     assert window.condition.text == 'Gear == "Drive"' and window.model.rowCount() == TOTAL
 
     window.dbc_assignments = saved
     window.apply_databases()
     _settle(window)
-    assert not window.filters.condition_input.property("invalid")
+    assert not window.filters.search_input.property("invalid")
     assert window.model.rowCount() == ENGINE // 2
 
 
@@ -137,10 +137,10 @@ def test_the_condition_is_saved_in_the_workspace(app, window, legacy, log_files,
         other.open_workspace(tmp_path / "c.cantoolbox.json")
         wait_until(lambda: other.view is not None and not other.is_busy() and other.condition.worker is None
                    and other.condition.mask is not None)
-        assert other.filters.condition_input.text() == 'Gear == "Drive"'
+        assert other.filters.search_input.text() == 'Gear == "Drive"'
         assert other.model.rowCount() == ENGINE // 2
         other.new_workspace()
-        assert other.filters.condition_input.text() == "" and other.condition.text == ""
+        assert other.filters.search_input.text() == "" and other.condition.text == ""
     finally:
         other.wait_for_workers()
         other.close()
@@ -170,8 +170,8 @@ def test_the_status_bar_says_while_the_condition_is_not_applied(window, log_file
 
 def test_closing_while_the_condition_is_evaluated_stops_its_thread(window, log_files):
     _load(window, log_files[0])
-    window.filters.condition_input.setText("Rpm > 1000")
-    window.filters.condition_input.returnPressed.emit()
+    window.filters.search_input.setText("Rpm > 1000")
+    window.filters.search_input.returnPressed.emit()
     window.close()
     assert window.condition.worker is None or not window.condition.worker.isRunning()
     assert not any(worker.isRunning() for worker in window._retired)
