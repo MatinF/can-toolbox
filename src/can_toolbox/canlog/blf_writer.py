@@ -124,9 +124,13 @@ class BlfWriter:
         table: FrameTable,
         progress: ProgressCallback | None = None,
         cancel: CancelCallback | None = None,
+        *,
+        keep_file_on_error: bool = False,
     ) -> None:
         """Append every frame of ``table``. On any error (or ``ReadCancelled`` from ``cancel``) the writer is
-        aborted and the temporary file removed."""
+        aborted and the temporary file removed, unless ``keep_file_on_error``: then the stream is closed and the
+        ``.tmp`` file stays, holding the containers written so far (a live capture does not throw away what it
+        recorded because the disk filled up)."""
         if self._closed:
             raise ValueError("The BLF writer is closed.")
         count = len(table)
@@ -150,8 +154,22 @@ class BlfWriter:
                 if self._pending_size >= _CONTAINER_BYTES:
                     self._flush(final=False)
         except BaseException:
-            self.abort()
+            if keep_file_on_error:
+                self.detach()
+            else:
+                self.abort()
             raise
+
+    def detach(self) -> Path:
+        """Close the stream and leave the temporary file as it is; the writer is finished (``close`` raises).
+        Returns the temporary file's path."""
+        self._aborted = not self._closed or self._aborted
+        self._closed = True
+        try:
+            self._stream.close()
+        except OSError:
+            pass
+        return self._temporary
 
     def close(self) -> int:
         """Finish the file and return the number of objects written."""
