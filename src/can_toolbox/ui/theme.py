@@ -31,6 +31,10 @@ class Theme:
     subtle: str
     border: str
     border_soft: str
+    # Outline of fields and buttons: it has to stand out from the surface it sits on, which a separator need not.
+    control_border: str
+    # Hint text in an empty field.
+    placeholder: str
     selection: str
     hover: str
     pressed: str
@@ -92,6 +96,8 @@ LIGHT = Theme(
     muted_strong="#474747",
     subtle="#303030",
     border="#c8c8c8",
+    control_border="#c8c8c8",
+    placeholder="#6b6b6b",
     border_soft="#dcdcdc",
     selection="#cde3fb",
     hover="#e6e6e6",
@@ -146,6 +152,8 @@ DARK = Theme(
     muted_strong="#bdbdbd",
     subtle="#d0d0d0",
     border="#3c3c3c",
+    control_border="#757575",
+    placeholder="#a6a6a6",
     border_soft="#333333",
     selection="#264f78",
     hover="#2d2d2d",
@@ -219,7 +227,7 @@ QLabel#versionBadge {
 }
 QLineEdit {
     background: $surface;
-    border: 1px solid $border;
+    border: 1px solid $control_border;
     border-radius: 6px;
     padding: 7px 10px;
     selection-background-color: $selection;
@@ -237,7 +245,7 @@ QLineEdit:disabled {
 }
 QPushButton {
     background: $surface;
-    border: 1px solid $border;
+    border: 1px solid $control_border;
     border-radius: 6px;
     padding: 7px 16px;
 }
@@ -246,7 +254,7 @@ QPushButton:pressed { background: $pressed; }
 QPushButton:disabled { color: $disabled_text; background: $disabled_bg; }
 QToolButton {
     background: $surface;
-    border: 1px solid $border;
+    border: 1px solid $control_border;
     border-radius: 6px;
     padding: 7px 24px 7px 16px;
 }
@@ -360,7 +368,7 @@ QHeaderView::section {
 }
 QComboBox {
     background: $surface;
-    border: 1px solid $border;
+    border: 1px solid $control_border;
     border-radius: 6px;
     padding: 5px 28px 5px 9px;
 }
@@ -611,7 +619,7 @@ def palette(theme: Theme) -> QPalette:
         (QPalette.ColorRole.WindowText, theme.text),
         (QPalette.ColorRole.Text, theme.text),
         (QPalette.ColorRole.ButtonText, theme.text),
-        (QPalette.ColorRole.PlaceholderText, theme.disabled_soft),
+        (QPalette.ColorRole.PlaceholderText, theme.placeholder),
         (QPalette.ColorRole.Highlight, theme.accent),
         (QPalette.ColorRole.HighlightedText, theme.accent_text),
         (QPalette.ColorRole.ToolTipBase, theme.surface),
