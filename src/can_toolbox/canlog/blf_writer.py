@@ -68,6 +68,121 @@ def _frame_object(table: FrameTable, row: int) -> tuple[int, bytes]:
     return 1, _CAN_MSG.pack(channel, msg_flags, dlc, arbitration, data[:8].ljust(8, b"\0"))
 
 
+class BlfWriter:
+    """Stream :class:`FrameTable` batches into a BLF file, as :func:`write_blf` does for one table.
+
+    Frame times are nanoseconds after ``start_time`` (epoch seconds, 0 when unknown), in every batch. Only full
+    128 KiB containers reach the file while writing, so the bytes depend on the frames, not on how they were
+    split into batches. :meth:`close` writes the last container and the header and renames ``<path>.tmp`` to
+    ``path``; :meth:`abort` removes the temporary file.
+    """
+
+    def __init__(self, path: Path, start_time: float = 0.0) -> None:
+        self.path = Path(path)
+        start_ns = round(start_time * 1e9) if start_time > 0 else 0
+        self._header_ms = math.floor(start_ns / 1e6) if start_ns else 0
+        self._carry_ns = start_ns - self._header_ms * 1_000_000
+        self._pending: list[bytes] = []
+        self._pending_size = 0
+        self._uncompressed = _FILE_HEADER_SIZE
+        self._last_ns = 0
+        self.count = 0
+        self._temporary = self.path.with_name(self.path.name + ".tmp")
+        self._stream = open(self._temporary, "wb")
+        self._closed = False
+        try:
+            self._stream.write(b"\0" * _FILE_HEADER_SIZE)
+        except BaseException:
+            self.abort()
+            raise
+
+    def __enter__(self) -> BlfWriter:
+        return self
+
+    def __exit__(self, exc_type, exc, traceback) -> None:
+        if exc_type is None:
+            self.close()
+        else:
+            self.abort()
+
+    def _flush(self, final: bool) -> None:
+        buffer = b"".join(self._pending)
+        while len(buffer) >= _CONTAINER_BYTES or (final and buffer):
+            chunk, buffer = buffer[:_CONTAINER_BYTES], buffer[_CONTAINER_BYTES:]
+            body = zlib.compress(chunk, 6)
+            size = _OBJ_BASE.size + _CONTAINER.size + len(body)
+            self._stream.write(
+                _OBJ_BASE.pack(b"LOBJ", _OBJ_BASE.size, 1, size, 10) + _CONTAINER.pack(2, len(chunk)))
+            self._stream.write(body + b"\0" * (size % 4))
+            self._uncompressed += _OBJ_BASE.size + _CONTAINER.size + len(chunk)
+        self._pending = [buffer] if buffer else []
+        self._pending_size = len(buffer)
+
+    def write(
+        self,
+        table: FrameTable,
+        progress: ProgressCallback | None = None,
+        cancel: CancelCallback | None = None,
+    ) -> None:
+        """Append every frame of ``table``. On any error (or ``ReadCancelled`` from ``cancel``) the writer is
+        aborted and the temporary file removed."""
+        if self._closed:
+            raise ValueError("The BLF writer is closed.")
+        count = len(table)
+        try:
+            for row in range(count):
+                if row % _PROGRESS_EVERY == 0:
+                    if cancel is not None and cancel():
+                        raise ReadCancelled(f"Export cancelled: {self.path}")
+                    if progress is not None:
+                        progress(row, count)
+                offset_ns = int(table.time_ns[row]) + self._carry_ns
+                self._last_ns = max(self._last_ns, offset_ns)
+                kind, body = _frame_object(table, row)
+                size = _HEADER_SIZE + len(body)
+                self._pending.append(_OBJ_BASE.pack(b"LOBJ", _HEADER_SIZE, 1, size, kind))
+                self._pending.append(_OBJ_V1.pack(_TIME_ONE_NANS, 0, 0, max(offset_ns, 0)))
+                self._pending.append(body)
+                self._pending.append(b"\0" * (len(body) % 4))
+                self._pending_size += size + len(body) % 4
+                self.count += 1
+                if self._pending_size >= _CONTAINER_BYTES:
+                    self._flush(final=False)
+        except BaseException:
+            self.abort()
+            raise
+
+    def close(self) -> int:
+        """Finish the file and return the number of objects written."""
+        if self._closed:
+            return self.count
+        try:
+            self._flush(final=True)
+            file_size = self._stream.tell()
+            stop_ms = self._header_ms + self._last_ns // 1_000_000 if self._header_ms else 0
+            header = _FILE_HEADER.pack(
+                b"LOGG", _FILE_HEADER_SIZE, _APPLICATION_ID, 0, 0, 0, 2, 6, 8, 1,
+                file_size, self._uncompressed, self.count, 0, *_systemtime(self._header_ms), *_systemtime(stop_ms),
+            )
+            self._stream.seek(0)
+            self._stream.write(header.ljust(_FILE_HEADER_SIZE, b"\0"))
+            self._stream.close()
+            self._closed = True
+            self._temporary.replace(self.path)
+        except BaseException:
+            self.abort()
+            raise
+        return self.count
+
+    def abort(self) -> None:
+        """Drop the file: close the stream and delete the temporary file. Safe to call twice."""
+        self._closed = True
+        try:
+            self._stream.close()
+        finally:
+            self._temporary.unlink(missing_ok=True)
+
+
 def write_blf(
     path: Path,
     table: FrameTable,
@@ -75,65 +190,9 @@ def write_blf(
     cancel: CancelCallback | None = None,
 ) -> int:
     """Write every frame of ``table`` in order; return the number of objects."""
-    path = Path(path)
-    start_ns = round(table.start_time * 1e9) if table.start_time > 0 else 0
-    header_ms = math.floor(start_ns / 1e6) if start_ns else 0
-    carry_ns = start_ns - header_ms * 1_000_000
-    count = len(table)
-    pending: list[bytes] = []
-    pending_size = 0
-    uncompressed = _FILE_HEADER_SIZE
-    last_ns = 0
-    temporary = path.with_name(path.name + ".tmp")
-    stream = open(temporary, "wb")
-    stream.write(b"\0" * _FILE_HEADER_SIZE)
-
-    def flush(final: bool) -> None:
-        nonlocal pending, pending_size, uncompressed
-        buffer = b"".join(pending)
-        while len(buffer) >= _CONTAINER_BYTES or (final and buffer):
-            chunk, buffer = buffer[:_CONTAINER_BYTES], buffer[_CONTAINER_BYTES:]
-            body = zlib.compress(chunk, 6)
-            size = _OBJ_BASE.size + _CONTAINER.size + len(body)
-            stream.write(_OBJ_BASE.pack(b"LOBJ", _OBJ_BASE.size, 1, size, 10) + _CONTAINER.pack(2, len(chunk)))
-            stream.write(body + b"\0" * (size % 4))
-            uncompressed += _OBJ_BASE.size + _CONTAINER.size + len(chunk)
-        pending = [buffer] if buffer else []
-        pending_size = len(buffer)
-
-    try:
-        for row in range(count):
-            if row % _PROGRESS_EVERY == 0:
-                if cancel is not None and cancel():
-                    raise ReadCancelled(f"Export cancelled: {path}")
-                if progress is not None:
-                    progress(row, count)
-            offset_ns = int(table.time_ns[row]) + carry_ns
-            last_ns = max(last_ns, offset_ns)
-            kind, body = _frame_object(table, row)
-            size = _HEADER_SIZE + len(body)
-            pending.append(_OBJ_BASE.pack(b"LOBJ", _HEADER_SIZE, 1, size, kind))
-            pending.append(_OBJ_V1.pack(_TIME_ONE_NANS, 0, 0, max(offset_ns, 0)))
-            pending.append(body)
-            pending.append(b"\0" * (len(body) % 4))
-            pending_size += size + len(body) % 4
-            if pending_size >= _CONTAINER_BYTES:
-                flush(final=False)
-        flush(final=True)
-        file_size = stream.tell()
-        stop_ms = header_ms + last_ns // 1_000_000 if header_ms else 0
-        header = _FILE_HEADER.pack(
-            b"LOGG", _FILE_HEADER_SIZE, _APPLICATION_ID, 0, 0, 0, 2, 6, 8, 1,
-            file_size, uncompressed, count, 0, *_systemtime(header_ms), *_systemtime(stop_ms),
-        )
-        stream.seek(0)
-        stream.write(header.ljust(_FILE_HEADER_SIZE, b"\0"))
-        stream.close()
-        temporary.replace(path)
-    except BaseException:
-        stream.close()
-        temporary.unlink(missing_ok=True)
-        raise
+    writer = BlfWriter(path, table.start_time)
+    writer.write(table, progress, cancel)
+    count = writer.close()
     if progress is not None:
         progress(count, count)
     return count
