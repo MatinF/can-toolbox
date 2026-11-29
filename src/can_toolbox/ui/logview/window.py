@@ -289,7 +289,8 @@ class LogViewerWindow(QMainWindow):
         self.info_action = self._action("Log Info", icon="info")
         self.signal_search_action = self._action("Signal search…", icon="search")
         self.signal_browser_action = self._action("Signal Browser")
-        self.new_graphics_action = self._action("New Graphics")
+        self.new_graphics_action = self._action("New Graphics", "Ctrl+T", icon="graph-add")
+        self._binder.bind(self.new_graphics_action.setToolTip, "New Graphics (Ctrl+T)")
         self.detail_action = self._action("Detail View", checkable=True)
         self.new_marker_action = self._action("New Marker…", icon="marker")
         # M works while the graph has the focus, so typing an m in a text field adds nothing.
@@ -365,6 +366,7 @@ class LogViewerWindow(QMainWindow):
         # A selection change redraws the graph but must never rebuild the panel.
         page.signals.selection_changed.connect(lambda: self._signals_changed(page))
         page.panel.add_requested.connect(self._open_signal_browser)
+        graph.add_signals_requested.connect(self._open_signal_browser)
         page.panel.focus_changed.connect(graph.set_focus_ref)
         graph.remove_requested.connect(self._remove_selected_signals)
         graph.clear_requested.connect(page.signals.clear)
@@ -676,6 +678,7 @@ class LogViewerWindow(QMainWindow):
         self.signal_browser_action.triggered.connect(self._open_signal_browser)
         self.pages.current_changed.connect(self._page_shown)
         self.new_graphics_action.triggered.connect(lambda: self.pages.add())
+        self.pages.add_button.setDefaultAction(self.new_graphics_action)
         self.fit_action.triggered.connect(lambda: self.graph.fit())
         self.fit_x_action.triggered.connect(lambda: self.graph.fit_x())
         self.fit_y_action.triggered.connect(lambda: self.graph.fit_y())

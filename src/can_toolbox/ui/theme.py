@@ -265,6 +265,26 @@ QPushButton#missingButton {
     padding: 0 8px;
     text-decoration: underline;
 }
+QTabWidget#graphTabs QTabBar::tab {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    padding: 6px 14px;
+    color: $muted_strong;
+}
+QTabWidget#graphTabs QTabBar::tab:selected {
+    border-bottom: 2px solid $accent;
+    color: $text;
+}
+QTabWidget#graphTabs QTabBar::tab:hover:!selected { background: $hover; }
+QToolButton#graphAddButton {
+    background: transparent;
+    border: none;
+    border-radius: 4px;
+    padding: 2px;
+}
+QToolButton#graphAddButton:hover { background: $hover; }
+QToolButton#graphAddButton:pressed { background: $pressed; }
 QPushButton#compactButton {
     padding: 6px 2px;
 }
