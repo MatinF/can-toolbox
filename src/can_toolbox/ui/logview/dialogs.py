@@ -6,6 +6,7 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -24,6 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from can_toolbox.canlog.timespec import NoStartTimeError, TimeFormatError, parse_time
+from can_toolbox.ui import theme as app_theme
 from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, dialog_buttons
 
 LOG_FILTER = (
@@ -211,6 +213,12 @@ class DbcDialog(QDialog):
         folder = QTableWidgetItem(str(Path(path).parent))
         folder.setFlags(folder.flags() & ~Qt.ItemFlag.ItemIsEditable)
         folder.setToolTip(path)
+        if not Path(path).is_file():
+            # A DBC that is not there stays in the list (the workspace keeps it) but says so.
+            error = QColor(app_theme.current_theme().error)
+            item.setForeground(error)
+            folder.setForeground(error)
+            folder.setText(f"{Path(path).parent}  ({self._tr('Not found')})")
         self.table.setItem(row, 2, folder)
         combo = NoWheelComboBox()
         combo.addItem(self._tr("All channels"), 0)
@@ -344,3 +352,139 @@ class GoToTimeDialog(QDialog):
         self._seconds = seconds
         self.error_label.clear()
         self.accept()
+
+
+class MissingFilesDialog(QDialog):
+    """DBC files and logs a workspace names that are no longer there: pick a replacement or drop each one.
+
+    Nothing is searched on its own. **Locate…** takes any file (a replacement DBC may have another name),
+    **Find in folder…** proposes files of the same name from a folder the user picks and shows them before
+    anything is used, **Remove** drops the entry. The dialog ends with ``choice``: ``"open"`` (apply the
+    replacements), ``"skip"`` (go on with the files still missing) or ``"cancel"``.
+    """
+
+    REMOVED = object()
+
+    def __init__(self, parent, items, binder: TextBinder, *, opening: bool = True) -> None:
+        super().__init__(parent)
+        self._tr = binder.tr
+        self.items = list(items)
+        self.choice = "cancel"
+        self._decision: list[object | None] = [None] * len(self.items)  # a path, REMOVED or None (still missing)
+        self.setWindowTitle(self._tr("Files not found"))
+        self.resize(780, 340)
+        layout = QVBoxLayout(self)
+        hint = QLabel(self._tr("These files are named by the workspace but are not at their old place. "
+                               "Pick a replacement for each, or remove it."))
+        hint.setObjectName("hintLabel")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+        self.table = QTableWidget(len(self.items), 4)
+        self.table.setHorizontalHeaderLabels([self._tr("Type"), self._tr("File"), self._tr("Old folder"),
+                                              self._tr("Replacement")])
+        header = self.table.horizontalHeader()
+        for column in (0, 1):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.verticalHeader().hide()
+        layout.addWidget(self.table)
+        row = QHBoxLayout()
+        self.locate_button = QPushButton(self._tr("Locate…"))
+        self.folder_button = QPushButton(self._tr("Find in folder…"))
+        self.remove_button = QPushButton(self._tr("Remove"))
+        for button in (self.locate_button, self.folder_button, self.remove_button):
+            row.addWidget(button)
+        row.addStretch()
+        layout.addLayout(row)
+        buttons = QDialogButtonBox()
+        self.open_button = buttons.addButton(self._tr("Open") if opening else self._tr("Apply"),
+                                             QDialogButtonBox.ButtonRole.AcceptRole)
+        self.skip_button = buttons.addButton(self._tr("Skip"), QDialogButtonBox.ButtonRole.ActionRole)
+        self.skip_button.setVisible(opening)
+        self.cancel_button = buttons.addButton(self._tr("Cancel"), QDialogButtonBox.ButtonRole.RejectRole)
+        layout.addWidget(buttons)
+        self.locate_button.clicked.connect(self._locate)
+        self.folder_button.clicked.connect(self._find_in_folder)
+        self.remove_button.clicked.connect(self._remove)
+        self.open_button.clicked.connect(lambda: self._finish("open"))
+        self.skip_button.clicked.connect(lambda: self._finish("skip"))
+        self.cancel_button.clicked.connect(lambda: self._finish("cancel"))
+        for index, item in enumerate(self.items):
+            self.table.setItem(index, 0, self._cell(self._tr("DBC") if item.kind == "dbc" else self._tr("Log")))
+            self.table.setItem(index, 1, self._cell(item.name, item.path))
+            self.table.setItem(index, 2, self._cell(str(Path(item.path).parent), item.path))
+            self._show(index)
+        if self.items:
+            self.table.selectRow(0)
+
+    @staticmethod
+    def _cell(text: str, tooltip: str = "") -> QTableWidgetItem:
+        cell = QTableWidgetItem(text)
+        cell.setToolTip(tooltip)
+        return cell
+
+    def _show(self, index: int) -> None:
+        decision = self._decision[index]
+        if decision is None:
+            text = self._tr("Not found")
+        elif decision is self.REMOVED:
+            text = self._tr("Removed")
+        else:
+            text = str(decision)
+        self.table.setItem(index, 3, self._cell(text, "" if decision in (None, self.REMOVED) else str(decision)))
+
+    def _current(self) -> int:
+        return self.table.currentRow()
+
+    # File choosers: separate methods so tests can answer them without a native dialog.
+    def _pick_file(self, item) -> str:
+        start = str(Path(item.path).parent) if Path(item.path).parent.is_dir() else ""
+        kind = "DBC (*.dbc)" if item.kind == "dbc" else LOG_FILTER
+        path, _ = QFileDialog.getOpenFileName(self, self._tr("Locate {name}", name=item.name), start, kind)
+        return path
+
+    def _pick_folder(self) -> str:
+        return QFileDialog.getExistingDirectory(self, self._tr("Find in folder…"))
+
+    def locate(self, index: int, path: str) -> None:
+        self._decision[index] = path
+        self._show(index)
+
+    def remove(self, index: int) -> None:
+        self._decision[index] = self.REMOVED
+        self._show(index)
+
+    def _locate(self) -> None:
+        index = self._current()
+        if index >= 0 and (path := self._pick_file(self.items[index])):
+            self.locate(index, path)
+
+    def _remove(self) -> None:
+        if self._current() >= 0:
+            self.remove(self._current())
+
+    def _find_in_folder(self) -> None:
+        from can_toolbox.canlog.missing import match_by_name
+
+        folder = self._pick_folder()
+        if not folder:
+            return
+        pending = [item for index, item in enumerate(self.items) if self._decision[index] is None]
+        found = match_by_name(pending, folder)
+        for index, item in enumerate(self.items):
+            if self._decision[index] is None and item in found:
+                self.locate(index, found[item])
+
+    def _finish(self, choice: str) -> None:
+        self.choice = choice
+        self.accept() if choice != "cancel" else self.reject()
+
+    def replacements(self) -> list:
+        """The decisions made so far; entries still missing are not in the list."""
+        from can_toolbox.canlog.missing import Replacement
+
+        return [Replacement(item, None if decision is self.REMOVED else str(decision))
+                for item, decision in zip(self.items, self._decision) if decision is not None]

@@ -16,6 +16,7 @@ for the procedure.
 
 ### Changed
 
+- **Opening a workspace with missing files asks first.** DBC files and logs that are no longer at their stored path are listed in one window, where you can locate a replacement for each (a DBC may have another name), take same-named files from a folder, remove an entry, or skip. Replaced paths are written on the next Save; what stays missing is shown in the status bar and can be located later. The DBC Files window marks a DBC that is not found.
 - **Export moved to Tools.** **Tools → Export…** (Ctrl+E) and **Tools → Export Selection…** replace the entries in the File menu; **DBC Compare…** follows them in the same menu.
 - **The User Guide is now a manual.** Help → User Guide (English and Tiếng Việt) and the README are shorter and follow what you do: open a log, read the trace, plot, work with several logs, export, compare DBCs. Menu names match the window, and a shortcut table is new.
 
