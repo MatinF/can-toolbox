@@ -15,6 +15,7 @@ import dataclasses
 import json
 import os
 import queue
+import re
 import threading
 import time
 from collections.abc import Callable, Iterable
@@ -32,11 +33,13 @@ CONFIG_VERSION = 1
 # python-can's pcan backend silently falls back to 500 kbit/s for any other value, so these are the only ones accepted.
 PCAN_BITRATES = (5000, 10000, 20000, 33000, 47000, 50000, 83000, 95000, 100000, 125000, 250000, 500000, 800000,
                  1000000)
+_PCAN_CHANNEL = re.compile(r"PCAN_(USB|PCI|LAN|DNG|ISA|PCC)BUS\d{1,2}")
 FD_CLOCK_HZ = 80_000_000
 REORDER_S = 0.05
 DEFAULT_MAX_FRAMES = 50_000_000
 _EPOCH_AFTER = 1e9  # a timestamp above this is wall-clock time; below it, time since boot
 _VECTOR_HW_NOT_PRESENT = 129
+_BOOT_RELATIVE = ("pcan", "vector")  # interfaces whose stamps can be time since boot
 
 ErrorKind = Literal["driver_missing", "device_not_found", "init_failed", "bus_error", "write_failed"]
 
@@ -58,8 +61,8 @@ class HardwareChannel:
 
     app_channel: int
     interface: str
-    channel: str  # vector: hardware channel index "0".."n"; pcan: "PCAN_USBBUS1"; virtual: any name
-    serial: int | None = None  # vector: the device serial, to tell identical devices apart
+    channel: str  # vector: channel index "0".."n" (of the device with ``serial``); pcan: "PCAN_USBBUS1"; virtual: any name
+    serial: int | None = None  # vector: the device serial; without it python-can reads ``channel`` as a Vector Hardware Config application channel
     bitrate: int = 500_000
     sample_point: float = 0.8
     fd: bool = False
@@ -80,6 +83,8 @@ class HardwareChannel:
             found.append(f"{label}: no hardware channel.")
         if self.interface == "vector" and not str(self.channel).strip().isdigit():
             found.append(f"{label}: a Vector channel is a number.")
+        if self.interface == "pcan" and not _PCAN_CHANNEL.fullmatch(str(self.channel).strip()):
+            found.append(f"{label}: '{self.channel}' is not a PCAN channel name (for example PCAN_USBBUS1).")
         if self.bitrate <= 0:
             found.append(f"{label}: the bitrate must be positive.")
         elif self.interface == "pcan" and not self.fd and self.bitrate not in PCAN_BITRATES:
@@ -221,6 +226,19 @@ def _open_bus(arguments: dict[str, Any]):
                 or "no hardware" in lowered or "channel not found" in lowered:
             raise CaptureError("device_not_found", text) from exc
         raise CaptureError("init_failed", text) from exc
+    except Exception as exc:  # python-can also raises ValueError/KeyError for settings it rejects
+        raise CaptureError("init_failed", f"{type(exc).__name__}: {exc}") from exc
+
+
+def _open_channel(channel: HardwareChannel):
+    """Open the bus of one configured channel; every failure, building the arguments included, is a CaptureError."""
+    try:
+        arguments = bus_kwargs(channel)
+    except CaptureError:
+        raise
+    except Exception as exc:
+        raise CaptureError("init_failed", f"CAN {channel.app_channel}: {type(exc).__name__}: {exc}") from exc
+    return _open_bus(arguments)
 
 
 # ---------------------------------------------------------------- detection
@@ -288,13 +306,18 @@ def _detect_one(interface: str) -> list[DetectedChannel]:
 def _detected(interface: str, config: dict[str, Any]) -> DetectedChannel:
     fd = bool(config.get("supports_fd", False))
     if interface == "vector":
-        serial = config.get("serial") or config.get("serial_number")
+        serial = config.get("serial")
+        if serial is None:
+            serial = config.get("serial_number")
         name = config.get("name") or config.get("device_name") or "Vector"
         index = config.get("hw_channel", config.get("channel_index", config.get("channel", 0)))
-        return DetectedChannel("vector", str(config.get("channel", index)), int(serial) if serial else None,
-                               f"{name} channel {index} (serial {serial})" if serial else f"{name} channel {index}", fd)
+        return DetectedChannel("vector", str(config.get("channel", index)), int(serial) if serial is not None else None,
+                               f"{name} channel {index} (serial {serial})" if serial is not None
+                               else f"{name} channel {index}", fd)
     channel = str(config.get("channel", ""))
-    available = str(config.get("channel_condition", "available")).lower() in ("available", "pcan_channel_available")
+    # PCAN reports the condition as a bit set: 1 = available, 2 = unavailable, 3 = in use by PCAN-View
+    condition = config.get("channel_condition", 1)
+    available = bool(int(condition) & 1) if isinstance(condition, (int, float))         else str(condition).lower() in ("available", "pcan_channel_available")
     name = config.get("device_name") or channel
     return DetectedChannel(interface, channel, None, f"{name} ({channel})", fd, available)
 
@@ -450,7 +473,7 @@ class Capture:
         problems = config.problems()
         if problems:
             raise CaptureError("init_failed", problems[0])
-        factory = bus_factory or (lambda channel: _open_bus(bus_kwargs(channel)))
+        factory = bus_factory or _open_channel
         directory = Path(directory)
         try:
             directory.mkdir(parents=True, exist_ok=True)
@@ -478,6 +501,7 @@ class Capture:
         self._started = time.monotonic()
         self.buffer = LiveBuffer(self.start_time, max_frames)
         self.path = capture_path(directory)
+        self._leftovers = leftover_captures(directory)  # before our own .tmp exists
         from can_toolbox.canlog.blf_writer import BlfWriter
 
         try:
@@ -493,7 +517,6 @@ class Capture:
                 self._warnings.append(
                     f"CAN {channel.app_channel}: another application owns the Vector channel, so its bitrate "
                     "and listen-only mode are not ours.")
-        self._leftovers = leftover_captures(directory)
         self._stop = threading.Event()
         self._error_lock = threading.Lock()
         self._error: CaptureError | None = None
@@ -502,7 +525,7 @@ class Capture:
         self._frames = 0
         self._anchor: float | None = None
         self._result: CaptureResult | None = None
-        self._incoming: queue.Queue[tuple[int, Any]] = queue.Queue()
+        self._incoming: queue.Queue[tuple[int, Any, float]] = queue.Queue()
         self._to_writer: queue.Queue[FrameTable | None] = queue.Queue()
         self._receivers = [threading.Thread(target=self._receive, args=(channel, bus), daemon=True,
                                             name=f"capture-rx-{channel.app_channel}") for channel, bus in buses]
@@ -528,9 +551,20 @@ class Capture:
                 self._fail("bus_error", f"CAN {number}: {exc}")
                 return
             if message is not None:
-                self._incoming.put((number, message))
+                self._incoming.put((number, message, self._clock()))
 
     def _collect(self) -> None:
+        try:
+            self._collect_frames()
+        except BaseException as exc:  # a MemoryError while the buffer grows must stop the capture, not hang Stop
+            self._fail("bus_error", f"The capture failed inside: {type(exc).__name__}: {exc}")
+        finally:
+            self._to_writer.put(None)
+
+    def _receivers_alive(self) -> bool:
+        return any(thread.is_alive() for thread in self._receivers)
+
+    def _collect_frames(self) -> None:
         pending: list[tuple[float, int, int, Any]] = []
         sequence = 0
         newest = 0.0
@@ -538,10 +572,12 @@ class Capture:
         last_arrival = time.monotonic()
         while True:
             stopping = self._stop.is_set()
+            readers_done = stopping and not self._receivers_alive()  # none can queue another frame
             arrived = self._drain()
             if arrived:
                 last_arrival = time.monotonic()
-            for number, message in arrived:
+                self._anchor_from(arrived)
+            for number, message, _ in arrived:
                 stamp = self._stamp(number, message)
                 if stamp is None:
                     continue
@@ -549,7 +585,7 @@ class Capture:
                 pending.append((stamp, sequence, number, message))
                 newest = max(newest, stamp)
             quiet = time.monotonic() - last_arrival > REORDER_S
-            flush_all = quiet or (stopping and self._incoming.empty())
+            flush_all = quiet or (readers_done and self._incoming.empty())
             horizon = float("inf") if flush_all else newest - REORDER_S
             ready = [item for item in pending if item[0] <= horizon]
             if ready:
@@ -558,11 +594,21 @@ class Capture:
                 self._late += sum(1 for item in ready if item[0] < emitted_until)
                 emitted_until = max(emitted_until, ready[-1][0])
                 self._emit(ready)
-            if stopping and self._incoming.empty() and not pending:
+            if readers_done and self._incoming.empty() and not pending:
                 break
-        self._to_writer.put(None)
 
-    def _drain(self) -> list[tuple[int, Any]]:
+    def _anchor_from(self, arrived: list[tuple[int, Any, float]]) -> None:
+        """Boot-relative stamps (PCAN, or Vector without a sync time) become wall-clock time with one offset for
+        the whole capture. It comes from the first frames received: the newest of them was just put on the bus,
+        so ``wall - stamp`` is smallest for it; older frames are the driver's backlog and fall before the start."""
+        if self._anchor is not None or self.config.channels[0].interface not in _BOOT_RELATIVE:
+            return
+        offsets = [wall - float(message.timestamp) for _, message, wall in arrived
+                   if float(message.timestamp) < _EPOCH_AFTER]
+        if offsets:
+            self._anchor = min(offsets)
+
+    def _drain(self) -> list[tuple[int, Any, float]]:
         """Everything the receive threads have queued (waiting a moment for the first frame)."""
         try:
             batch = [self._incoming.get(timeout=0.01)]
@@ -578,10 +624,7 @@ class Capture:
     def _stamp(self, number: int, message: Any) -> float | None:
         """The frame's time on the wall clock, or ``None`` for a frame from before the capture started."""
         stamp = float(message.timestamp)
-        interface = self.config.channels[0].interface
-        if interface == "pcan" and stamp < _EPOCH_AFTER:
-            if self._anchor is None:
-                self._anchor = self._clock() - stamp
+        if self._anchor is not None and stamp < _EPOCH_AFTER:
             stamp += self._anchor
         if stamp < self.start_time:
             self._stale += 1
@@ -607,10 +650,11 @@ class Capture:
             if failed:
                 continue
             try:
-                self._writer.write(table)
+                self._writer.write(table, keep_file_on_error=True)
             except Exception as exc:
                 failed = True
-                self._fail("write_failed", f"Cannot write {self.path}: {exc}")
+                self._fail("write_failed", f"Cannot write {self.path}: {exc}. What was written is kept in "
+                           f"{self.path.name}.tmp.")
 
     # -- the public surface
 
@@ -655,7 +699,7 @@ class Capture:
             _shutdown(bus)
         error = self._error
         if error is not None and error.kind == "write_failed":
-            self._writer.abort()
+            self._writer.detach()  # the containers written so far stay in the .tmp file
         else:
             try:
                 self._writer.close()

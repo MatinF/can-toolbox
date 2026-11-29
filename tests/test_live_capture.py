@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import threading
 import time
 import uuid
@@ -104,8 +105,9 @@ def _msg(timestamp, arbitration_id=0x10, data=b"\x01"):
 
 
 def _run(tmp_path, scripts, *, interface="virtual", clock=lambda: 1000.0, settle=0.3):
-    config = HardwareConfig(tuple(HardwareChannel(i + 1, interface, f"c{i}") for i in range(len(scripts))))
-    buses = {f"c{i}": FakeBus(script) for i, script in enumerate(scripts)}
+    names = {"virtual": lambda i: f"c{i}", "pcan": lambda i: f"PCAN_USBBUS{i + 1}", "vector": str}[interface]
+    config = HardwareConfig(tuple(HardwareChannel(i + 1, interface, names(i)) for i in range(len(scripts))))
+    buses = {names(i): FakeBus(script) for i, script in enumerate(scripts)}
     capture = Capture.start(config, tmp_path, bus_factory=lambda channel: buses[channel.channel], clock=clock)
     time.sleep(settle)
     result = capture.stop()
@@ -137,13 +139,28 @@ def test_frames_from_before_the_start_are_discarded_and_counted(tmp_path):
     assert any("older than the start" in text for text in result.warnings)
 
 
-def test_pcan_boot_relative_stamps_are_anchored_once_to_the_wall_clock(tmp_path):
-    capture, result = _run(tmp_path, [
-        [_msg(100.0, 1), _msg(100.5, 3), _msg(101.0, 5)],
-        [_msg(100.25, 2)]], interface="pcan", clock=lambda: 5000.0)
+def _clock_after_start(start, later):
+    """A clock that reads ``start`` once (the capture's start) and ``later`` afterwards (when frames arrive)."""
+    readings = itertools.chain([start], itertools.repeat(later))
+    return lambda: next(readings)
+
+
+@pytest.mark.parametrize("interface", ["pcan", "vector"])
+def test_boot_relative_stamps_are_anchored_once_with_the_spacing_kept(tmp_path, interface):
+    capture, result = _run(tmp_path, [[_msg(100.0, 1), _msg(100.1, 2), _msg(100.25, 3)]], interface=interface,
+                           clock=_clock_after_start(5000.0, 5000.3))
     table = capture.snapshot()
-    assert sorted(table.arbitration_id) == [1, 2, 3, 5]
-    assert sorted(table.time_ns) == [0, 250_000_000, 500_000_000, 1_000_000_000]
+    assert list(table.arbitration_id) == [1, 2, 3] and result.stale == 0
+    assert list(np.diff(table.time_ns)) == [100_000_000, 150_000_000]
+    assert 0 <= int(table.time_ns[0]) <= 300_000_000
+
+
+def test_a_driver_backlog_older_than_the_start_is_dropped_not_moved_to_now(tmp_path):
+    # Frames stamped 90 s and 50 s of uptime were queued before Start; only the newest one is "now".
+    capture, result = _run(tmp_path, [[_msg(10.0, 1), _msg(50.0, 2), _msg(100.0, 3)]], interface="pcan",
+                           clock=_clock_after_start(5000.0, 5000.2))
+    assert list(capture.snapshot().arbitration_id) == [3] and result.stale == 2
+    assert int(capture.snapshot().time_ns[0]) == 200_000_000
 
 
 def test_pcan_with_epoch_stamps_is_left_alone(tmp_path):
@@ -203,7 +220,9 @@ def test_a_write_failure_stops_the_capture_explicitly(tmp_path, monkeypatch):
     _wait(lambda: capture.poll().state == "error")
     assert capture.poll().error_kind == "write_failed"
     result = capture.stop()
-    assert "disk full" in result.error and not result.path.exists() and list(tmp_path.glob("*.tmp")) == []
+    assert "disk full" in result.error and not result.path.exists()
+    assert [p.name for p in tmp_path.glob("*.tmp")] == [result.path.name + ".tmp"]  # what was written is kept
+    assert result.path.name + ".tmp" in result.error
 
 
 def test_stop_is_idempotent_and_names_never_collide(tmp_path):
@@ -231,6 +250,40 @@ def test_unfinished_captures_of_an_earlier_run_are_reported(tmp_path):
     (tmp_path / "capture_old.blf.tmp").write_bytes(b"x")
     config = HardwareConfig((HardwareChannel(1, "virtual", "c0"),))
     capture = Capture.start(config, tmp_path, bus_factory=lambda channel: FakeBus([]))
-    assert any("capture_old.blf.tmp" in text for text in capture.poll().warnings)
+    warning = next(text for text in capture.poll().warnings if "Unfinished" in text)
+    assert "capture_old.blf.tmp" in warning and capture.path.name not in warning  # not its own temporary file
     capture.stop()
     assert live.leftover_captures(tmp_path) == [tmp_path / "capture_old.blf.tmp"]
+
+
+def test_a_failure_inside_the_collector_stops_the_capture_and_never_hangs_stop(tmp_path, monkeypatch):
+    def broken(self, table):
+        raise MemoryError("cannot grow")
+
+    monkeypatch.setattr(live.LiveBuffer, "append", broken)
+    config = HardwareConfig((HardwareChannel(1, "virtual", "c0"),))
+    capture = Capture.start(config, tmp_path, bus_factory=lambda channel: FakeBus([_msg(1000.01, 1)]),
+                            clock=lambda: 1000.0)
+    _wait(lambda: capture.poll().state == "error")
+    assert "MemoryError" in capture.poll().error
+    stopper = threading.Thread(target=capture.stop)
+    stopper.start()
+    stopper.join(5)
+    assert not stopper.is_alive()
+    assert capture.stop().path.exists()  # the BLF was still finished
+
+
+def test_frames_queued_while_stopping_are_not_lost(tmp_path):
+    class Slow(FakeBus):
+        def recv(self, timeout=None):
+            if self.script:
+                time.sleep(0.03)  # a receive in flight when Stop is called
+            return super().recv(timeout)
+
+    config = HardwareConfig((HardwareChannel(1, "virtual", "c0"),))
+    script = [_msg(1000.0 + i / 1000, i) for i in range(1, 8)]
+    capture = Capture.start(config, tmp_path, bus_factory=lambda channel: Slow(script), clock=lambda: 1000.0)
+    time.sleep(0.07)
+    result = capture.stop()
+    assert result.frames == len(capture.snapshot()) and result.frames >= 1
+    assert len(open_log(result.path).frames) == result.frames

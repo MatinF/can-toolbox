@@ -69,6 +69,14 @@ def test_problems_name_every_reason():
     assert any("bitrate must be positive" in text for text in HardwareConfig((_channel(bitrate=0),)).problems())
     assert any("a number" in text for text in HardwareConfig((_channel(channel="PCAN_USBBUS1"),)).problems())
     assert any("unknown interface" in text for text in HardwareConfig((_channel(interface="socketcan"),)).problems())
+    assert any("not a PCAN channel name" in text for text in
+               HardwareConfig((_channel(interface="pcan", channel="USB1"),)).problems())
+    assert HardwareConfig((_channel(interface="pcan", channel="PCAN_USBBUS16"),)).problems() == []
+
+
+def test_a_vector_serial_of_zero_is_a_serial():
+    detected = live._detected("vector", {"channel": 1, "serial": 0, "supports_fd": False})
+    assert detected.serial == 0 and "serial 0" in detected.label
 
 
 def test_json_round_trip_and_errors():
@@ -89,6 +97,8 @@ def test_json_round_trip_and_errors():
     (can.CanInitializationError("channel not found", error_code=129), "device_not_found"),
     (can.CanInitializationError("something else"), "init_failed"),
     (PermissionError("denied"), "init_failed"),
+    (KeyError("PCAN_USBBUS99"), "init_failed"),
+    (ValueError("bad timing"), "init_failed"),
 ])
 def test_open_bus_maps_driver_errors(monkeypatch, error, kind):
     def broken(**_):
@@ -107,14 +117,17 @@ def test_detection_reports_a_missing_driver_as_a_problem_not_an_empty_list(monke
         return {"vector": [{"interface": "vector", "channel": 0, "serial_number": 99, "supports_fd": True,
                             "name": "VN1640A"}],
                 "pcan": [{"interface": "pcan", "channel": "PCAN_USBBUS1", "supports_fd": False,
-                          "device_name": "PCAN-USB", "channel_condition": "PCAN_CHANNEL_OCCUPIED"}]}[interfaces[0]]
+                          "device_name": "PCAN-USB", "channel_condition": 2},
+                         {"interface": "pcan", "channel": "PCAN_USBBUS2", "supports_fd": True,
+                          "device_name": "PCAN-USB FD", "channel_condition": 1}]}[interfaces[0]]
 
     monkeypatch.setattr(can, "detect_available_configs", configs)
     monkeypatch.setattr(live, "_detect_one", lambda name: [live._detected(name, c) for c in configs([name])])
     found, problems = live.detect_channels(("vector", "pcan"))
     assert problems == {}
     assert [(d.interface, d.channel, d.serial, d.supports_fd, d.available) for d in found] == [
-        ("vector", "0", 99, True, True), ("pcan", "PCAN_USBBUS1", None, False, False)]
+        ("vector", "0", 99, True, True), ("pcan", "PCAN_USBBUS1", None, False, False),
+        ("pcan", "PCAN_USBBUS2", None, True, True)]
 
     def missing(name):
         raise CaptureError("driver_missing", "The Vector XL driver (vxlapi64.dll) was not found.")
@@ -138,3 +151,10 @@ def test_detection_gives_up_on_a_driver_that_does_not_answer(monkeypatch):
     found, problems = live.detect_channels(("pcan",), timeout=0.05)
     gate.set()
     assert found == [] and "did not answer" in problems["pcan"]
+
+
+def test_opening_a_channel_turns_argument_errors_into_a_capture_error():
+    bad = _channel(fd=True, data_bitrate=None, interface="pcan", channel="PCAN_USBBUS1")
+    with pytest.raises(CaptureError) as caught:
+        live._open_channel(bad)
+    assert caught.value.kind == "init_failed" and "CAN 1" in str(caught.value)
