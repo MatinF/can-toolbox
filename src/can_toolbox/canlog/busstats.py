@@ -195,6 +195,13 @@ def frame_bits(frames) -> tuple[np.ndarray, np.ndarray]:
     return _frame_bits_kernel(frames.arbitration_id, frames.dlc, frames.flags, frames.offsets, frames.payload)
 
 
+def slice_bits(frames, start: int, end: int) -> tuple[np.ndarray, np.ndarray]:
+    """:func:`frame_bits` of frames ``start`` to ``end`` of ``frames``, without copying them (a live capture counts
+    only the frames that arrived since the last tick)."""
+    return _frame_bits_kernel(frames.arbitration_id[start:end], frames.dlc[start:end], frames.flags[start:end],
+                              frames.offsets[start:end + 1], frames.payload)
+
+
 def frame_seconds(frames, bitrates: dict[int, Bitrate]) -> np.ndarray:
     """Bus time per frame in seconds (float64); NaN where its channel has no usable bitrate."""
     nominal_bits, fast_bits = frame_bits(frames)
