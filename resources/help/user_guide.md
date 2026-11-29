@@ -116,8 +116,9 @@ them. Up to sixteen lanes are drawn at a time.
   **Fixed…**, which shows the minimum and maximum you type. **Store Current Scaling** and
   **Restore** bring a stored range back after zooming. **View → Default All Y** sets every lane
   back to Auto.
-- **View → New Graphics** (or **+** beside the tabs) adds a Graphics tab with its own signals,
-  groups and layout. Double-click or right-click a tab to rename or close it. Cursors, markers
+- **View → New Graphics** (Ctrl+T, or the new-graphics button after the last tab) adds a Graphics
+  tab with its own signals, groups and layout. Double-click a tab to rename it; its **×** or a
+  middle click closes it. Cursors, markers
   and the time range are shared by all tabs.
 - **Bus load** of a channel plots as a signal too: right-click the channel in **Statistics →
   Channels → Plot Bus Load**. It needs the channel's bitrate (see *Bitrates*).
@@ -316,6 +317,7 @@ Added/Removed.
 | Ctrl+E | Export |
 | Ctrl+G | Go to Time |
 | Ctrl+F / F3 / Shift+F3 | Search the trace / next match / previous match |
+| Ctrl+T | New Graphics |
 | Ctrl+0, Ctrl+Shift+X, Ctrl+Shift+Y | Fit, Fit X, Fit Y |
 | Ctrl++ / Ctrl+- | Zoom in / out |
 | Ctrl+. / Ctrl+, | One cursor / two cursors |
