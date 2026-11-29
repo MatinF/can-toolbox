@@ -6,13 +6,62 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QObject, QPoint, Qt, Signal
-from PySide6.QtWidgets import QInputDialog, QMenu, QSplitter, QTabWidget, QToolButton
+from PySide6.QtCore import QObject, QPoint, QSize, Qt, Signal
+from PySide6.QtGui import QMouseEvent
+from PySide6.QtWidgets import QInputDialog, QMenu, QSplitter, QTabBar, QTabWidget, QToolButton
 
 if TYPE_CHECKING:  # the plot (pyqtgraph) is imported when the window builds its first page
     from can_toolbox.ui.graphics import GraphPanel
     from can_toolbox.ui.logview.signal_panel import SignalPanel
     from can_toolbox.ui.logview.signal_set import SignalSet
+
+
+class GraphTabBar(QTabBar):
+    """The Graphics tabs with a New Graphics button right after the last tab, as a browser has it."""
+
+    BUTTON = 22
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setExpanding(False)
+        self.setDrawBase(False)
+        self.add_button = QToolButton(self)
+        self.add_button.setObjectName("graphAddButton")
+        self.add_button.setAutoRaise(True)
+        self.add_button.setIconSize(QSize(16, 16))
+
+    def _place_button(self) -> None:
+        if not hasattr(self, "add_button"):  # Qt lays the tabs out while the base class is built
+            return
+        last = self.count() - 1
+        left = self.tabRect(last).right() + 6 if last >= 0 else 0
+        top = max((self.height() - self.BUTTON) // 2, 0)
+        self.add_button.setGeometry(left, top, self.BUTTON, self.BUTTON)
+        self.add_button.raise_()
+
+    def tabLayoutChange(self) -> None:
+        super().tabLayoutChange()
+        self._place_button()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_button()
+
+    def sizeHint(self) -> QSize:
+        hint = super().sizeHint()
+        return QSize(hint.width() + self.BUTTON + 6, hint.height())
+
+    def minimumSizeHint(self) -> QSize:
+        hint = super().minimumSizeHint()
+        return QSize(hint.width() + self.BUTTON + 6, hint.height())
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.MiddleButton and self.tabsClosable():
+            index = self.tabAt(event.position().toPoint())
+            if index >= 0:
+                self.tabCloseRequested.emit(index)
+                return
+        super().mouseReleaseEvent(event)
 
 
 @dataclass(eq=False)
@@ -40,18 +89,18 @@ class GraphPages(QObject):
         self._binder = binder
         self.pages: list[GraphPage] = []
         self._current: GraphPage | None = None
+        self.bar = GraphTabBar()
+        tabs.setTabBar(self.bar)
         tabs.setMovable(False)
         tabs.setDocumentMode(True)
         tabs.tabBar().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         tabs.tabBar().customContextMenuRequested.connect(self._show_menu)
         tabs.tabBar().tabBarDoubleClicked.connect(self._double_clicked)
         tabs.currentChanged.connect(self._tab_changed)
-        self.add_button = QToolButton()
-        self.add_button.setText("+")
-        self.add_button.setAutoRaise(True)
-        binder.bind(self.add_button.setToolTip, "New Graphics")
-        self.add_button.clicked.connect(lambda: self.add())
-        tabs.setCornerWidget(self.add_button)
+        self.add_button = self.bar.add_button
+        # The window gives the button its action (New Graphics, Ctrl+T), which adds a page.
+        # Closable once there is a page to fall back on; a middle click closes too.
+        tabs.tabCloseRequested.connect(self._close_requested)
         self.add(activate=True)
 
     @property
@@ -122,6 +171,12 @@ class GraphPages(QObject):
         """The tab texts (the default names follow the position and the language)."""
         for index, page in enumerate(self.pages):
             self._tabs.setTabText(index, self.title(page))
+        self._tabs.setTabsClosable(len(self.pages) > 1)
+        self.bar._place_button()
+
+    def _close_requested(self, index: int) -> None:
+        if 0 <= index < len(self.pages):
+            self.remove(self.pages[index])
 
     # -- user interface ---------------------------------------------------------------
 

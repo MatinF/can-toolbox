@@ -109,8 +109,8 @@ thị vẽ). Kéo dòng để sắp xếp lại hoặc chuyển giữa các nhó
 - **Dải Y** (chuột phải signal hoặc lane) chọn **Tự động**, bám theo dữ liệu, hoặc
   **Cố định…**, hiện khoảng min và max bạn nhập. **Lưu tỷ lệ hiện tại** và **Khôi phục** đưa
   dải đã lưu trở lại sau khi zoom. **Hiển thị → Y tự động cho tất cả** đặt mọi lane về Tự động.
-- **Hiển thị → Đồ thị mới** (hoặc nút **+** cạnh các tab) thêm một tab đồ thị với signal, nhóm và
-  bố cục riêng. Nhấp đúp hoặc chuột phải vào tab để đổi tên hay đóng. Cursor, marker và khoảng
+- **Hiển thị → Đồ thị mới** (Ctrl+T, hoặc nút đồ thị mới sau tab cuối) thêm một tab đồ thị với
+  signal, nhóm và bố cục riêng. Nhấp đúp vào tab để đổi tên; nút **×** hoặc nhấp chuột giữa để đóng. Cursor, marker và khoảng
   thời gian dùng chung cho mọi tab.
 - **Bus load** của một channel cũng vẽ được như một signal: chuột phải channel trong **Thống kê →
   Channels → Vẽ bus load**. Cần bitrate của channel (xem *Bitrate*).

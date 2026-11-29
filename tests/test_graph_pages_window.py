@@ -153,3 +153,46 @@ def test_cursor_1_handed_to_a_tab_keeps_the_trace_on_it(window):
     first.graph.set_cursor(1457.0)
     window.pages.set_current(second)
     assert second.graph.cursor_time[0] == pytest.approx(1457.0)
+
+
+def test_the_add_button_follows_the_last_tab_and_adds_a_page(window):
+    pages = window.pages
+    button, bar = pages.add_button, pages.bar
+
+    def beside_last_tab():
+        return button.geometry().left() > bar.tabRect(bar.count() - 1).right()
+
+    assert beside_last_tab()
+    button.click()
+    assert len(pages.pages) == 2 and beside_last_tab()
+    pages.rename(pages.pages[1], "A much longer tab title than the first")
+    QApplication.processEvents()
+    assert beside_last_tab()
+    window.new_graphics_action.trigger()
+    assert len(pages.pages) == 3 and beside_last_tab()
+    assert window.new_graphics_action.shortcut().toString() == "Ctrl+T"
+
+
+def test_tabs_close_with_their_button_or_middle_click_but_never_the_last_one(window):
+    pages = window.pages
+    assert not pages._tabs.tabsClosable()
+    pages.add()
+    pages.add()
+    assert pages._tabs.tabsClosable()
+    pages.bar.tabCloseRequested.emit(1)
+    assert len(pages.pages) == 2
+    pages.bar.tabCloseRequested.emit(0)
+    assert len(pages.pages) == 1 and not pages._tabs.tabsClosable()
+    pages._close_requested(0)  # the last page stays
+    assert len(pages.pages) == 1
+
+
+def test_an_empty_graph_offers_add_signals_and_hides_it_with_a_signal(window):
+    graph = window.graph
+    asked = []
+    graph.add_signals_requested.connect(lambda: asked.append(True))
+    assert not graph.add_signals_button.isHidden()
+    graph.add_signals_button.click()
+    assert asked == [True]
+    _plot(window, RPM)
+    assert graph.add_signals_button.isHidden()

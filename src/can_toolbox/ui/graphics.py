@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
     QFileDialog,
     QLabel,
     QMenu,
+    QPushButton,
     QScrollArea,
     QScrollBar,
     QSizePolicy,
@@ -41,6 +42,7 @@ from can_toolbox.ui.widgets import TextBinder
 SIGNAL_MIME = "application/x-can-toolbox-signal"
 MESSAGE_MIME = "application/x-can-toolbox-message"
 MAX_PLOTS = 16
+NOTICE_MS = 3000
 # A one-lane group draws at most this many signals over each other; the rest stay in the list.
 MAX_CURVES_PER_LANE = 16
 # A press on a marker flag becomes a drag after the mouse moved this many pixels.
@@ -369,6 +371,8 @@ class GraphPanel(QWidget):
     # The marker strip: a double-click asks for a marker at a time, a drag ends on a time, a right-click
     # asks for a menu (marker id or None, global position, time under the mouse), a locked marker was grabbed.
     marker_add_requested = Signal(float)
+    add_signals_requested = Signal()
+    notice = Signal(str)    # a short hint shown in the toolbar for a few seconds
     marker_moved = Signal(int, float)
     marker_menu_requested = Signal(object, object, float)
     marker_move_refused = Signal(int)
@@ -431,6 +435,14 @@ class GraphPanel(QWidget):
 
         self.delta_label = QLabel()
         self.delta_label.setObjectName("hintLabel")
+        self._notice_timer = QTimer(self)
+        self._notice_timer.setSingleShot(True)
+        self._notice_timer.setInterval(NOTICE_MS)
+        self._notice_timer.timeout.connect(self._refresh_delta_text)
+        self.add_signals_button = QPushButton()
+        self.add_signals_button.setObjectName("primaryButton")
+        binder.bind(self.add_signals_button.setText, "Add Signals…")
+        self.add_signals_button.clicked.connect(self.add_signals_requested)
         self.toolbar = self._build_toolbar(actions)
 
         # Each plot keeps a readable height; many signals scroll instead of shrinking.
@@ -448,6 +460,7 @@ class GraphPanel(QWidget):
         layout.setSpacing(0)
         layout.addWidget(self.toolbar)
         layout.addWidget(self.placeholder)
+        layout.addWidget(self.add_signals_button, 0, Qt.AlignmentFlag.AlignHCenter)
         layout.addWidget(self.scroll, 1)
         layout.addWidget(self.time_scrollbar)
 
@@ -852,9 +865,11 @@ class GraphPanel(QWidget):
         """Move cursor 1 to the next or previous value change of the chosen signal."""
         series = self.selected_series()
         if series is None:
+            self._show_notice("Select one signal in the list to step through its changes.")
             return False
         target = series.next_change(self.cursor_time[0], forward=forward)
         if target is None:
+            self._show_notice("No later change." if forward else "No earlier change.")
             return False
         self.set_cursor(target)
         self.cursor_moved.emit(target)
@@ -863,10 +878,15 @@ class GraphPanel(QWidget):
     def step_sample(self, *, forward: bool) -> bool:
         """Move cursor 1 to the next or previous sample of the signal being looked at."""
         series = self._stepping_series()
-        if series is None or not self._visible_cursors[0]:
+        if series is None:
+            self._show_notice("Select one signal in the list to step through its samples.")
+            return False
+        if not self._visible_cursors[0]:
+            self._show_notice("Show cursor 1 first.")
             return False
         target = series.step_sample(self.cursor_time[0], forward=forward)
         if target is None:
+            self._show_notice("No later sample." if forward else "No earlier sample.")
             return False
         low, high = self.x_range()
         if high > low and not low <= target <= high:
@@ -948,6 +968,7 @@ class GraphPanel(QWidget):
     def _show_canvas(self) -> None:
         empty = not self._order
         self.placeholder.setVisible(empty)
+        self.add_signals_button.setVisible(empty)
         self.scroll.setVisible(not empty)
         self.canvas.setMinimumHeight(PLOT_HEIGHT * len(self._order) + 30 + (0 if empty else MARKER_BAR_HEIGHT))
         for action in (self.clear_action, self.remove_action, self.prev_change_action,
@@ -1473,5 +1494,17 @@ class GraphPanel(QWidget):
             parts.append(tr("t2 = {t2} s", t2=f"{second:.6f}"))
         if shown_first and shown_second:
             parts.append(tr("Δt = {delta} s", delta=f"{second - first:.6f}"))
-        self.delta_label.setText("   ".join(parts))
+        self._delta_text = "   ".join(parts)
+        self._notice_timer.stop()
+        self.delta_label.setText(self._delta_text)
         self.cursors_changed.emit()
+
+    def _show_notice(self, key: str) -> None:
+        """Say why a step did nothing: in place of the t1/t2 text for a few seconds, never a dialog."""
+        text = self._binder.tr(key)
+        self.delta_label.setText(text)
+        self._notice_timer.start()
+        self.notice.emit(text)
+
+    def _refresh_delta_text(self) -> None:
+        self.delta_label.setText(getattr(self, "_delta_text", ""))
