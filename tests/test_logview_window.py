@@ -2181,7 +2181,7 @@ def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
 
     _load(window, log_files[0])
     window.filters.regex_button.setChecked(True)
-    window.filters.search_input.setText("^(Engine|Brake)")
+    window.filters.set_search("^(Engine|Brake)")
     saved = window.current_workspace()
     assert saved.filter_regex is True
     window.save_workspace(tmp_path / "r.cantoolbox.json")
@@ -2198,7 +2198,7 @@ def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
 
 def test_an_invalid_regex_in_a_workspace_does_not_keep_the_previous_filter(window, log_files):
     _load(window, log_files[0])
-    window.filters.search_input.setText("Engine")
+    window.filters.set_search("Engine")
     assert window.filters.current_filter().query
     window.filters.restore_filters("(", 0, "all", True, True)
     assert window.filters.search_input.property("invalid")

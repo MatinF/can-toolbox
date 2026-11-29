@@ -137,3 +137,29 @@ def test_find_actions_and_shortcuts(window):
     assert window.find_previous_action.shortcut().toString() == "Shift+F3"
     window.find_action.trigger()
     assert window.filters.search_input.hasFocus() or window.filters.search_input.isVisible() is False
+
+
+def test_a_typed_but_not_entered_text_does_not_join_the_applied_condition(window, log_files):
+    _load(window, log_files[0])
+    _chronological(window)
+    window.filters.set_search("Rpm > 100000")
+    _settle(window)
+    window.filters.search_input.setText("100")  # typed, Enter not pressed
+    window.filters.set_direction("rx")
+    _settle(window)
+    applied = window.filters.current_filter()
+    assert not applied.query and window.condition.text == "Rpm > 100000"
+    window.filters.search_input.returnPressed.emit()
+    _settle(window)
+    assert window.filters.current_filter().query and window.condition.text == ""
+
+
+def test_an_old_workspace_with_a_condition_and_the_regex_toggle_still_applies_the_condition(window, log_files):
+    import dataclasses
+
+    _load(window, log_files[0])
+    old = dataclasses.replace(window.current_workspace(), filter="", condition="Rpm >= 0", filter_regex=True)
+    window._restore_view_settings(old)
+    _settle(window)
+    assert window.filters.kind() == "condition" and not window.filters.regex_button.isChecked()
+    assert window.condition.text == "Rpm >= 0" and not window.filters.current_filter().query

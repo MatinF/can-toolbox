@@ -2679,8 +2679,9 @@ class LogViewerWindow(QMainWindow):
             self._add_session_note("[!] " + self._tr(
                 'Workspace trace filter "{text}" not applied: the search holds one query; '
                 'the signal condition is applied.', text=workspace.filter))
+        # The ".*" toggle belongs to an ID filter; a condition is never a regular expression.
         self.filters.restore_filters(text, workspace.channel, workspace.direction, workspace.errors,
-                                     workspace.filter_regex)
+                                     workspace.filter_regex and not workspace.condition)
         self.condition.restore(workspace.condition)
         self.condition.view_changed()
         self.pins = list(workspace.pins)

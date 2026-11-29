@@ -467,6 +467,7 @@ class FilterBar(QWidget):
         self._settings = settings
         self._last_query = None  # the last frame query that parsed, kept while a new regex is invalid
         self._condition_error: str | None = None
+        self._applied = ""  # the text last submitted: what filters the trace, whatever is typed since
         self._channels: list[int] = []
         self._sources: list[tuple[int, str]] = []
         self._source_keys: dict[int, str] = {}  # key (the log's path) of each source index, so a pick survives
@@ -551,13 +552,21 @@ class FilterBar(QWidget):
     def filters_on(self) -> bool:
         return self.filter_button.isChecked()
 
+    def _applied_kind(self) -> str:
+        from can_toolbox.canlog.search import classify
+
+        return classify(self._applied, regex=self.regex_button.isChecked())
+
     def frame_text(self) -> str:
-        """The frame query the trace is filtered by ("" while the text is a condition or Filter is off)."""
-        return self.search_input.text() if self.filters_on() and self.kind() == "frames" else ""
+        """The frame query the trace is filtered by ("" while the applied text is a condition or Filter is off).
+
+        Text typed but not yet submitted with Enter does not count: the trace never carries a half-typed query.
+        """
+        return self._applied if self.filters_on() and self._applied_kind() == "frames" else ""
 
     def condition_text(self) -> str:
-        """The signal condition the trace is filtered by ("" while the text is a query or Filter is off)."""
-        return self.search_input.text() if self.filters_on() and self.kind() == "condition" else ""
+        """The signal condition the trace is filtered by ("" while the applied text is a query or Filter is off)."""
+        return self._applied if self.filters_on() and self._applied_kind() == "condition" else ""
 
     def set_search(self, text: str, regex: bool | None = None) -> None:
         """Type ``text`` and apply it as Enter would (the window's tests and the workspace use this)."""
@@ -573,6 +582,7 @@ class FilterBar(QWidget):
             self.find_requested.emit(True)
 
     def _emit_filters(self) -> None:
+        self._applied = self.search_input.text()
         self.filter_changed.emit()
         self.condition_changed.emit()
 
@@ -627,14 +637,17 @@ class FilterBar(QWidget):
 
     def current_filter(self):
         """The filter the controls describe; an invalid regex keeps the previous frame query."""
-        from can_toolbox.canlog.view import FrameFilter, FrameQuery
+        from can_toolbox.canlog.view import FrameFilter, FrameQuery, QueryError
 
-        if self.kind() != "frames" or not self.filters_on():
+        text = self.frame_text()
+        if not text:
             self._last_query = FrameQuery()
-        elif self._show_errors() is None:
-            self._last_query = FrameQuery.parse(self.search_input.text(), regex=self.regex_button.isChecked())
-        elif self._last_query is None:
-            self._last_query = FrameQuery()
+        else:
+            try:
+                self._last_query = FrameQuery.parse(text, regex=self.regex_button.isChecked())
+            except QueryError:
+                if self._last_query is None:
+                    self._last_query = FrameQuery()
         return FrameFilter(
             query=self._last_query,
             channels=frozenset({self._channel}) if self._channel else frozenset(),
@@ -778,6 +791,7 @@ class FilterBar(QWidget):
         finally:
             for widget in widgets:
                 widget.blockSignals(False)
+        self._applied = text
         self._channel = int(channel)
         self._direction = direction if direction in ("all", "rx", "tx") else "all"
         self._errors = bool(errors)
