@@ -93,4 +93,4 @@ python scripts/evaluate_pairing.py --benchmark
 
 ## Build and release
 
-`python scripts/build.py` creates the one-file Windows executable in `dist/`; it is the only distributed artifact, so runtime dependencies are not size-constrained. The bundle includes only dated release history for **Help → Release note**. `scripts/release_check.py` checks release metadata and changelog consistency. The release workflow tests, smoke-tests, builds and starts the executable from `main`; publishing requires an explicit release action.
+`python scripts/build.py` creates the one-file Windows executable `dist/CanToolbox.exe`, with the version, product name and copyright in its Properties → Details; it is the only distributed artifact, so runtime dependencies are not size-constrained. The bundle includes only dated release history for **Help → Release note**. `scripts/release_check.py` checks release metadata and changelog consistency. The release workflow tests, smoke-tests, builds and starts the executable from `main`; the release asset is named `CanToolbox-<version>.exe` after the workflow has checked the exe's version; publishing requires an explicit release action.

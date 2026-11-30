@@ -362,9 +362,9 @@ Added/Removed.
 
 ## More documentation
 
-**Help → Documentation on GitHub** opens the repository's documentation page: this guide, the
-Vietnamese guide, [Migrating from 1.0](https://github.com/longvo92/can-toolbox/blob/main/docs/migration-2.0.md),
-the architecture notes and the changelog. **Help → GitHub Repository** opens the source and releases.
+The [README](https://github.com/longvo92/can-toolbox#documentation) links this guide, the Vietnamese guide,
+[Migrating from 1.0](https://github.com/longvo92/can-toolbox/blob/main/docs/migration-2.0.md),
+the architecture notes and the changelog; [Releases](https://github.com/longvo92/can-toolbox/releases) has the downloads.
 
 ## Good to know
 

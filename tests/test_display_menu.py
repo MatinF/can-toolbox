@@ -34,3 +34,32 @@ def test_the_filters_menu_names_its_groups_too(window):  # noqa: F811
     assert texts[0] == "Channel" and "Direction" in texts
     assert not any(action.isEnabled() for action in _headings(menu, ("Channel", "Source", "Direction")))
     assert not menu.actions()[0].isSeparator()  # no separator above the first heading
+
+
+def test_graph_actions_live_on_the_toolbar_and_keep_their_shortcuts(window, log_files):  # noqa: F811
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QKeySequence
+    from PySide6.QtTest import QTest
+
+    from tests.test_logview_window import _load
+
+    view = window.view_menu.actions()
+    for action in window.graph_actions:
+        assert action not in view and action in window.actions()
+    for action in (window.cursor_mode_one_action, window.cursor_mode_two_action,
+                   window.default_all_y_action, window.go_to_time_action):
+        assert action in view
+    _load(window, log_files[0])
+    window.show()
+    window.activateWindow()
+    assert QTest.qWaitForWindowActive(window), "the offscreen window never became active"
+    window.graph.toolbar.hide()  # the shortcuts must not depend on the toolbar being visible
+    window.trace_panel.setFocus()
+    for action in (window.fit_action, window.fit_x_action, window.fit_y_action,
+                   window.zoom_in_action, window.zoom_out_action):
+        assert action.shortcut().toString() and action.shortcutContext() == Qt.ShortcutContext.WindowShortcut
+        fired = []
+        action.triggered.connect(lambda *_, fired=fired: fired.append(True))
+        QTest.keySequence(window, QKeySequence(action.shortcut()))
+        assert fired, action.text()
+    window.hide()

@@ -3,7 +3,7 @@
 Usage (run from anywhere, uses the project venv's Python):
     python scripts/build.py
 
-Output: dist/CanToolbox-<version>.exe, a one-file PyInstaller bundle with every
+Output: dist/CanToolbox.exe (the version is in its Properties → Details), a one-file PyInstaller bundle with every
 dependency and resource inside; it is the only distributed artifact.
 """
 
@@ -25,6 +25,11 @@ RESOURCES = REPO_ROOT / "resources"
 CHANGELOG = REPO_ROOT / "CHANGELOG.md"
 DIST = REPO_ROOT / "dist"
 APP_NAME = "CanToolbox"
+PRODUCT_NAME = "CAN Toolbox"
+COMPANY = "Long Vo Thien"
+DESCRIPTION = "CAN Toolbox – CAN log viewer and DBC compare"
+COPYRIGHT = "© 2026 Long Vo Thien. MIT License"
+_VERSION_PATTERN = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _ADD_DATA_SEP = ";" if sys.platform == "win32" else ":"
 # Reachable only through optional code paths the app never takes (asammdf's own
 # viewer, Qt Quick/WebEngine); bundling them would add hundreds of megabytes.
@@ -97,11 +102,67 @@ def _write_release_history(destination: Path) -> None:
     destination.write_text(history, encoding="utf-8")
 
 
-def build_exe(version: str) -> Path:
+def windows_version(version: str) -> tuple[int, int, int, int]:
+    """``X.Y.Z`` as the four-part Windows file version; anything else is an error, never 0.0.0.0."""
+    match = _VERSION_PATTERN.match(version)
+    if not match:
+        raise ValueError(f"version must be X.Y.Z, got {version!r}")
+    parts = tuple(int(part) for part in match.groups())
+    if any(part > 0xFFFF for part in parts):
+        raise ValueError(f"every part of the version must be 0-65535, got {version!r}")
+    return (*parts, 0)
+
+
+def version_info_text(version: str) -> str:
+    """The PyInstaller ``--version-file`` text: what Properties → Details shows for the exe.
+
+    Strings go through ``ascii()`` so the file is pure ASCII whatever encoding reads it.
+    """
+    numbers = windows_version(version)
+    dotted = ".".join(str(part) for part in numbers)
+    strings = (
+        ("CompanyName", COMPANY),
+        ("FileDescription", DESCRIPTION),
+        ("FileVersion", dotted),
+        ("InternalName", APP_NAME),
+        ("LegalCopyright", COPYRIGHT),
+        ("OriginalFilename", f"{APP_NAME}.exe"),
+        ("ProductName", PRODUCT_NAME),
+        ("ProductVersion", dotted),
+    )
+    rows = ",\n".join(f"        StringStruct({ascii(key)}, {ascii(value)})" for key, value in strings)
+    return f"""VSVersionInfo(
+  ffi=FixedFileInfo(
+    filevers={numbers},
+    prodvers={numbers},
+    mask=0x3f,
+    flags=0x0,
+    OS=0x40004,
+    fileType=0x1,
+    subtype=0x0,
+    date=(0, 0)
+  ),
+  kids=[
+    StringFileInfo([
+      StringTable(
+        '040904B0',
+        [
+{rows}
+        ])
+    ]),
+    VarFileInfo([VarStruct('Translation', [1033, 1200])])
+  ]
+)
+"""
+
+
+def build_exe(version: str, *, dist: Path = DIST, work: Path = REPO_ROOT / "build" / "pyinstaller") -> Path:
     python = find_python()
     check_build_env(python)
-    build_dir = REPO_ROOT / "build" / "pyinstaller"
+    build_dir = work
     build_dir.mkdir(parents=True, exist_ok=True)
+    version_file = build_dir / "version_info.txt"
+    version_file.write_text(version_info_text(version), encoding="ascii")
     release_history = build_dir / CHANGELOG.name
     _write_release_history(release_history)
     cmd = [
@@ -116,6 +177,8 @@ def build_exe(version: str) -> Path:
         APP_NAME,
         "--icon",
         str(RESOURCES / "app.ico"),
+        "--version-file",
+        str(version_file),
         "--paths",
         str(REPO_ROOT / "src"),
         "--add-data",
@@ -123,7 +186,7 @@ def build_exe(version: str) -> Path:
         "--add-data",
         f"{release_history}{_ADD_DATA_SEP}resources",
         "--distpath",
-        str(DIST),
+        str(dist),
         "--workpath",
         str(build_dir / "work"),
         "--specpath",
@@ -141,11 +204,7 @@ def build_exe(version: str) -> Path:
         windows = Path(env.get("SystemRoot", r"C:\Windows"))
         env["PATH"] = os.pathsep.join((str(Path(python).parent), str(windows / "System32"), str(windows)))
     subprocess.run(cmd, check=True, cwd=REPO_ROOT, env=env)
-    exe = DIST / f"{APP_NAME}.exe"
-    versioned = DIST / f"{APP_NAME}-{version}.exe"
-    versioned.unlink(missing_ok=True)
-    exe.rename(versioned)
-    return versioned
+    return dist / f"{APP_NAME}.exe"
 
 
 def main() -> int:

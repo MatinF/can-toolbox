@@ -20,3 +20,60 @@ def test_every_interface_the_app_can_open_is_named():
     from can_toolbox.canlog.live import INTERFACES
 
     assert all(f"can.interfaces.{name}" in build._HIDDEN_IMPORTS for name in INTERFACES)
+
+
+def test_windows_version_is_four_parts_and_refuses_anything_but_x_y_z():
+    import pytest
+
+    assert build.windows_version("2.7.0") == (2, 7, 0, 0)
+    for bad in ("2.7", "2.7.0rc1", "70000.0.0", "", "v2.7.0"):
+        with pytest.raises(ValueError):
+            build.windows_version(bad)
+
+
+def test_version_info_is_ascii_and_describes_the_exe(tmp_path):
+    import pytest
+
+    versioninfo = pytest.importorskip("PyInstaller.utils.win32.versioninfo")
+    text = build.version_info_text("2.7.0")
+    text.encode("ascii")
+    path = tmp_path / "version_info.txt"
+    path.write_text(text, encoding="ascii")
+    info = versioninfo.load_version_info_from_text_file(str(path))
+    assert (info.ffi.fileVersionMS, info.ffi.fileVersionLS) == (2 << 16 | 7, 0)
+    assert (info.ffi.productVersionMS, info.ffi.productVersionLS) == (2 << 16 | 7, 0)
+    table = info.kids[0].kids[0]
+    assert table.name == "040904B0"
+    strings = {entry.name: entry.val for entry in table.kids}
+    assert strings == {
+        "CompanyName": "Long Vo Thien",
+        "FileDescription": "CAN Toolbox – CAN log viewer and DBC compare",
+        "FileVersion": "2.7.0.0",
+        "InternalName": "CanToolbox",
+        "LegalCopyright": "© 2026 Long Vo Thien. MIT License",
+        "OriginalFilename": "CanToolbox.exe",
+        "ProductName": "CAN Toolbox",
+        "ProductVersion": "2.7.0.0",
+    }
+    assert info.kids[1].kids[0].kids == [1033, 1200]
+
+
+def test_build_exe_passes_the_version_file_and_leaves_the_plain_exe(tmp_path, monkeypatch):
+    dist, work = tmp_path / "dist", tmp_path / "work"
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        dist.mkdir(exist_ok=True)
+        (dist / "CanToolbox.exe").write_bytes(b"MZ")
+
+    monkeypatch.setattr(build, "find_python", lambda: "python")
+    monkeypatch.setattr(build, "check_build_env", lambda python: None)
+    monkeypatch.setattr(build.subprocess, "run", fake_run)
+    exe = build.build_exe("2.7.0", dist=dist, work=work)
+    assert exe == dist / "CanToolbox.exe" and exe.exists()
+    command = calls[0]
+    version_file = work / "version_info.txt"
+    assert command[command.index("--version-file") + 1] == str(version_file)
+    assert command[command.index("--distpath") + 1] == str(dist)
+    assert version_file.read_text(encoding="ascii") == build.version_info_text("2.7.0")

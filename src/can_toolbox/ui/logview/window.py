@@ -313,6 +313,9 @@ class LogViewerWindow(QMainWindow):
         self.graph_actions = (self.fit_action, self.fit_x_action, self.fit_y_action,
                               self.zoom_in_action, self.zoom_out_action,
                               self.cursor1_action, self.cursor2_action)
+        # They live on the graph toolbar only; registering them here keeps their shortcuts window-wide.
+        for action in self.graph_actions:
+            self.addAction(action)
 
     def _action(self, key: str, shortcut: str = "", *, icon: str = "", checkable: bool = False) -> QAction:
         action = QAction(self)
@@ -567,8 +570,6 @@ class LogViewerWindow(QMainWindow):
                        self.find_next_action, self.find_previous_action):
             self.view_menu.addAction(action)
         self.view_menu.addSeparator()
-        for action in self.graph_actions:
-            self.view_menu.addAction(action)
         self.view_menu.addAction(self.cursor_mode_one_action)
         self.view_menu.addAction(self.cursor_mode_two_action)
         self.view_menu.addAction(self.default_all_y_action)
