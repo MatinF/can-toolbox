@@ -71,7 +71,7 @@ from can_toolbox.ui.logview.trace_layout import MARKER_ROW
 from can_toolbox.ui.theme import icon as themed_icon
 from can_toolbox.ui.theme import manager as theme_manager
 from can_toolbox.ui.tool_windows import ToolWindow
-from can_toolbox.ui.widgets import TextBinder
+from can_toolbox.ui.widgets import TextBinder, add_menu_heading
 
 SETTINGS_PREFIX = "logview/"
 DETAIL_VISIBLE_KEY = "logview/trace/detail_visible"
@@ -608,13 +608,7 @@ class LogViewerWindow(QMainWindow):
             ("data_hex", "Data", (("Hex", True), ("Dec", False))),
             ("symbolic", "Signal values", (("Symbolic", True), ("Numeric", False))),
         ):
-            if self.display_menu.actions():
-                self.display_menu.addSeparator()
-            # A greyed entry, not a menu section: the Windows menu draws a section as a bare line, which left
-            # three identical Hex / Dec pairs with nothing saying what each one changes.
-            header = self.display_menu.addAction("")
-            header.setEnabled(False)
-            self._binder.bind(header.setText, title)
+            self._binder.bind(add_menu_heading(self.display_menu).setText, title)
             group = QActionGroup(self)
             for key, value in choices:
                 action = self._action(key, checkable=True)

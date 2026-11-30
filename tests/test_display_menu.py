@@ -1,4 +1,4 @@
-"""View → Display: each Hex / Dec / Symbolic group is named by a heading."""
+"""The View → Display and trace Filters menus: each group of choices is named by a heading."""
 
 from __future__ import annotations
 
@@ -6,18 +6,31 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from tests.test_logview_window import MainWindow, app, legacy, settings  # noqa: E402, F401
+from tests.test_logview_window import app, legacy, log_files, settings, window  # noqa: E402, F401
 
 pytestmark = pytest.mark.gui
 
 
-def test_every_group_has_a_heading_that_says_what_it_changes(app, settings, legacy):  # noqa: F811
-    window = MainWindow(settings, legacy=legacy)
-    entries = [(action.text(), action.isSeparator(), action.isEnabled()) for action in window.display_menu.actions()]
-    texts = [text for text, separator, _ in entries if not separator]
-    assert texts == ["ID", "Hex", "Dec", "Data", "Hex", "Dec", "Signal values", "Symbolic", "Numeric"]
-    headings = [action for action in window.display_menu.actions() if action.text() in ("ID", "Data", "Signal values")]
-    assert len(headings) == 3 and not any(action.isEnabled() for action in headings)
-    assert sum(1 for _, separator, _ in entries if separator) == 2
+def _texts(menu):
+    return [action.text() for action in menu.actions() if not action.isSeparator()]
+
+
+def _headings(menu, names):
+    return [action for action in menu.actions() if action.text() in names]
+
+
+def test_every_display_group_has_a_heading_that_says_what_it_changes(window):  # noqa: F811
+    menu = window.display_menu
+    assert _texts(menu) == ["ID", "Hex", "Dec", "Data", "Hex", "Dec", "Signal values", "Symbolic", "Numeric"]
+    assert not any(action.isEnabled() for action in _headings(menu, ("ID", "Data", "Signal values")))
+    assert sum(1 for action in menu.actions() if action.isSeparator()) == 2
     window.set_gui_language("vi")
-    assert [a.text() for a in window.display_menu.actions() if a.text()][0] == "ID"
+    assert _texts(menu)[0::3][:3] == ["ID", "Dữ liệu", "Giá trị signal"]
+
+
+def test_the_filters_menu_names_its_groups_too(window):  # noqa: F811
+    menu = window.filters.filters_menu
+    texts = _texts(menu)
+    assert texts[0] == "Channel" and "Direction" in texts
+    assert not any(action.isEnabled() for action in _headings(menu, ("Channel", "Source", "Direction")))
+    assert not menu.actions()[0].isSeparator()  # no separator above the first heading
