@@ -608,7 +608,13 @@ class LogViewerWindow(QMainWindow):
             ("data_hex", "Data", (("Hex", True), ("Dec", False))),
             ("symbolic", "Signal values", (("Symbolic", True), ("Numeric", False))),
         ):
-            self._binder.bind(self.display_menu.addSection("").setText, title)
+            if self.display_menu.actions():
+                self.display_menu.addSeparator()
+            # A greyed entry, not a menu section: the Windows menu draws a section as a bare line, which left
+            # three identical Hex / Dec pairs with nothing saying what each one changes.
+            header = self.display_menu.addAction("")
+            header.setEnabled(False)
+            self._binder.bind(header.setText, title)
             group = QActionGroup(self)
             for key, value in choices:
                 action = self._action(key, checkable=True)
