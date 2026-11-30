@@ -353,7 +353,7 @@ Message chuyển sang DBC khác hoặc signal chuyển sang message khác hiện
 | Ctrl+. / Ctrl+, | Một cursor / hai cursor |
 | ← / → | Đưa cursor 1 từng sample |
 | M, Alt+← / Alt+→ | Thêm marker; marker trước / sau |
-| F9 / Esc, Shift+F9 | Bắt đầu / dừng measurement (Esc cũng bỏ frame tham chiếu) |
+| F9 / Esc, Shift+F9 | Bắt đầu / dừng measurement (trong trace, Esc bỏ frame tham chiếu trước) |
 
 ## Tài liệu thêm
 

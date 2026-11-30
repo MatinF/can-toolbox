@@ -367,7 +367,7 @@ Added/Removed.
 | Ctrl+. / Ctrl+, | One cursor / two cursors |
 | ← / → | Step cursor 1 one sample |
 | M, Alt+← / Alt+→ | Add a marker; previous / next marker |
-| F9 / Esc, Shift+F9 | Start / stop a measurement (Esc also clears the reference frame) |
+| F9 / Esc, Shift+F9 | Start / stop a measurement (in the trace, Esc clears a reference frame first) |
 
 ## More documentation
 

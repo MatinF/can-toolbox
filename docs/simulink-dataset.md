@@ -12,17 +12,18 @@ If you only need the decoded values in MATLAB and do not need a Dataset object, 
 
 - **MATLAB with Simulink** on the same computer. CAN Toolbox starts it once, headless
   (`matlab -batch`), to build the Dataset objects. Nothing else of MATLAB is used.
-- **Signal definitions.** The Dataset has to know which signals go into which interface: give
-  the Export dialog at least one of
-  - a **DBC** assigned in the viewer (**File → DBC Files…**),
-  - an **Excel template**,
-  - a **mapping config** (YAML, JSON or TXT).
+- **Signal definitions.** The Export dialog needs at least one of a **DBC** assigned in the viewer
+  (**File → DBC Files…**), an **Excel template** or a **mapping config** (YAML, JSON or TXT).
+  Only a DBC decodes CAN values: a template or a config says which signal goes into which
+  element, but without a DBC every element holds a constant or its default.
 - A log (or a cut of one) that has frames for those signals.
 
-CAN Toolbox looks for MATLAB in this order: the **MATLAB executable** in **Settings → MATLAB**,
-`matlab` on the `PATH`, then the newest `R*\bin\matlab.exe` under `C:\Program Files\MATLAB`.
-**Detect** in Settings shows what it would use. Without MATLAB the export stops with
-"MATLAB was not found. Set the executable in Settings, or export MAT files instead of a Dataset."
+CAN Toolbox uses the **MATLAB executable** set in **Settings → Settings…** (MATLAB section). When
+that is blank it looks for `matlab` on the `PATH`, then for the newest `R*\bin\matlab.exe` under
+`C:\Program Files\MATLAB`; **Detect** in the Settings window shows what it would use. A path that is
+set but does not exist is an error, not a reason to look elsewhere. Without MATLAB the export stops
+with "MATLAB was not found. Set the executable in Settings, or export MAT files instead of a
+Dataset."
 
 ## Export steps
 
@@ -40,7 +41,9 @@ are the new ones.
 
 - **DBC only.** Every DBC message becomes an interface named after the message, and every signal
   an element named after the signal (names are made valid MATLAB names; clashes get `_2`, `_3`).
-  All elements are `double`.
+  All elements are `double`. If a `signal_mapping.yaml` (or `.yml`, `.json`, `.txt`) sits beside
+  the app and no config is chosen, it is used as the mapping config (the dialog shows
+  "Automatic: <path>"), so its interfaces replace these.
 - **Excel template or mapping config.** You name the interfaces (`input` or `output` side), the
   elements, each element's data type, and which CAN signal feeds it. A config can also give an
   element a **formula** (for example `/10`), a **status mapping** (CAN value to model value) or a
@@ -61,15 +64,19 @@ bus.VehicleSpeed.Time(1:3)
 bus.VehicleSpeed.Data(1:3)
 ```
 
-- Time is in **seconds from the first frame of the cut**; the first frame written is t = 0.
+- Time is in **seconds from the first frame of the cut**; the first frame written is t = 0. The
+  **Time base** choice of the Export dialog does not change it.
 - Each `timeseries` uses **zero-order hold** interpolation, which matches a signal that keeps its
   value until the next frame.
-- Input elements that start after 0 s get a sample of 0 at t = 0 (when an Excel template or a
-  config is used), so the model has a defined value from the start.
+- When the interfaces come from an Excel template or a config that declares them, an input
+  element whose first sample is after 0 s gets a sample of 0 at t = 0, so the model has a defined
+  value from the start. A formula or status mapping is applied after that, so it acts on the 0 too.
 - An element that has no CAN signal, or whose signal never appears in the cut, is not left out:
-  it holds a default value (0, or `false`) for the whole duration. The export log lists such
-  elements as `no_mapping`, `not_in_dbc` or `no_blf_samples`, with `ambiguous_dbc` when a signal
-  name matched more than one DBC signal.
+  it holds a default (0, or `false`) for the whole duration, again before any formula. The export
+  log gives counts, such as `warnings: no_mapping=3`, for `no_mapping`, `not_in_dbc` and
+  `no_blf_samples`.
+- When a signal name exists in several DBC messages, the one with the most samples in the cut is
+  decoded, and `ambiguous_dbc` counts the cases where more than one had frames.
 - Input and output sides are written to separate files when a definition has both
   (`<name>_input.mat`, `<name>_output.mat`); with one side the file is just `<name>.mat`. With a
   DBC only, the file is `<name>.mat`.
@@ -81,7 +88,7 @@ This is regular MATLAB and Simulink usage, not something CAN Toolbox checks for 
 
 ```matlab
 load('drive.mat');                      % Scenario
-out = sim('MyModel', 'ExternalInput', 'Scenario');
+out = sim('MyModel', 'LoadExternalInput', 'on', 'ExternalInput', 'Scenario');
 ```
 
 Or open **Model Configuration Parameters → Data Import/Export**, tick **Input** and enter
@@ -92,10 +99,11 @@ Workspace` block takes a single `timeseries` such as `Scenario{1}.VehicleSpeed`.
 
 | Message | What to do |
 | --- | --- |
-| MATLAB was not found | Set the executable in **Settings → MATLAB**, or export MAT signals. |
+| MATLAB was not found | Set the executable in **Settings → Settings…** (MATLAB section), or export MAT signals. |
+| MATLAB executable does not exist: … | The path in Settings points at nothing; correct it, or clear it to use `PATH` and the install folders. |
 | Dataset export needs signal definitions | Assign a DBC, or add an Excel template or a mapping config. |
 | MATLAB Dataset packaging failed with exit code N | MATLAB's own output is shown in the export log. Check the licence (Simulink) and that the output folder is writable. |
-| Signals show only defaults | The signal name in the definition does not match the DBC, or its channel is not the one assigned; see the `no_mapping` / `not_in_dbc` counts in the log. |
+| Signals show only defaults | No DBC is assigned, the signal name in the definition does not match the DBC (`no_mapping` / `not_in_dbc` in the log), or the DBC is assigned to a channel that has no frames of it (`no_blf_samples`). |
 
 ## What is verified
 
