@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QDialogButtonBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialogButtonBox  # noqa: E402
 
 from can_toolbox.canlog.live import DetectedChannel, HardwareChannel, HardwareConfig  # noqa: E402
 from can_toolbox.ui.logview.hardware_dialog import HardwareDialog  # noqa: E402
@@ -183,9 +183,8 @@ def test_closing_the_dialog_during_a_scan_does_not_wait_for_the_driver(app, monk
     dialog.reject()
     assert time.perf_counter() - started < 1.0
     release.set()
-    from can_toolbox.ui.logview import hardware_dialog
-
-    wait_until(lambda: not hardware_dialog._RUNNING_SCANS)
+    time.sleep(0.3)  # the thread answers a dialog that is gone: nothing listens, nothing fails
+    QApplication.processEvents()
 
 
 def test_there_is_room_for_64_channels_and_no_more(app):

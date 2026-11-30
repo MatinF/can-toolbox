@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import threading
 
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import QObject, Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -29,23 +30,24 @@ MAX_CHANNELS = 64
 INTERFACE_NAMES = {"vector": "Vector", "pcan": "PEAK PCAN", "virtual": "Virtual (test)"}
 
 
-_RUNNING_SCANS: set = set()  # scans whose dialog is gone: kept alive until the driver answers
+_SCANS: list = []  # the result carriers of scans that may still be running: kept for the life of the process
 
 
-class _ScanThread(QThread):
-    """Asks the drivers which channels they see, off the GUI thread (a driver call can take seconds)."""
+class _ScanResult(QObject):
+    """Carries a scan's answer from its thread to the dialog (a signal emitted from another thread is queued)."""
 
     found = Signal(object, object)
 
-    def __init__(self, interfaces: tuple[str, ...]) -> None:
-        super().__init__()
-        self._interfaces = interfaces
 
-    def run(self) -> None:
-        from can_toolbox.canlog.live import detect_channels
+def _scan_in_thread(interfaces: tuple[str, ...], result: _ScanResult) -> None:
+    """Ask the drivers which channels they see, off the GUI thread (a driver call can take seconds)."""
+    from can_toolbox.canlog.live import detect_channels
 
-        channels, problems = detect_channels(self._interfaces)
-        self.found.emit(channels, problems)
+    try:
+        channels, problems = detect_channels(interfaces)
+    except Exception as exc:  # detect_channels reports driver problems itself; this is a bug in it
+        channels, problems = [], {"scan": f"{type(exc).__name__}: {exc}"}
+    result.found.emit(channels, problems)
 
 
 def _kbit(rate: int | None) -> str:
@@ -70,7 +72,7 @@ class HardwareDialog(QDialog):
         super().__init__(parent)
         self._tr = binder.tr
         self._interfaces = ("vector", "pcan") + (("virtual",) if allow_virtual else ())
-        self._scan: _ScanThread | None = None
+        self._scan: _ScanResult | None = None
         self.setWindowTitle(self._tr("Hardware Configuration"))
         self.resize(900, 560)
         layout = QVBoxLayout(self)
@@ -243,10 +245,11 @@ class HardwareDialog(QDialog):
         self.scan_button.setEnabled(False)
         self.scan_label.setText(self._tr("Scanning…"))
         self.detected.clear()
-        self._scan = _ScanThread(tuple(name for name in self._interfaces if name != "virtual"))
-        self._scan.found.connect(self._scanned)
-        self._scan.finished.connect(self._scan_finished)
-        self._scan.start()
+        result = self._scan = _ScanResult()
+        _SCANS.append(result)
+        result.found.connect(self._scanned)
+        interfaces = tuple(name for name in self._interfaces if name != "virtual")
+        threading.Thread(target=_scan_in_thread, args=(interfaces, result), daemon=True, name="hardware-scan").start()
 
     def _scanned(self, channels, problems) -> None:
         for found in channels:
@@ -261,8 +264,6 @@ class HardwareDialog(QDialog):
         if not channels and not problems:
             lines.append(self._tr("No CAN interface channel was found."))
         self.scan_label.setText("\n".join(lines))
-
-    def _scan_finished(self) -> None:
         self._scan = None
         self.scan_button.setEnabled(True)
 
@@ -280,11 +281,8 @@ class HardwareDialog(QDialog):
                                       fd=found.supports_fd, data_bitrate=2_000_000 if found.supports_fd else None))
 
     def done(self, result: int) -> None:
-        """Close without waiting for a driver: a scan still running finishes on its own, unconnected."""
+        """Close without waiting for a driver: a scan still running ends on its own and nobody listens."""
         scan, self._scan = self._scan, None
         if scan is not None:
             scan.found.disconnect(self._scanned)
-            scan.finished.disconnect(self._scan_finished)
-            _RUNNING_SCANS.add(scan)
-            scan.finished.connect(lambda scan=scan: _RUNNING_SCANS.discard(scan))
         super().done(result)
