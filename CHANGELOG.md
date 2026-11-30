@@ -10,6 +10,8 @@ for the procedure.
 
 ## [Unreleased]
 
+## [2.8.0] - 2026-11-30
+
 ### Added
 
 - **Simulink Dataset guide.** `docs/simulink-dataset.md` explains what the Dataset file holds, what MATLAB it needs and how to load it in Simulink; the User Guide links to it.
