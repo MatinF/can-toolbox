@@ -150,11 +150,6 @@ class DbcPanel(QWidget):
     def set_mapping(self, widget: QWidget) -> None:
         """The Channel Mapping section: the editor the window built."""
         self._right_layout.addWidget(widget, 1)
-        self.mapping_widget = widget
-
-    def mapping_focus(self) -> QWidget:
-        """The widget that takes the focus when **Channel Mapping…** is chosen."""
-        return getattr(self, "mapping_widget", self.tree)
 
     # -- contents ------------------------------------------------------------------
 

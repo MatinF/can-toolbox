@@ -32,6 +32,7 @@ from can_toolbox.canlog.bitrate import Bitrate, resolve_bitrates
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
+from can_toolbox.ui.logview.channel_map_editor import ChannelMapEditor
 from can_toolbox.ui.logview.condition_control import ConditionController
 from can_toolbox.ui.logview.dbc_panel import DbcPanel
 from can_toolbox.ui.logview.dbc_set import DbcSet
@@ -220,6 +221,8 @@ class LogViewerWindow(QMainWindow):
         self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
         self.dbc_panel = DbcPanel(self.dbcs, self.logs, self._binder)
+        self.mapping_editor = ChannelMapEditor(self.logs, self._binder, self._apply_mapping_edit)
+        self.dbc_panel.set_mapping(self.mapping_editor)
         self.dbc_panel.open_channels = lambda: {channel for entry in self.logs for channel in entry.channels()}
         self.markers_panel = MarkersPanel(self._binder)
         self.pins: list[EventKey] = []
@@ -668,7 +671,7 @@ class LogViewerWindow(QMainWindow):
         self.open_workspace_action.triggered.connect(self._choose_workspace)
         self.save_workspace_action.triggered.connect(self._save_workspace_as)
         self.quit_action.triggered.connect(self.close)
-        self.channel_mapping_action.triggered.connect(self.edit_channel_mappings)
+        self.channel_mapping_action.triggered.connect(partial(self.show_dbc_panel, "mapping"))
         self.bitrates_action.triggered.connect(self.edit_bitrates)
         self.hardware_action.triggered.connect(self.edit_hardware)
         self.cancel_button.clicked.connect(self._cancel_load)
@@ -972,6 +975,7 @@ class LogViewerWindow(QMainWindow):
         self.signal_browser.update_language()
         self.markers_panel.update_language()
         self.dbc_panel.update_language()
+        self.mapping_editor.update_language()
         self.marker_control.set_markers(self.marker_control.markers)
         key, parameters = self._status
         self._set_status(key, **parameters)
@@ -1149,6 +1153,7 @@ class LogViewerWindow(QMainWindow):
         self.reload_action.setEnabled(not busy and bool(self.log_path) and Path(self.log_path).is_file())
         self.dbc_action.setEnabled(not working)
         self.dbc_panel.set_editable(not working)
+        self.mapping_editor.set_editable(not busy)
         self.channel_mapping_action.setEnabled(not busy)
         self.bitrates_action.setEnabled(loaded and not busy)
         self.export_action.setEnabled(loaded and not busy)
@@ -1792,24 +1797,10 @@ class LogViewerWindow(QMainWindow):
                 self._set_status("No bitrate for CAN {channel}: its bus load is not drawn",
                                  channel=lost[0].channel)
 
-    def edit_channel_mappings(self) -> None:
-        """Open the Channel Mapping dialog and apply what it returns to the open logs."""
-        if self._blocked_online():
+    def _apply_mapping_edit(self, sets, renames, removed) -> None:
+        """An edit of the Channel Mapping section: applied at once, never while a log is read or a capture runs."""
+        if self._blocked_online() or self.is_busy():
             return
-        if self.is_busy():
-            return
-        from collections import Counter
-
-        from can_toolbox.ui.logview.channel_map_dialog import ChannelMappingDialog
-
-        used = Counter(entry.mapping for entry in self.logs if entry.mapping)
-        dialog = ChannelMappingDialog(self, self._binder, self.logs.mapping_sets, used)
-        try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            sets, renames, removed = dialog.sets(), dialog.renames(), dialog.removed()
-        finally:
-            dialog.deleteLater()
         self.apply_mapping_sets(sets, renames, removed)
 
     def apply_mapping_sets(self, sets, renames=None, removed=()) -> None:
@@ -2574,7 +2565,7 @@ class LogViewerWindow(QMainWindow):
         """Show the DBC Files dock and put the focus on its DBC tree (``"dbc"``) or its mapping sets (``"mapping"``)."""
         self.dbc_dock.show()
         self.dbc_dock.raise_()
-        target = self.dbc_panel.tree if section == "dbc" else self.dbc_panel.mapping_focus()
+        target = self.dbc_panel.tree if section == "dbc" else self.mapping_editor.set_list
         target.setFocus()
 
     def _dbc_start_dir(self) -> str:
