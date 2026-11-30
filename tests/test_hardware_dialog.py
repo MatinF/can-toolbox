@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("PySide6")
 
-from PySide6.QtWidgets import QApplication, QDialogButtonBox  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDialog, QDialogButtonBox, QMainWindow  # noqa: E402
 
 from can_toolbox.canlog.live import DetectedChannel, HardwareChannel, HardwareConfig  # noqa: E402
 from can_toolbox.ui.logview.hardware_dialog import HardwareDialog  # noqa: E402
@@ -15,6 +15,22 @@ from can_toolbox.ui.widgets import TextBinder  # noqa: E402
 from tests.test_logview_window import MainWindow, app, legacy, settings, wait_until  # noqa: E402, F401
 
 pytestmark = pytest.mark.gui
+
+
+@pytest.fixture(autouse=True)
+def _no_widgets_left_behind(app):
+    """Delete the windows and dialogs a test made: top-level widgets that outlive it slow every later theme change
+    (it restyles them all), and a window destroyed while its warm-up thread runs aborts the process."""
+    before = set(QApplication.topLevelWidgets())
+    yield
+    for widget in set(QApplication.topLevelWidgets()) - before:
+        if not isinstance(widget, (QMainWindow, QDialog)) or widget.parent() is not None:
+            continue  # a menu, a popup or a part a window owns: the window deletes it
+        if hasattr(widget, "wait_for_workers"):  # a window's kernel warm-up must end before it is destroyed
+            widget.wait_for_workers()
+        widget.close()
+        widget.deleteLater()
+    QApplication.processEvents()
 
 
 def _dialog(config=HardwareConfig(), folder="C:/captures", **kwargs):
