@@ -10,6 +10,8 @@ for the procedure.
 
 ## [Unreleased]
 
+## [2.7.0] - 2026-11-30
+
 ### Added
 
 - **Online measurement.** **Measurement → Start Measurement** (F9) reads the configured Vector or PEAK PCAN channels: the trace, graph, statistics and bus load follow the frames as they arrive, **Follow** keeps the newest frame in view, and **Stop Measurement** (Esc, Shift+F9) opens the finished BLF capture as an ordinary log. It listens only by default; untick Listen only to let the interface acknowledge frames.
