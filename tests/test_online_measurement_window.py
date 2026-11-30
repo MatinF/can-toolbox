@@ -142,22 +142,80 @@ def test_closing_the_window_while_measuring_finishes_the_file(online, monkeypatc
     assert len(open_log(files[0]).frames) == 20
 
 
+def _dbc(tmp_path):
+    dbc = tmp_path / "engine.dbc"
+    dbc.write_text(_DBC, encoding="ascii")
+    return dbc
+
+
 def test_a_signal_added_while_measuring_is_drawn_from_the_window(online):
     from can_toolbox.canlog.refs import SignalRef
 
     window, sender, tmp_path = online
-    dbc = tmp_path / "engine.dbc"
-    dbc.write_text(_DBC, encoding="ascii")
-    window.dbc_assignments = [(str(dbc), 0)]
+    window.dbc_assignments = [(str(_dbc(tmp_path)), 0)]
     window.start_measurement()
     _send(sender, 40)
     _pump(window, lambda: len(window.view.frames) == 40)
+    window._online._statistics()  # the catalog follows the messages seen so far
+    assert [entry.message for entry in window.signal_browser._catalog] == ["Engine"]
     ref = SignalRef(1, 0x100, "Engine", "Rpm")
     window.plot_signal(ref)
     state = window.logs.current
     assert ref in state.series and len(state.series[ref].time) == 40
     window._online._graph()
     assert window.graph is not None
+    window.stop_measurement()
+
+
+def test_a_dbc_set_while_measuring_names_the_messages(online):
+    window, sender, tmp_path = online
+    window.start_measurement()
+    _send(sender, 10)
+    _pump(window, lambda: len(window.view.frames) == 10)
+    assert window.signal_browser._catalog == []
+    window.dbc_assignments = [(str(_dbc(tmp_path)), 0)]
+    window.apply_databases()
+    assert [entry.message for entry in window.signal_browser._catalog] == ["Engine"]
+    window.stop_measurement()
+
+
+def test_a_failing_refresh_is_reported_and_stops_the_measurement_when_it_repeats(online, monkeypatch):
+    window, sender, tmp_path = online
+    window.start_measurement()
+    monkeypatch.setattr(type(window.view), "extend", lambda self, frames: 1 / 0)
+    for _ in range(5):
+        window._online._tick()
+    assert not window.is_online()
+    assert any("live display failed" in note for note in window._session_notes)
+
+
+def test_a_capture_without_a_file_opens_nothing(online, monkeypatch):
+    from can_toolbox.canlog import live
+
+    window, sender, tmp_path = online
+    window.start_measurement()
+    _send(sender, 5)
+    _pump(window, lambda: len(window.view.frames) == 5)
+    real = live.Capture.stop
+
+    def stop(self):
+        result = real(self)
+        result.path.unlink()  # a file that never got finalized
+        return result
+
+    monkeypatch.setattr(live.Capture, "stop", stop)
+    window.stop_measurement()
+    assert not len(window.logs) and "without a file" in window.status_label.text()
+
+
+def test_keyboard_scrolling_leaves_follow(online):
+    window, sender, _ = online
+    window.filters.mode_input.setCurrentIndex(0)
+    window.start_measurement()
+    _send(sender, 400)
+    _pump(window, lambda: window.model.top_count() == 400)
+    window.trace.verticalScrollBar().setValue(0)  # what Up / PageUp / Ctrl+Home do: no actionTriggered
+    _pump(window, lambda: not window._online.follow)
     window.stop_measurement()
 
 

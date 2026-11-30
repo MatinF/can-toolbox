@@ -19,6 +19,7 @@ from can_toolbox.ui.logview.log_set import ViewState
 TRACE_INTERVAL_MS = 66  # about 15 Hz
 GRAPH_EVERY = 3  # every third tick: about 5 Hz
 STATISTICS_EVERY = 15  # about 1 Hz
+MAX_REFRESH_ERRORS = 5  # failed refreshes in a row before the measurement is stopped
 
 
 class LiveState(ViewState):
@@ -66,6 +67,9 @@ class OnlineMeasurement(QObject):
         self._loads: dict[int, float] = {}
         self._peaks: dict[int, float] = {}
         self._channels: tuple[int, ...] = ()
+        self._noted: set[str] = set()
+        self._errors = 0  # consecutive ticks whose screen refresh failed
+        self._messages = 0
         self._timer = QTimer(self)
         self._timer.setInterval(TRACE_INTERVAL_MS)
         self._timer.timeout.connect(self._tick)
@@ -119,13 +123,28 @@ class OnlineMeasurement(QObject):
         self.follow = True
         self._ticks = 0
         self._loads, self._peaks = {}, {}
+        self._messages = self._errors = 0
         self._finishing = False
-        window._online_started(self.state)
+        self._noted = set()
+        try:
+            window._online_started(self.state)
+        except Exception as error:  # nothing may be left running without a screen for it
+            self.capture = self.state = None
+            capture.stop()
+            window._online_stopped()
+            self._start_failed(f"{type(error).__name__}: {error}")
+            return False
         self._timer.start()
         self.running_changed.emit(True)
-        for note in capture.poll().warnings:
-            window._add_session_note("[!] " + note)
+        self._note(capture.poll().warnings)
         return True
+
+    def _note(self, notes) -> None:
+        """Add each warning of the capture to the session notes once (the capture repeats them)."""
+        for note in notes:
+            if note not in self._noted:
+                self._noted.add(note)
+                self.window._add_session_note("[!] " + note)
 
     def _start_failed(self, message: str) -> None:
         window = self.window
@@ -139,40 +158,36 @@ class OnlineMeasurement(QObject):
         self._finishing = True
         self._timer.stop()
         window = self.window
-        capture, state = self.capture, self.state
+        capture = self.capture
         window.setCursor(Qt.CursorShape.WaitCursor)
+        failure = None
+        result = None
         try:
-            self._drain(capture, state)
             result = capture.stop()
+        except Exception as error:  # the file may be incomplete, but the measurement is over either way
+            failure = f"{type(error).__name__}: {error}"
         finally:
             window.unsetCursor()
-        self.capture = self.state = None
-        window._online_stopped()
-        self.running_changed.emit(False)
-        notes = list(result.warnings)
-        if result.late:
-            notes.append(window._tr("{count} frames arrived late and were kept.", count=result.late))
-        if result.stale:
-            notes.append(window._tr("{count} frames had an impossible time stamp and were placed at the newest time.",
-                                    count=result.stale))
-        for note in notes:
-            window._add_session_note("[!] " + note)
+            self.capture = self.state = None
+            self._finishing = False
+            window._online_stopped()
+            self.running_changed.emit(False)
+        if result is None:
+            QMessageBox.warning(window, window._tr("Measurement"),
+                                window._tr("The measurement stopped: {error}", error=failure))
+            return
+        self._note(result.warnings)
         if result.error:
             QMessageBox.warning(window, window._tr("Measurement"),
                                 window._tr("The measurement stopped: {error}", error=result.error))
         if not open_log:
             return
-        if result.frames:
+        if result.error or not Path(result.path).is_file():
+            window._set_status("The measurement ended without a file: {path}", path=str(result.path))
+        elif result.frames:
             window.open_logs([str(result.path)])
         else:
             window._set_status("The measurement ended without a frame: {path}", path=str(result.path))
-
-    def _drain(self, capture, state) -> None:
-        """Show what arrived since the last tick, so the screen and the file end with the same frames."""
-        try:
-            state.view.extend(capture.snapshot())
-        except Exception:  # the file is the record; a failing last refresh must not keep Stop from finishing
-            pass
 
     # -- ticks ---------------------------------------------------------------------
 
@@ -181,16 +196,24 @@ class OnlineMeasurement(QObject):
         if capture is None or self._finishing:
             return
         status = capture.poll()
-        view = state.view
-        added = view.extend(capture.snapshot())
-        self._ticks += 1
         window = self.window
-        if len(added):
-            self._append(added)
-        if self._ticks % GRAPH_EVERY == 0:
-            self._graph()
-        if self._ticks % STATISTICS_EVERY == 0:
-            self._statistics()
+        try:
+            added = state.view.extend(capture.snapshot())
+            self._ticks += 1
+            if len(added):
+                self._append(added)
+            if self._ticks % GRAPH_EVERY == 0:
+                self._graph()
+            if self._ticks % STATISTICS_EVERY == 0:
+                self._statistics()
+            self._errors = 0
+        except Exception as error:  # a failing refresh must neither freeze the screen unseen nor stop the file
+            self._errors += 1
+            self._note([f"The live display failed: {type(error).__name__}: {error}"])
+            if self._errors >= MAX_REFRESH_ERRORS:
+                window._set_status("The measurement stopped by itself: {error}", error=str(error))
+                self.stop()
+                return
         self._status(status)
         if status.state != "running":
             window._set_status("The measurement stopped by itself: {error}", error=status.error or "")
@@ -237,6 +260,9 @@ class OnlineMeasurement(QObject):
         self._loads = self._measure_loads()
         for channel, load in self._loads.items():
             self._peaks[channel] = max(self._peaks.get(channel, 0.0), load)
+        if self.view.message_count != self._messages:  # a message was seen for the first time
+            self._messages = self.view.message_count
+            window._reset_signals()
         channels = tuple(window.bus_channels())
         if channels != self._channels:
             self._channels = channels

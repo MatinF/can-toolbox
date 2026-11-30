@@ -83,7 +83,7 @@ def live_channel_statistics(view, bitrates: dict, peaks: dict[int, float] | None
     frames = view.frames
     times = frames.time_ns
     origin = view.origin_ns
-    newest = int(times.max()) if len(times) else 0
+    newest = max((counts[6] for counts in view.channel_counts.values()), default=0)
     recent_start = int(np.searchsorted(view.order_times, newest - RATE_WINDOW_NS, side="left")) if len(times) else 0
     recent = frames.channel[view.order[recent_start:]] if len(times) else np.zeros(0, np.int64)
     rows = []

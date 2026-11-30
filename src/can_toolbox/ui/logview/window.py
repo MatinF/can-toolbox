@@ -676,7 +676,7 @@ class LogViewerWindow(QMainWindow):
         self.start_action.triggered.connect(self.start_measurement)
         self.stop_action.triggered.connect(self.stop_measurement)
         self.filters.follow_toggled.connect(self._follow_toggled)
-        self.trace.verticalScrollBar().actionTriggered.connect(self._trace_scrolled)
+        self.trace.verticalScrollBar().valueChanged.connect(self._trace_scrolled)
         self.add_folder_action.triggered.connect(self._choose_added_folder)
         self.merge_date_time_action.triggered.connect(lambda: self.set_merge_mode("date_time"))
         self.merge_timestamp_action.triggered.connect(lambda: self.set_merge_mode("timestamp_only"))
@@ -2514,7 +2514,7 @@ class LogViewerWindow(QMainWindow):
 
     def apply_databases(self) -> None:
         """Give every open log the current DBC set and redraw what is on screen."""
-        if not len(self.logs):
+        if not len(self.logs) and not self.is_online():
             return
         from can_toolbox.canlog.database import LogDatabase
 

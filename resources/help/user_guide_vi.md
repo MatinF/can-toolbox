@@ -215,7 +215,7 @@ hoàn tất như một log bình thường, nên mọi thao tác ở trên đề
 `capture_<ngày>_<giờ>.blf` trong **Thư mục capture** của hộp thoại phần cứng (mặc định
 `Documents\CAN Toolbox\Captures`); đóng cửa sổ khi đang đo cũng kết thúc capture.
 
-- **Theo dõi** (End) giữ frame mới nhất trong khung nhìn; cuộn lên thì thoát chế độ này, cuộn xuống cuối
+- **Theo dõi** giữ frame mới nhất trong khung nhìn; cuộn lên thì thoát chế độ này, cuộn xuống cuối
   thì bật lại.
 - Thanh trạng thái hiển thị thời gian đã đo, số frame và tải của từng channel.
 - Vẽ signal như khi mở log; graph hiển thị hai phút gần nhất.

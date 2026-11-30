@@ -255,6 +255,11 @@ class LiveView(LogView):
         rows = np.fromiter((self._latest[int(pair)] for pair in pairs), np.int64, len(pairs))
         return pairs, rows
 
+    @property
+    def message_count(self) -> int:
+        """How many channel/ID messages have been seen (the catalog grows when it does)."""
+        return len(self._stats)
+
     def statistics(self) -> list[MessageStats]:
         origin = self.origin_ns
         result = []

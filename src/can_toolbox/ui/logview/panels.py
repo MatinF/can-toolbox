@@ -830,7 +830,7 @@ class FilterBar(QWidget):
         self.search_input.setPlaceholderText(tr("IDs, names or a signal condition: 100, 200-2FF, Engine, EngSpeed > 3000"))
         self.search_input.setAccessibleName(tr("Search"))
         self.follow_button.setText(tr("Follow"))
-        self.follow_button.setToolTip(tr("Keep the newest frame in view while measuring (End)"))
+        self.follow_button.setToolTip(tr("Keep the newest frame in view while measuring"))
         self.find_prev_button.setToolTip(tr("Find previous (Shift+F3)"))
         self.find_next_button.setToolTip(tr("Find next (F3)"))
         self._update_kind()

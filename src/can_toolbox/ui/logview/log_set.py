@@ -374,7 +374,7 @@ class LogSet(QObject):
 
     def set_database(self, database) -> None:
         """One database for every log; each view decodes its own frames with it."""
-        for state in self.states():
+        for state in (*self.states(), *([self._live] if self._live is not None else [])):
             state.view.set_database(database)
             state.forget_signals()
         self.changed.emit()

@@ -223,7 +223,7 @@ opens the finished capture as an ordinary log, so everything above works on it. 
 `capture_<date>_<time>.blf` in the **Capture folder** of the hardware dialog (default
 `Documents\CAN Toolbox\Captures`); closing the window while measuring also finishes it.
 
-- **Follow** (End) keeps the newest frame in view; scrolling up leaves it, scrolling to the bottom takes
+- **Follow** keeps the newest frame in view; scrolling up leaves it, scrolling to the bottom takes
   it up again.
 - The status bar shows the elapsed time, the frame count and the load of each channel.
 - Plot signals as you would from a log; the graph shows the newest two minutes.
