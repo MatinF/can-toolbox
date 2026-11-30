@@ -53,6 +53,7 @@ def test_graph_actions_live_on_the_toolbar_and_keep_their_shortcuts(window, log_
     window.show()
     window.activateWindow()
     assert QTest.qWaitForWindowActive(window), "the offscreen window never became active"
+    window.graph.toolbar.hide()  # the shortcuts must not depend on the toolbar being visible
     window.trace_panel.setFocus()
     for action in (window.fit_action, window.fit_x_action, window.fit_y_action,
                    window.zoom_in_action, window.zoom_out_action):
