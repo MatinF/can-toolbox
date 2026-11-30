@@ -10,6 +10,17 @@ for the procedure.
 
 ## [Unreleased]
 
+### Changed
+
+- **Graph buttons live on the graph toolbar.** Fit, Fit X, Fit Y, Zoom In, Zoom Out and the two cursor buttons are no longer repeated in **View**; their shortcuts work as before.
+- **The exe shows what it is.** `CanToolbox.exe` carries its version, product name and copyright in Properties → Details; the release download is still named `CanToolbox-<version>.exe`.
+- **Shorter About and Help.** **About** names what the app does in one paragraph and links the documentation, releases and issues.
+
+### Removed
+
+- **Help → Documentation on GitHub** and **Help → GitHub Repository**; the links are in **About**.
+- The export dialog's line about file extensions.
+
 ## [2.7.0] - 2026-11-30
 
 ### Added

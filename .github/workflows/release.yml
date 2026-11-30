@@ -92,6 +92,19 @@ jobs:
       - name: Build the exe
         run: python scripts/build.py
 
+      # The exe carries its version in Properties -> Details; the release asset
+      # carries it in the file name too, so downloads from several versions stay apart.
+      - name: Check the exe version and name the release asset
+        shell: pwsh
+        run: |
+          $version = "${{ inputs.version }}"
+          $info = (Get-Item dist/CanToolbox.exe).VersionInfo
+          if ($info.ProductVersion -ne "$version.0" -or $info.FileVersion -ne "$version.0" -or $info.ProductName -ne "CAN Toolbox") {
+            Write-Output "::error::the exe reports $($info.ProductName) $($info.ProductVersion) / $($info.FileVersion) instead of CAN Toolbox $version.0"
+            exit 1
+          }
+          Move-Item dist/CanToolbox.exe "dist/CanToolbox-$version.exe"
+
       # The exe gets started, not just built. A PyInstaller bundle that is
       # missing a module fails here and nowhere else — the unit suite imports
       # from source and never sees it.

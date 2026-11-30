@@ -350,9 +350,9 @@ Message chuyển sang DBC khác hoặc signal chuyển sang message khác hiện
 
 ## Tài liệu thêm
 
-**Trợ giúp → Tài liệu trên GitHub** mở trang tài liệu của repository: hướng dẫn này, bản tiếng Anh,
+[README](https://github.com/longvo92/can-toolbox#documentation) liên kết tới hướng dẫn này, bản tiếng Anh,
 [Migrating from 1.0](https://github.com/longvo92/can-toolbox/blob/main/docs/migration-2.0.md),
-ghi chú kiến trúc và changelog. **Trợ giúp → Kho GitHub** mở mã nguồn và các bản phát hành.
+ghi chú kiến trúc và changelog; [Releases](https://github.com/longvo92/can-toolbox/releases) có các bản tải về.
 
 ## Cần biết
 

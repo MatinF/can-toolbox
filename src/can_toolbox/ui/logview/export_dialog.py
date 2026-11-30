@@ -213,10 +213,6 @@ class ExportDialog(QDialog):
         label.setBuddy(self.name_input)
         grid.addWidget(label, 1, 0)
         grid.addWidget(self.name_input, 1, 1, 1, 3)
-        hint = self._binder.widget(QLabel, "Each format is written as <name> with its own extension.")
-        hint.setObjectName("hintLabel")
-        hint.setWordWrap(True)
-        grid.addWidget(hint, 2, 0, 1, 4)
         return card
 
     def _path_row(self, grid: QGridLayout, row: int, key: str, field: QLineEdit, filters: str) -> None:
