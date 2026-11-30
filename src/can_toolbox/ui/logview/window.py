@@ -33,6 +33,7 @@ from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
 from can_toolbox.ui.logview.condition_control import ConditionController
+from can_toolbox.ui.logview.dbc_set import DbcSet
 from can_toolbox.ui.logview.detail_panel import DetailPanel
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
@@ -185,7 +186,7 @@ class LogViewerWindow(QMainWindow):
         self._restored_layout = False
         self._laid_out = False
         self.log_path = settings.value(SETTINGS_PREFIX + "last_log", "", type=str)
-        self.dbc_assignments: list[tuple[str, int]] = self._load_assignments()
+        self.dbcs = DbcSet(self._load_assignments(), self)
 
         self._update_title()
         self.resize(1280, 860)
@@ -653,6 +654,7 @@ class LogViewerWindow(QMainWindow):
         self.open_action.triggered.connect(self._choose_log)
         self.reload_action.triggered.connect(self._reload_shown)
         self.dbc_action.triggered.connect(self._edit_dbcs)
+        self.dbcs.changed.connect(self._dbcs_changed)
         self.export_action.triggered.connect(self._export)
         self.export_selection_action.triggered.connect(self.export_selection)
         self.trace.copy_requested.connect(self.copy_trace_selection)
@@ -1112,19 +1114,16 @@ class LogViewerWindow(QMainWindow):
         for replacement in replacements:
             item = replacement.item
             if item.kind == "dbc":
-                self.dbc_assignments = [
-                    entry for entry in (
-                        (replacement.path if (path, channel) == (item.path, item.channel) and replacement.path else path,
-                         channel)
-                        for path, channel in self.dbc_assignments
-                        if not ((path, channel) == (item.path, item.channel) and replacement.path is None))]
+                if replacement.path is None:
+                    self.dbcs.remove([(item.path, item.channel)])
+                else:
+                    self.dbcs.replace((item.path, item.channel), replacement.path)
                 dbc_changed = True
             elif replacement.path is None:
                 self.logs.forget_missing([item.path])
             elif (missing := self.logs.find_missing(item.path)) is not None:
                 located.append((missing, replacement.path))
         if dbc_changed:
-            self._save_assignments()
             self.apply_databases()
         if located:
             self.locate_sources(located)
@@ -1184,6 +1183,48 @@ class LogViewerWindow(QMainWindow):
             action = self.recent_menu.addAction(Path(path).name)
             action.setToolTip(path)
             action.triggered.connect(partial(self.open_log, path))
+
+    @property
+    def dbc_assignments(self) -> list[tuple[str, int]]:
+        """The DBC files and their channels, in priority order; the one place that holds them is :attr:`dbcs`."""
+        return list(self.dbcs.assignments)
+
+    @dbc_assignments.setter
+    def dbc_assignments(self, value) -> None:
+        self.dbcs.set(value)
+
+    def _dbcs_changed(self) -> None:
+        """Every change of the DBC list is stored; applying it to the open logs stays an explicit step."""
+        self._save_assignments()
+        self._update_file_label()
+
+    def add_dbcs(self, paths, channel: int = 0) -> None:
+        """Assign DBC files to a channel (0: all) and decode the open logs with them."""
+        paths = [str(path) for path in paths]
+        refused = self.dbcs.add(paths, channel)
+        if refused:
+            self._set_status("{name} is already assigned to {channel}.", name=Path(refused[0]).name,
+                             channel=self._channel_name(channel))
+        if len(refused) < len(paths):
+            self.apply_databases()
+
+    def remove_dbcs(self, items) -> None:
+        self.dbcs.remove(items)
+        self.apply_databases()
+
+    def assign_dbc(self, item, channel: int) -> None:
+        if self.dbcs.assign(item, channel):
+            self.apply_databases()
+        elif tuple(item) in self.dbcs.assignments and int(item[1]) != channel:
+            self._set_status("{name} is already assigned to {channel}.", name=Path(item[0]).name,
+                             channel=self._channel_name(channel))
+
+    def locate_dbc(self, item, new_path: str) -> None:
+        if self.dbcs.replace(item, new_path):
+            self.apply_databases()
+
+    def _channel_name(self, channel: int) -> str:
+        return self._tr("All channels") if not channel else f"CAN {channel}"
 
     def _load_assignments(self) -> list[tuple[str, int]]:
         raw = self._settings.value(SETTINGS_PREFIX + "dbc_assignments", "[]", type=str)
@@ -2526,8 +2567,6 @@ class LogViewerWindow(QMainWindow):
             self.dbc_assignments = dialog.assignments()
         finally:
             dialog.deleteLater()
-        self._save_assignments()
-        self._update_file_label()
         self.apply_databases()
 
     def apply_databases(self) -> None:
@@ -2802,7 +2841,6 @@ class LogViewerWindow(QMainWindow):
         self._inherited = None
         self.merge_date_time_action.setChecked(True)
         self.dbc_assignments = []
-        self._save_assignments()
         self.bitrates = {}
         self.filters.restore_display_modes("fixed", "relative")
         self._set_display(TraceDisplay())
@@ -2889,7 +2927,6 @@ class LogViewerWindow(QMainWindow):
         self._update_title()
         self.sort_control.reset()
         self.dbc_assignments = list(workspace.dbcs)
-        self._save_assignments()
         self.filters.restore_display_modes(workspace.mode, workspace.time)
         self._set_display(workspace.display)
         present = [source for source in workspace.sources if Path(source.path).is_file()]
@@ -3463,9 +3500,7 @@ class LogViewerWindow(QMainWindow):
         folders = [str(path) for path in paths if path.is_dir()]
         if dbcs:
             known = {path for path, _ in self.dbc_assignments}
-            self.dbc_assignments += [(path, 0) for path in dbcs if path not in known]
-            self._save_assignments()
-            self._update_file_label()
+            self.dbcs.add([path for path in dbcs if path not in known], 0)
         if logs:
             self.open_logs(logs)
         elif dbcs:

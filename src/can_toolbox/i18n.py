@@ -93,6 +93,7 @@ SHELL_VI = {
     "Skip": "Bỏ qua",
     "Removed": "Đã xóa",
     "Removed {name}": "Đã xóa {name}",
+    "{name} is already assigned to {channel}.": "{name} đã được gán cho {channel}.",
     "DBC": "DBC",
     "Log": "Log",
     "Missing files: {count}": "Thiếu file: {count}",
