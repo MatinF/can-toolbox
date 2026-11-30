@@ -90,6 +90,8 @@ class ConditionController:
         source = self.window.source
         if source is None:
             raise ValueError("No log is open")
+        if self.window.is_online():
+            raise ValueError("Signal conditions apply after Stop")
         return evaluate(bind(condition, source), source)
 
     # -- work -----------------------------------------------------------------------
@@ -104,6 +106,13 @@ class ConditionController:
         refresh = apply_now and self.mask is not None
         self.mask = None
         self.error = ''
+        if window.is_online():
+            # A capture has no finished table to evaluate over; the condition applies to the opened log after Stop.
+            self.error = window._tr("Signal conditions apply after Stop")
+            self._mark(None)
+            if refresh:
+                window._apply_filter()
+            return
         source = window.source
         if not self.text or window.view is None or source is None:
             self._mark(None)

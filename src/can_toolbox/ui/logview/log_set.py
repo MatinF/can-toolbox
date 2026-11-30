@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import ClassVar
 
 from PySide6.QtCore import QObject, Signal
 
@@ -30,6 +31,8 @@ class MissingSource:
 @dataclass(eq=False)
 class ViewState:
     """What the window shows of some frames: the view, the signals decoded from it, the graph's zoom."""
+
+    live: ClassVar[bool] = False  # True for the state of a running capture
 
     view: object  # LogView
     source: object | None = None  # SignalSource, created on first use
@@ -127,6 +130,9 @@ class LogSet(QObject):
         # stamps keep breaking ties the same way around a missing log.
         self.source_order: list[str] = []
         self._current: ViewState | None = None
+        # While an online measurement runs, the state of its capture: shown instead of the sources, which stay
+        # listed and untouched.
+        self._live: ViewState | None = None
         # The view of the enabled sources merged together; rebuilt by the window when they change.
         self.merged: ViewState | None = None
         # How enabled sources are merged (a ``MergeMode`` value) and the channel mapping sets
@@ -144,8 +150,21 @@ class LogSet(QObject):
 
     @property
     def current(self) -> ViewState | None:
-        """What the window shows: the active source's view, the merged view, or nothing."""
-        return self._current
+        """What the window shows: a running capture, else the active source's view, the merged view, or nothing."""
+        return self._live if self._live is not None else self._current
+
+    @property
+    def live(self) -> ViewState | None:
+        """The state of the capture on screen, ``None`` when no measurement runs."""
+        return self._live
+
+    def set_live(self, state: ViewState | None) -> None:
+        """Show ``state`` (a capture) instead of the sources, or the sources again with ``None``."""
+        if state is self._live:
+            return
+        self.view_changing.emit()
+        self._live = state
+        self.view_changed.emit()
 
     def enabled_entries(self) -> list[LogEntry]:
         return [entry for entry in self.entries if entry.enabled]
@@ -320,6 +339,9 @@ class LogSet(QObject):
         merged state is announced again whenever it holds a new view.
         """
         enabled = self.enabled_entries()
+        if self._live is not None:
+            # A measurement is running: the sources' own state is settled when it stops.
+            return
         if len(enabled) == 1:
             wanted: ViewState | None = enabled[0]
         elif not enabled:
@@ -352,7 +374,7 @@ class LogSet(QObject):
 
     def set_database(self, database) -> None:
         """One database for every log; each view decodes its own frames with it."""
-        for state in self.states():
+        for state in (*self.states(), *([self._live] if self._live is not None else [])):
             state.view.set_database(database)
             state.forget_signals()
         self.changed.emit()

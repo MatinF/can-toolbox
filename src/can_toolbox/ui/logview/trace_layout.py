@@ -51,6 +51,18 @@ class TraceLayout:
         """Number of top-level rows."""
         return self._top_count
 
+    def grow(self, count: int) -> None:
+        """Append ``count`` top-level rows after everything; expanded rows stay as they are.
+
+        A marker could be anchored after the last frame, which the new rows would move it before: the layout
+        shows no markers while it grows (``ValueError`` otherwise).
+        """
+        if count < 0:
+            raise ValueError(f"cannot grow by {count} rows")
+        if len(self._anchors):
+            raise ValueError("a trace with marker rows cannot grow")
+        self._top_count += int(count)
+
     def set_markers(self, anchors: np.ndarray) -> None:
         """Show one marker row per entry of ``anchors`` (sorted ascending, each in ``0..top_count``).
 

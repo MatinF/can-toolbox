@@ -256,6 +256,25 @@ class TraceModel(QAbstractTableModel):
         self._dormant = set()
         self.endResetModel()
 
+    def append_rows(self, rows) -> None:
+        """More frames at the end of the same view (a live capture): ``rows`` is the whole new list, which only
+        extends the old one. Expansion, selection and the decoded rows stay; no markers are shown."""
+        if self.rows is None or self._markers:
+            self.set_rows(self.view, rows)
+            return
+        added = len(rows) - len(self.rows)
+        if added < 0:
+            self.set_rows(self.view, rows)
+            return
+        if not added:
+            self.rows = rows
+            return
+        first = self._layout.row_count()
+        self.beginInsertRows(QModelIndex(), first, first + added - 1)
+        self.rows = rows
+        self._layout.grow(added)
+        self.endInsertRows()
+
     def _anchors_of(self, markers) -> np.ndarray:
         """Per marker, the position of the first frame after it (after the frames at its own time)."""
         if not markers or self.rows is None:

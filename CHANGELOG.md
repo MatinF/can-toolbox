@@ -12,6 +12,7 @@ for the procedure.
 
 ### Added
 
+- **Online measurement.** **Measurement → Start Measurement** (F9) reads the configured Vector or PEAK PCAN channels: the trace, graph, statistics and bus load follow the frames as they arrive, **Follow** keeps the newest frame in view, and **Stop Measurement** (Esc, Shift+F9) opens the finished BLF capture as an ordinary log. It listens only by default; untick Listen only to let the interface acknowledge frames.
 - **Hardware Configuration.** **Measurement → Hardware Configuration…** sets up the CAN interface channels (Vector, PEAK PCAN) a live capture will read: scan the drivers for channels, set CAN number, bitrate, CAN FD and the capture folder, with problems listed before OK.
 - **Help links to GitHub.** **Help → Documentation on GitHub** opens the documentation page of the repository and **Help → GitHub Repository** opens the source and releases; **About** and the User Guide link to them too.
 
