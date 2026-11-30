@@ -130,7 +130,7 @@ def test_removing_missing_logs_cancels_the_locates_still_to_run(window, log_file
     _settled(window)
     assert len(window.logs) == 0 and not window.logs.missing and not window._locating
     assert window.logs_panel.table.rowCount() == 0
-    assert not window._dropped_locates and window.status_label.text().startswith("Removed")
+    assert window.status_label.text().startswith("Removed")
 
 
 def test_delete_in_the_offset_editor_edits_the_text_and_closes_nothing(window, log_files, tmp_path):  # noqa: F811
@@ -145,3 +145,21 @@ def test_delete_in_the_offset_editor_edits_the_text_and_closes_nothing(window, l
     QTest.keyClick(table, Qt.Key.Key_Delete)
     assert len(window.logs) == 1
     table.closePersistentEditor(item)
+
+
+def test_a_cancelled_locate_of_a_removed_log_does_not_swallow_the_next_open(window, log_files, tmp_path):  # noqa: F811
+    saved = _saved_workspace(window, log_files, tmp_path)
+    first = tmp_path / "first.blf"
+    shutil.copy(log_files[0], first)
+    shutil.move(log_files[0], tmp_path / "moved.blf")
+    window._reset_workspace()
+    window.open_workspace(saved)
+    _settled(window)
+    missing = list(window.logs.missing)
+    assert window.locate_sources([(missing[0], str(first))]) == 1 and window.is_busy()
+    window.close_logs(missing)
+    window._cancel_load()
+    _settled(window)
+    window.open_log(str(first))
+    _settled(window)
+    assert [entry.name for entry in window.logs] == ["first.blf"]

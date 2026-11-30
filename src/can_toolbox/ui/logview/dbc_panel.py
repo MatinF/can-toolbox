@@ -33,6 +33,7 @@ class _DbcTree(QTreeWidget):
     """The tree; a DBC dragged onto a channel node asks for the assignment instead of moving the item."""
 
     dropped = Signal(list, int)  # (path, channel) items, destination channel
+    files_dropped = Signal(list, int)  # .dbc files dragged in from outside, destination channel
     delete_pressed = Signal()
 
     def channel_at(self, point) -> int | None:
@@ -44,18 +45,39 @@ class _DbcTree(QTreeWidget):
     def selected_dbcs(self) -> list[tuple[str, int]]:
         return [tuple(item.data(0, _DATA)) for item in self.selectedItems() if item.parent() is not None]
 
+    @staticmethod
+    def _dbc_urls(event) -> list[str]:
+        mime = event.mimeData()
+        urls = mime.urls() if mime.hasUrls() else []
+        return [str(Path(url.toLocalFile())) for url in urls
+                if url.isLocalFile() and url.toLocalFile().lower().endswith(".dbc")]
+
+    def dragEnterEvent(self, event) -> None:
+        if event.source() is self or self._dbc_urls(event):
+            event.acceptProposedAction()
+        else:
+            event.ignore()
+
     def dragMoveEvent(self, event) -> None:
-        if self.channel_at(event.position().toPoint()) is None or not self.selected_dbcs():
+        channel = self.channel_at(event.position().toPoint())
+        internal = event.source() is self and bool(self.selected_dbcs())
+        if channel is None or not (internal or self._dbc_urls(event)):
             event.ignore()
             return
         event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:
         channel = self.channel_at(event.position().toPoint())
-        items = self.selected_dbcs()
+        internal = event.source() is self
+        items = self.selected_dbcs() if internal else []
+        files = [] if internal else self._dbc_urls(event)
         event.ignore()  # the tree is rebuilt from the model, Qt must not move the item itself
-        if channel is not None and items:
+        if channel is None:
+            return
+        if items:
             self.dropped.emit(items, channel)
+        elif files:
+            self.files_dropped.emit(files, channel)
 
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
@@ -70,7 +92,8 @@ class DbcPanel(QWidget):
 
     add_requested = Signal(int)  # the channel to assign the chosen files to
     remove_requested = Signal(list)
-    assign_requested = Signal(object, int)
+    assign_requested = Signal(list, int)  # (path, channel) items, destination channel
+    files_dropped = Signal(list, int)  # .dbc files dragged in from outside, destination channel
     locate_requested = Signal(object)
 
     def __init__(self, dbcs: DbcSet, logs: LogSet, binder: TextBinder, parent: QWidget | None = None) -> None:
@@ -133,6 +156,7 @@ class DbcPanel(QWidget):
         self.remove_button.clicked.connect(self._remove_selected)
         self.tree.delete_pressed.connect(self._remove_selected)
         self.tree.dropped.connect(self._drop_on)
+        self.tree.files_dropped.connect(self.files_dropped)
         self.tree.itemDoubleClicked.connect(self._double_clicked)
         self.tree.itemCollapsed.connect(self._remember_collapsed)
         self.tree.itemExpanded.connect(self._remember_collapsed)
@@ -242,8 +266,7 @@ class DbcPanel(QWidget):
     def _drop_on(self, items: list, channel: int) -> None:
         if not self._editable:
             return
-        for item in items:
-            self.assign_requested.emit(item, channel)
+        self.assign_requested.emit(list(items), channel)
 
     def drop_on_channel(self, items: list, channel: int) -> None:
         """What dropping ``items`` on the node of ``channel`` does (the drop event calls this)."""
@@ -278,8 +301,7 @@ class DbcPanel(QWidget):
         if chosen is None:
             return
         if chosen in choices:
-            for item in items:
-                self.assign_requested.emit(item, choices[chosen])
+            self.assign_requested.emit(list(items), choices[chosen])
         elif chosen is locate_action and locate_action is not None:
             self.locate_requested.emit(items[0])
         elif chosen is remove_action:

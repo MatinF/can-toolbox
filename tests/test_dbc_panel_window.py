@@ -178,3 +178,39 @@ def test_a_workspace_round_trips_and_the_tree_locks_while_a_log_is_read(window, 
     assert not window.dbc_panel.add_button.isEnabled() and not window.dbc_panel.tree.isEnabled()
     window.dbc_panel.set_editable(True)
     assert window.dbc_panel.add_button.isEnabled()
+
+
+def _drop(tree, node, urls):
+    from PySide6.QtCore import QMimeData, QUrl
+    from PySide6.QtGui import QDropEvent
+
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path)) for path in urls])
+    point = tree.visualItemRect(node).center()
+    event = QDropEvent(point, Qt.DropAction.CopyAction, mime, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+    tree.dropEvent(event)
+    return event
+
+
+def test_a_dbc_dragged_in_from_outside_goes_to_the_channel_it_is_dropped_on(window, log_files, tmp_path):  # noqa: F811
+    other = _second_dbc(log_files, tmp_path)
+    window.dbc_assignments = [(str(log_files[1]), 0), (str(log_files[1]), 2)]
+    window.show()
+    tree = window.dbc_panel.tree
+    tree.setCurrentItem(_node(window, "All channels").child(0))  # a selected row must not be moved by the drop
+    _drop(tree, _node(window, "CAN 2"), [other, tmp_path / "notes.txt"])
+    assert window.dbc_assignments == [(str(log_files[1]), 0), (str(log_files[1]), 2), (str(other), 2)]
+    window.hide()
+
+
+def test_assigning_several_files_decodes_once_and_a_locate_onto_a_duplicate_is_refused(window, log_files, tmp_path):  # noqa: F811
+    other = _second_dbc(log_files, tmp_path)
+    window.dbc_assignments = [(str(log_files[1]), 0), (str(other), 0)]
+    applied = []
+    real = window.apply_databases
+    window.apply_databases = lambda: (applied.append(True), real())
+    window.dbc_panel.assign_requested.emit([(str(log_files[1]), 0), (str(other), 0)], 3)
+    assert window.dbc_assignments == [(str(log_files[1]), 3), (str(other), 3)] and len(applied) == 1
+    window.locate_dbc((str(other), 3), str(log_files[1]))
+    assert window.dbc_assignments == [(str(log_files[1]), 3), (str(other), 3)]
+    assert window.status_label.text() == "engine.dbc is already assigned to CAN 3."

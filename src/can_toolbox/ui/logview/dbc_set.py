@@ -101,6 +101,8 @@ class DbcSet(QObject):
         key = (str(item[0]), int(item[1]))
         if key not in self._items:
             return False
+        if any(same_path(new_path, other) for other, channel in self._items if channel == key[1] and (other, channel) != key):
+            return False  # that file is already on this channel
         items = list(self._items)
         items[items.index(key)] = (str(new_path), key[1])
         self._items = tuple(items)

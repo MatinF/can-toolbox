@@ -164,8 +164,8 @@ class LogViewerWindow(QMainWindow):
         self._add_also: set[str] = set()
         # Missing logs being pointed at a file: ``{new path: MissingSource}`` until that file is read.
         self._locating: dict[str, MissingSource] = {}
-        # Locate reads already running whose missing log was removed meanwhile: their result is thrown away.
-        self._dropped_locates: set[str] = set()
+        # True while the read in progress is a Locate; if its missing log is removed meanwhile, the result is dropped.
+        self._loading_locate = False
         # The merged view is built on the one worker, after loads; a change asks for another build and
         # a result older than the last request is dropped.
         self._build_pending = False
@@ -705,7 +705,8 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.close_requested.connect(self.close_logs)
         self.dbc_panel.add_requested.connect(self._add_dbc_dialog)
         self.dbc_panel.remove_requested.connect(self.remove_dbcs)
-        self.dbc_panel.assign_requested.connect(self.assign_dbc)
+        self.dbc_panel.assign_requested.connect(self.assign_dbcs)
+        self.dbc_panel.files_dropped.connect(self.add_dbcs)
         self.dbc_panel.locate_requested.connect(self._locate_dbc_dialog)
         self.logs_panel.locate_requested.connect(self._locate_dialog)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
@@ -1230,15 +1231,26 @@ class LogViewerWindow(QMainWindow):
         self.apply_databases()
 
     def assign_dbc(self, item, channel: int) -> None:
-        if self.dbcs.assign(item, channel):
+        self.assign_dbcs([item], channel)
+
+    def assign_dbcs(self, items, channel: int) -> None:
+        """Move DBC files to a channel; the open logs are decoded again once, not per file."""
+        moved = False
+        for item in items:
+            if self.dbcs.assign(item, channel):
+                moved = True
+            elif tuple(item) in self.dbcs.assignments and int(item[1]) != channel:
+                self._set_status("{name} is already assigned to {channel}.", name=Path(item[0]).name,
+                                 channel=self._channel_name(channel))
+        if moved:
             self.apply_databases()
-        elif tuple(item) in self.dbcs.assignments and int(item[1]) != channel:
-            self._set_status("{name} is already assigned to {channel}.", name=Path(item[0]).name,
-                             channel=self._channel_name(channel))
 
     def locate_dbc(self, item, new_path: str) -> None:
         if self.dbcs.replace(item, new_path):
             self.apply_databases()
+        elif tuple(item) in self.dbcs.assignments:
+            self._set_status("{name} is already assigned to {channel}.", name=Path(new_path).name,
+                             channel=self._channel_name(int(item[1])))
 
     def _channel_name(self, channel: int) -> str:
         return self._tr("All channels") if not channel else f"CAN {channel}"
@@ -1608,6 +1620,7 @@ class LogViewerWindow(QMainWindow):
             self._queue.append(str(Path(path)))
             return
         self.log_path = str(Path(path))
+        self._loading_locate = self.log_path in self._locating
         self._settings.setValue(SETTINGS_PREFIX + "last_log", self.log_path)
         self._remember_log(self.log_path)
         self._update_file_label()
@@ -2105,9 +2118,9 @@ class LogViewerWindow(QMainWindow):
 
     def _discard_dropped_locate(self) -> bool:
         """True when the read that just ended was a Locate whose missing log was removed meanwhile."""
-        if self.log_path not in self._dropped_locates:
+        if not self._loading_locate or self.log_path in self._locating:
             return False
-        self._dropped_locates.discard(self.log_path)
+        self._loading_locate = False
         self._requested_mapping.pop(self.log_path, None)
         self._requested_offset.pop(self.log_path, None)
         self._add_also.discard(self.log_path)
@@ -2702,11 +2715,9 @@ class LogViewerWindow(QMainWindow):
         for key, item in list(self._locating.items()):
             if str(Path(item.path)) not in stored:
                 continue
-            del self._locating[key]
+            del self._locating[key]  # a read of it that is already running notices this when it ends
             if key in self._queue:
                 self._queue.remove(key)
-            elif key == self.log_path and self.is_busy():
-                self._dropped_locates.add(key)
 
     def close_logs(self, entries) -> None:
         """Close logs; the newest of the rest becomes active, or nothing is shown. Missing logs are forgotten."""
