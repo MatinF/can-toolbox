@@ -1,0 +1,180 @@
+"""The DBC Files panel in the real window: the channel tree, adding, assigning, locating and removing DBC files."""
+
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+
+pytest.importorskip("PySide6.QtCore")
+from PySide6.QtCore import Qt  # noqa: E402
+from PySide6.QtTest import QTest  # noqa: E402
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu  # noqa: E402
+
+from tests.test_logview_window import (  # noqa: E402, F401  (fixtures and helpers)
+    _load,
+    app,
+    legacy,
+    log_files,
+    settings,
+    wait_until,
+    window,
+)
+
+pytestmark = pytest.mark.gui
+
+
+def _settled(viewer):
+    for _ in range(3):
+        QApplication.processEvents()
+        wait_until(lambda: not viewer.is_busy() and not viewer.is_decoding())
+
+
+def _nodes(viewer):
+    """``{channel text: [DBC file names]}`` as the tree shows them."""
+    tree = viewer.dbc_panel.tree
+    shown = {}
+    for index in range(tree.topLevelItemCount()):
+        node = tree.topLevelItem(index)
+        shown[node.text(0)] = [node.child(row).text(0) for row in range(node.childCount())]
+    return shown
+
+
+def _node(viewer, text):
+    tree = viewer.dbc_panel.tree
+    return next(tree.topLevelItem(i) for i in range(tree.topLevelItemCount()) if tree.topLevelItem(i).text(0) == text)
+
+
+def _answer_files(monkeypatch, *paths):
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *a, **k: ([str(p) for p in paths], ""))
+
+
+def _answer_file(monkeypatch, path):
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *a, **k: (str(path), ""))
+
+
+def _second_dbc(log_files, tmp_path, name="other.dbc"):  # noqa: F811
+    path = tmp_path / name
+    shutil.copy(log_files[1], path)
+    return path
+
+
+def test_the_panel_starts_hidden_and_the_menus_open_it(window):  # noqa: F811
+    assert window.dbc_dock.isHidden()
+    titles = [action.text() for action in window.view_menu.actions() if action.text()]
+    assert titles[titles.index("Markers") + 1] == "DBC Files"
+    window.show()
+    window.dbc_action.trigger()
+    assert not window.dbc_dock.isHidden() and window.focusWidget() is window.dbc_panel.tree
+    window.dbc_dock.hide()
+    window.hide()
+
+
+def test_the_tree_lists_each_channel_with_its_files(window, log_files, tmp_path):  # noqa: F811
+    other = _second_dbc(log_files, tmp_path)
+    window.dbc_assignments = [(str(log_files[1]), 0), (str(other), 2)]
+    assert _nodes(window) == {"All channels": ["engine.dbc"], "CAN 2": ["other.dbc"]}
+    _load(window, log_files[0])
+    assert "CAN 1" in _nodes(window)  # a channel of the open log is there even without a DBC
+
+
+def test_add_assigns_to_the_selected_channel_and_refuses_a_second_time(window, log_files, tmp_path, monkeypatch):  # noqa: F811
+    other = _second_dbc(log_files, tmp_path)
+    window.dbc_assignments = [(str(log_files[1]), 2)]
+    _load(window, log_files[0])
+    _settled(window)
+    _node(window, "CAN 2").setSelected(True)
+    _answer_files(monkeypatch, other)
+    window.dbc_panel.add_button.click()
+    assert window.dbc_assignments == [(str(log_files[1]), 2), (str(other), 2)]
+    _node(window, "CAN 2").setSelected(True)
+    _answer_files(monkeypatch, other)
+    window.dbc_panel.add_button.click()
+    assert len(window.dbc_assignments) == 2
+    assert window.status_label.text() == "other.dbc is already assigned to CAN 2."
+    stored = json.loads(window._settings.value("logview/dbc_assignments"))
+    assert stored == [[str(log_files[1]), 2], [str(other), 2]]
+
+
+def test_assigning_a_file_to_a_channel_decodes_only_that_channel(window, log_files):  # noqa: F811
+    window.dbc_assignments = [(str(log_files[1]), 0)]
+    _load(window, log_files[0])
+    _settled(window)
+    top = window.model.rowCount()
+    window.assign_dbc((str(log_files[1]), 0), 2)
+    _settled(window)
+    assert window.dbc_assignments == [(str(log_files[1]), 2)]
+    assert _nodes(window)["CAN 2"] == ["engine.dbc"]
+    assert window.model.rowCount() == top  # the rows stay; what decodes changes with the channel
+
+
+def test_assign_to_channel_keeps_the_place_and_a_drop_does_the_same(window, log_files, tmp_path, monkeypatch):  # noqa: F811
+    other = _second_dbc(log_files, tmp_path)
+    window.dbc_assignments = [(str(log_files[1]), 0), (str(other), 0)]
+    _load(window, log_files[0])
+    _settled(window)
+    window.dbc_panel.tree.setCurrentItem(_node(window, "All channels").child(1))
+
+    class Menu(QMenu):
+        def exec(self, *_args):
+            assign = next(action for action in self.actions() if action.menu() is not None)
+            return next(action for action in assign.menu().actions() if action.text() == "CAN 1")
+
+    from can_toolbox.ui.logview import dbc_panel as module
+
+    monkeypatch.setattr(module, "QMenu", Menu)
+    window.dbc_panel._show_menu(window.dbc_panel.tree.rect().center())
+    assert window.dbc_assignments == [(str(log_files[1]), 0), (str(other), 1)]
+    # dragging the first file onto CAN 1 (the tree's drop event emits this)
+    window.dbc_panel.tree.dropped.emit([(str(log_files[1]), 0)], 1)
+    assert window.dbc_assignments == [(str(log_files[1]), 1), (str(other), 1)]
+
+
+def test_a_missing_dbc_is_grey_and_can_be_located_or_removed(window, log_files, tmp_path, monkeypatch):  # noqa: F811
+    from can_toolbox.ui import theme as app_theme
+
+    gone = str(tmp_path / "nowhere" / "x.dbc")
+    window.dbc_assignments = [(str(log_files[1]), 0), (gone, 1)]
+    child = _node(window, "CAN 1").child(0)
+    assert "(Not found)" in child.text(1) and not window.missing_button.isHidden()
+    assert child.foreground(0).color().name() == app_theme.manager.theme.disabled_text
+    assert "Not found" not in _node(window, "All channels").child(0).text(1)
+    other = _second_dbc(log_files, tmp_path)
+    _answer_file(monkeypatch, other)
+    window.dbc_panel.locate_requested.emit((gone, 1))
+    assert window.dbc_assignments[1] == (str(other), 1) and window.missing_button.isHidden()
+    window.dbc_assignments = [(str(log_files[1]), 0), (gone, 1)]
+    window.dbc_panel.tree.setCurrentItem(_node(window, "CAN 1").child(0))
+    QTest.keyClick(window.dbc_panel.tree, Qt.Key.Key_Delete)
+    assert window.dbc_assignments == [(str(log_files[1]), 0)] and window.missing_button.isHidden()
+    window.dbc_assignments = [(gone, 3)]
+    window.dbc_panel.tree.setCurrentItem(_node(window, "CAN 3").child(0))
+    window.dbc_panel.remove_button.click()
+    assert window.dbc_assignments == [] and window.missing_button.isHidden()
+
+
+def test_a_channel_beyond_the_choices_is_shown_and_saved_back_as_it_was(window, log_files, tmp_path):  # noqa: F811
+    window.dbc_assignments = [(str(log_files[1]), 40)]
+    assert _nodes(window) == {"All channels": [], "CAN 40": ["engine.dbc"]}
+    path = tmp_path / "far.cantoolbox.json"
+    window.save_workspace(path)
+    assert json.loads(path.read_text(encoding="utf-8"))["dbcs"][0]["channel"] == 40
+
+
+def test_a_workspace_round_trips_and_the_tree_locks_while_a_log_is_read(window, log_files, tmp_path):  # noqa: F811
+    other = _second_dbc(log_files, tmp_path)
+    window.dbc_assignments = [(str(log_files[1]), 0), (str(other), 2)]
+    _load(window, log_files[0])
+    _settled(window)
+    path = tmp_path / "round.cantoolbox.json"
+    window.save_workspace(path)
+    window._reset_workspace()
+    assert window.dbc_assignments == []
+    window.open_workspace(path)
+    _settled(window)
+    assert window.dbc_assignments == [(str(log_files[1]), 0), (str(other), 2)]
+    window.dbc_panel.set_editable(False)
+    assert not window.dbc_panel.add_button.isEnabled() and not window.dbc_panel.tree.isEnabled()
+    window.dbc_panel.set_editable(True)
+    assert window.dbc_panel.add_button.isEnabled()

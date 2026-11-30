@@ -6,7 +6,6 @@ import math
 from pathlib import Path
 
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -25,8 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from can_toolbox.canlog.timespec import NoStartTimeError, TimeFormatError, parse_time
-from can_toolbox.ui import theme as app_theme
-from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, dialog_buttons
+from can_toolbox.ui.widgets import TextBinder
 
 LOG_FILTER = (
     "CAN logs (*.blf *.asc *.mf4 *.trc *.log *.csv);;BLF (*.blf);;ASC (*.asc);;MDF4 (*.mf4);;"
@@ -34,7 +32,6 @@ LOG_FILTER = (
 )
 LOG_SUFFIXES = (".blf", ".asc", ".mf4", ".trc", ".log", ".csv")
 WORKSPACE_FILTER = "CAN Toolbox workspace (*.cantoolbox.json)"
-MAX_CHANNEL_CHOICES = 16
 # Adding more logs than this, or more data, asks for a second look: every log is read into memory.
 FOLDER_WARN_FILES = 20
 FOLDER_WARN_BYTES = 1 << 30
@@ -159,89 +156,6 @@ class AddFolderDialog(QDialog):
                     self.error_label.setText("\n".join(self._tr("Could not read {error}", error=error)
                                                        for error in listing.errors[:5]))
         self.ok_button.setEnabled(bool(self._files))
-
-
-class DbcDialog(QDialog):
-    """Assign DBC files to bus channels."""
-
-    def __init__(self, parent, assignments: list[tuple[str, int]], binder: TextBinder, start_dir: str) -> None:
-        super().__init__(parent)
-        self._tr = binder.tr
-        self._start_dir = start_dir
-        self.setWindowTitle(self._tr("DBC Databases"))
-        self.resize(640, 320)
-        layout = QVBoxLayout(self)
-        hint = QLabel(self._tr("A DBC assigned to a channel wins over one assigned to all channels."))
-        hint.setObjectName("hintLabel")
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        # The file name is what tells DBCs apart; the folder comes last, in grey.
-        self.table = QTableWidget(0, 3)
-        self.table.setHorizontalHeaderLabels([self._tr("DBC file"), self._tr("Channel"), self._tr("Folder")])
-        header = self.table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
-        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table.verticalHeader().hide()
-        layout.addWidget(self.table)
-        row = QHBoxLayout()
-        self.add_button = QPushButton(self._tr("Add…"))
-        self.remove_button = QPushButton(self._tr("Remove"))
-        row.addWidget(self.add_button)
-        row.addWidget(self.remove_button)
-        row.addStretch()
-        layout.addLayout(row)
-        buttons = dialog_buttons(binder.language, QDialogButtonBox.StandardButton.Save,
-                                 QDialogButtonBox.StandardButton.Cancel)
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        self.add_button.clicked.connect(self._add)
-        self.remove_button.clicked.connect(self._remove)
-        for path, channel in assignments:
-            self.add_row(path, channel)
-
-    def add_row(self, path: str, channel: int = 0) -> None:
-        row = self.table.rowCount()
-        self.table.insertRow(row)
-        item = QTableWidgetItem(Path(path).name)
-        item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEditable)
-        item.setToolTip(path)
-        item.setData(Qt.ItemDataRole.UserRole, path)
-        self.table.setItem(row, 0, item)
-        folder = QTableWidgetItem(str(Path(path).parent))
-        folder.setFlags(folder.flags() & ~Qt.ItemFlag.ItemIsEditable)
-        folder.setToolTip(path)
-        if not Path(path).is_file():
-            # A DBC that is not there stays in the list (the workspace keeps it) but says so.
-            error = QColor(app_theme.current_theme().error)
-            item.setForeground(error)
-            folder.setForeground(error)
-            folder.setText(f"{Path(path).parent}  ({self._tr('Not found')})")
-        self.table.setItem(row, 2, folder)
-        combo = NoWheelComboBox()
-        combo.addItem(self._tr("All channels"), 0)
-        for number in range(1, MAX_CHANNEL_CHOICES + 1):
-            combo.addItem(f"CAN {number}", number)
-        combo.setCurrentIndex(max(combo.findData(channel), 0))
-        self.table.setCellWidget(row, 1, combo)
-
-    def _add(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, self._tr("Add DBC files"), self._start_dir, "DBC (*.dbc)")
-        for path in paths:
-            self.add_row(path)
-
-    def _remove(self) -> None:
-        for row in sorted({index.row() for index in self.table.selectedIndexes()}, reverse=True):
-            self.table.removeRow(row)
-
-    def assignments(self) -> list[tuple[str, int]]:
-        return [
-            (str(self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)),
-             int(self.table.cellWidget(row, 1).currentData()))
-            for row in range(self.table.rowCount())
-        ]
 
 
 class YRangeDialog(QDialog):

@@ -33,13 +33,13 @@ from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
 from can_toolbox.ui.logview.condition_control import ConditionController
+from can_toolbox.ui.logview.dbc_panel import DbcPanel
 from can_toolbox.ui.logview.dbc_set import DbcSet
 from can_toolbox.ui.logview.detail_panel import DetailPanel
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
     LOG_SUFFIXES,
     WORKSPACE_FILTER,
-    DbcDialog,
     GoToTimeDialog,
     MissingFilesDialog,
 )
@@ -219,6 +219,8 @@ class LogViewerWindow(QMainWindow):
         self.model.set_time_digits(time_digits(self._settings))
         self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
+        self.dbc_panel = DbcPanel(self.dbcs, self.logs, self._binder)
+        self.dbc_panel.open_channels = lambda: {channel for entry in self.logs for channel in entry.channels()}
         self.markers_panel = MarkersPanel(self._binder)
         self.pins: list[EventKey] = []
         self.reference: EventKey | None = None
@@ -470,6 +472,8 @@ class LogViewerWindow(QMainWindow):
                                     Qt.DockWidgetArea.BottomDockWidgetArea, "logsDock")
         self.markers_dock = self._dock("Markers", self.markers_panel,
                                        Qt.DockWidgetArea.BottomDockWidgetArea, "markersDock")
+        self.dbc_dock = self._dock("DBC Files", self.dbc_panel,
+                                   Qt.DockWidgetArea.BottomDockWidgetArea, "dbcDock")
         # Statistics: the messages of the log, and the channels with their estimated bus load.
         self.statistics_tabs = QTabWidget()
         self.statistics_tabs.addTab(self.statistics, "")
@@ -484,7 +488,9 @@ class LogViewerWindow(QMainWindow):
         # Logs shares the trace's corner as a tab, the way a second trace would.
         self.tabifyDockWidget(self.trace_dock, self.logs_dock)
         self.tabifyDockWidget(self.logs_dock, self.markers_dock)
+        self.tabifyDockWidget(self.markers_dock, self.dbc_dock)
         self.markers_dock.hide()
+        self.dbc_dock.hide()
         self.trace_dock.raise_()
         # A minimal first screen: toolbar, Graphics and Trace. Everything else is
         # one click away in View, or from the trace's own context menu.
@@ -560,7 +566,7 @@ class LogViewerWindow(QMainWindow):
         self.view_menu = self.menuBar().addMenu("")
         self._binder.bind(self.view_menu.setTitle, "View")
         for dock, key in ((self.trace_dock, "Trace"), (self.logs_dock, "Logs"),
-                          (self.markers_dock, "Markers"),
+                          (self.markers_dock, "Markers"), (self.dbc_dock, "DBC Files"),
                           (self.statistics_dock, "Statistics"), (self.info_dock, "Log Info")):
             action = dock.toggleViewAction()
             self._binder.bind(action.setText, key)
@@ -653,7 +659,7 @@ class LogViewerWindow(QMainWindow):
     def _wire_events(self) -> None:
         self.open_action.triggered.connect(self._choose_log)
         self.reload_action.triggered.connect(self._reload_shown)
-        self.dbc_action.triggered.connect(self._edit_dbcs)
+        self.dbc_action.triggered.connect(partial(self.show_dbc_panel, "dbc"))
         self.dbcs.changed.connect(self._dbcs_changed)
         self.export_action.triggered.connect(self._export)
         self.export_selection_action.triggered.connect(self.export_selection)
@@ -694,6 +700,10 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.reload_requested.connect(self.reload_log)
         self.logs_panel.mapping_requested.connect(self.set_source_mapping)
         self.logs_panel.close_requested.connect(self.close_logs)
+        self.dbc_panel.add_requested.connect(self._add_dbc_dialog)
+        self.dbc_panel.remove_requested.connect(self.remove_dbcs)
+        self.dbc_panel.assign_requested.connect(self.assign_dbc)
+        self.dbc_panel.locate_requested.connect(self._locate_dbc_dialog)
         self.logs_panel.locate_requested.connect(self._locate_dialog)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
         self.trace.selectionModel().currentRowChanged.connect(self._trace_moved)
@@ -961,6 +971,7 @@ class LogViewerWindow(QMainWindow):
         self.pages.retitle()
         self.signal_browser.update_language()
         self.markers_panel.update_language()
+        self.dbc_panel.update_language()
         self.marker_control.set_markers(self.marker_control.markers)
         key, parameters = self._status
         self._set_status(key, **parameters)
@@ -1137,6 +1148,7 @@ class LogViewerWindow(QMainWindow):
         self.open_action.setEnabled(not busy)
         self.reload_action.setEnabled(not busy and bool(self.log_path) and Path(self.log_path).is_file())
         self.dbc_action.setEnabled(not working)
+        self.dbc_panel.set_editable(not working)
         self.channel_mapping_action.setEnabled(not busy)
         self.bitrates_action.setEnabled(loaded and not busy)
         self.export_action.setEnabled(loaded and not busy)
@@ -2558,16 +2570,35 @@ class LogViewerWindow(QMainWindow):
                          f"{len(source.log.frames):,} {self._tr('frames')}, {when}")
         return lines
 
-    def _edit_dbcs(self) -> None:
-        start = str(Path(self.dbc_assignments[-1][0]).parent) if self.dbc_assignments else ""
-        dialog = DbcDialog(self, self.dbc_assignments, self._binder, start)
-        try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            self.dbc_assignments = dialog.assignments()
-        finally:
-            dialog.deleteLater()
-        self.apply_databases()
+    def show_dbc_panel(self, section: str = "dbc") -> None:
+        """Show the DBC Files dock and put the focus on its DBC tree (``"dbc"``) or its mapping sets (``"mapping"``)."""
+        self.dbc_dock.show()
+        self.dbc_dock.raise_()
+        target = self.dbc_panel.tree if section == "dbc" else self.dbc_panel.mapping_focus()
+        target.setFocus()
+
+    def _dbc_start_dir(self) -> str:
+        return str(Path(self.dbcs.assignments[-1][0]).parent) if self.dbcs.assignments else ""
+
+    def _add_dbc_dialog(self, channel: int) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        if self.is_busy() and not self.is_online():
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, self._tr("Add DBC files"), self._dbc_start_dir(), "DBC (*.dbc)")
+        if paths:
+            self.add_dbcs(paths, channel)
+
+    def _locate_dbc_dialog(self, item) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        if self.is_busy() and not self.is_online():
+            return
+        parent = Path(item[0]).parent
+        path, _ = QFileDialog.getOpenFileName(self, self._tr("Locate {name}", name=Path(item[0]).name),
+                                              str(parent) if parent.is_dir() else "", "DBC (*.dbc)")
+        if path:
+            self.locate_dbc(item, str(Path(path)))
 
     def apply_databases(self) -> None:
         """Give every open log the current DBC set and redraw what is on screen."""
