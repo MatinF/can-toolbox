@@ -269,7 +269,8 @@ menu trace chỉ export các frame đang chọn.
 File BLF giữ frame CAN và CAN FD, error frame, channel, hướng và thời gian nanosecond; marker,
 ghi chú và đối tượng không phải CAN không được chép, **Thông tin log** nêu tên chúng. ASC giữ
 mốc bắt đầu đến mili giây và không lưu ID hay dữ liệu của error frame. Signal giữ timestamp CAN;
-không có gì bị resample. Simulink Dataset cần MATLAB; các định dạng khác thì không.
+không có gì bị resample. Simulink Dataset cần MATLAB; các định dạng khác thì không. Nội dung của nó và cách đưa vào model
+nằm trong [hướng dẫn Simulink Dataset](https://github.com/longvo92/can-toolbox/blob/main/docs/simulink-dataset.md) (tiếng Anh).
 
 ### File mapping
 
@@ -352,7 +353,7 @@ Message chuyển sang DBC khác hoặc signal chuyển sang message khác hiện
 | Ctrl+. / Ctrl+, | Một cursor / hai cursor |
 | ← / → | Đưa cursor 1 từng sample |
 | M, Alt+← / Alt+→ | Thêm marker; marker trước / sau |
-| Esc | Bỏ frame tham chiếu |
+| F9 / Esc, Shift+F9 | Bắt đầu / dừng measurement (trong trace, Esc bỏ frame tham chiếu trước) |
 
 ## Tài liệu thêm
 

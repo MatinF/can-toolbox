@@ -2,8 +2,8 @@
 
 CAN Toolbox opens on the **Log Viewer**: a trace of your CAN log, a graph of its signals and
 the panels around them. Everything about a log is in the **File**, **View** and **Measurement**
-menus, and **Tools → Export…** writes the result. **Tools → DBC Compare…** opens the DBC comparison in its own window, and **Settings →
-Settings…** holds the language, the theme (follow Windows, Light or Dark), the graph line and
+menus, and **Tools → Export…** writes the result. **Tools → DBC Compare…** opens the DBC comparison
+in its own window, and **Settings → Settings…** holds the language, the theme (follow Windows, Light or Dark), the graph line and
 cursor widths and the MATLAB executable.
 
 ## Quick start
@@ -186,8 +186,8 @@ export. With one ticked source nothing differs from opening that log alone.
   dropping a folder) adds every log in a folder, optionally with subfolders, ordered by start
   time, and warns before reading a lot of data (more than 20 files or 1 GB).
 - Double-click a row, or use **Enable only this**, to look at one log alone. The row menu also
-  has **Enable All**, **Disable**, **Export…**, **Reload** and **Close**. A log that is not found says **Remove** instead, and Delete does the same
-  as either.
+  has **Enable All**, **Disable**, **Export…**, **Reload** and **Close**. A log that is not found says **Remove** instead; Delete does the same as
+  either.
 - **Merge by Date/Time** (default) puts every log at its own start time, so a gap between files
   stays a gap. **Merge by Time Stamp Only** starts every log at 0 and lays the runs over each
   other. A log without an absolute start time (candump or CSV without a date) is left out of a
@@ -201,14 +201,15 @@ export. With one ticked source nothing differs from opening that log alone.
 **Measurement → Channel Mapping…** opens the **Channel Mapping** section of the **DBC Files** panel,
 which keeps named sets of channel pairs (CAN 1 shown as CAN 3). Make a set with **New**, add rows
 and edit their channels, or type `1=3, 2=4` and press **Apply**; every change applies to the open
-logs at once. A channel the set does not list keeps its number. Pick a set per log in the **Channel Mapping** column of the
-Logs tab. The trace, graph, statistics, DBC channel assignments and Export all use the new
-numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1.
+logs at once. A channel the set does not list keeps its number. Pick a set per log in the
+**Channel Mapping** column of the Logs tab. The trace, graph, statistics, DBC channel assignments
+and Export all use the new numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1.
 
 ## Setting up CAN interface channels
 
 **Measurement → Hardware Configuration…** says which channel of a CAN interface (Vector or PEAK
-PCAN) is shown as which **CAN n**. It listens only while **Listen only** is ticked (the default); without it the interface acknowledges frames like any other node.
+PCAN) is shown as which **CAN n**. It listens only while **Listen only** is ticked (the default);
+without it the interface acknowledges frames like any other node.
 
 - **Scan** asks the installed drivers for their channels; double-click one to add it as a row. A
   missing driver is named in the text under the list (install the Vector Driver Setup or the PEAK
@@ -278,7 +279,9 @@ menu exports only the selected frames.
 A BLF cut keeps CAN and CAN FD frames, error frames, channels, direction and nanosecond times;
 markers, comments and non-CAN objects are not copied, and **Log Info** names them. ASC keeps its
 start time to the millisecond and stores no ID or data for error frames. Signals keep their CAN
-timestamps; nothing is resampled. A Simulink Dataset needs MATLAB; everything else does not.
+timestamps; nothing is resampled. A Simulink Dataset needs MATLAB; everything else does not. What
+it contains and how to feed it to a model is in the
+[Simulink Dataset guide](https://github.com/longvo92/can-toolbox/blob/main/docs/simulink-dataset.md).
 
 ### Mapping files
 
@@ -364,7 +367,7 @@ Added/Removed.
 | Ctrl+. / Ctrl+, | One cursor / two cursors |
 | ← / → | Step cursor 1 one sample |
 | M, Alt+← / Alt+→ | Add a marker; previous / next marker |
-| Esc | Clear the reference frame |
+| F9 / Esc, Shift+F9 | Start / stop a measurement (in the trace, Esc clears a reference frame first) |
 
 ## More documentation
 

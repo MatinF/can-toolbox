@@ -78,7 +78,7 @@ py -m venv .venv
 ## Documentation
 
 - [User Guide](resources/help/user_guide.md) · [Hướng dẫn tiếng Việt](resources/help/user_guide_vi.md)
-- [Migrating from 1.0](docs/migration-2.0.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md)
+- [Migrating from 1.0](docs/migration-2.0.md) · [Simulink Dataset export](docs/simulink-dataset.md) · [Architecture](docs/architecture.md) · [Changelog](CHANGELOG.md)
 
 Only need DBC comparison? [dbc-compare-tool](https://github.com/longvo92/dbc-compare-tool) is the smaller app with the same engine and report; this repository vendors its code.
 

@@ -12,6 +12,7 @@ for the procedure.
 
 ### Added
 
+- **Simulink Dataset guide.** `docs/simulink-dataset.md` explains what the Dataset file holds, what MATLAB it needs and how to load it in Simulink; the User Guide links to it.
 - **DBC Files panel.** **File → DBC Files…** opens a dock that lists the DBC files under the channel each one decodes. Add files to a channel, move one by drag and drop or **Assign to Channel**, remove with **Remove** or Delete, and **Locate…** a file that is not found (it is grey). It replaces the DBC Databases dialog.
 
 ### Fixed
