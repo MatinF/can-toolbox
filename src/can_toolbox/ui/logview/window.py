@@ -1153,7 +1153,7 @@ class LogViewerWindow(QMainWindow):
             action.setEnabled(loaded and not working)
         self.start_action.setEnabled(not busy)
         self.stop_action.setEnabled(online)
-        for action in (self.add_logs_action, self.add_folder_action, self.merge_date_time_action,
+        for action in (self.hardware_action, self.add_logs_action, self.add_folder_action, self.merge_date_time_action,
                        self.merge_timestamp_action, self.expand_all_action, self.collapse_all_action):
             action.setEnabled(not online)
 

@@ -207,6 +207,21 @@ các frame ghi trên CAN 1.
 - Mọi dòng phải cùng một loại interface: đừng trộn Vector và PCAN.
 - Lỗi trong bảng được liệt kê ở cuối và **OK** bị khóa cho đến khi hết lỗi.
 
+## Đo trực tiếp
+
+Sau khi thiết lập phần cứng, **Measurement → Bắt đầu measurement** (F9) mở các interface; trace, graph và
+statistics được điền dần khi frame đến. **Dừng measurement** (Esc hoặc Shift+F9) kết thúc và mở capture đã
+hoàn tất như một log bình thường, nên mọi thao tác ở trên đều dùng được. File là BLF tên
+`capture_<ngày>_<giờ>.blf` trong **Thư mục capture** của hộp thoại phần cứng (mặc định
+`Documents\CAN Toolbox\Captures`); đóng cửa sổ khi đang đo cũng kết thúc capture.
+
+- **Theo dõi** (End) giữ frame mới nhất trong khung nhìn; cuộn lên thì thoát chế độ này, cuộn xuống cuối
+  thì bật lại.
+- Thanh trạng thái hiển thị thời gian đã đo, số frame và tải của từng channel.
+- Vẽ signal như khi mở log; graph hiển thị hai phút gần nhất.
+- Mở, thêm hoặc đóng log, Channel Mapping, Export và workspace phải chờ **Dừng**. Điều kiện signal áp dụng
+  cho capture sau khi nó được mở.
+
 ## Workspace
 
 Workspace là một file `.cantoolbox.json` ghi nhớ phiên làm việc: log, phần gán DBC, thiết lập

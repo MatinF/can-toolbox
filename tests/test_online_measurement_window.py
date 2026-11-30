@@ -44,7 +44,9 @@ def online(app, settings, legacy, tmp_path, monkeypatch):
     if window.is_online():
         window.stop_measurement()
     wait_until(lambda: not window.is_busy())
+    window.wait_for_workers()
     window.close()
+    window.deleteLater()
 
 
 def _send(sender, count: int, arbitration_id: int = 0x100, start: int = 0) -> None:
@@ -66,7 +68,7 @@ def test_start_shows_frames_as_they_arrive_and_stop_opens_the_capture(online):
     window.filters.mode_input.setCurrentIndex(0)  # chronological
     window.start_measurement()
     assert window.is_online() and window.is_busy() and window.stop_action.isEnabled()
-    assert not window.start_action.isEnabled() and window.filters.follow_button.isVisible()
+    assert not window.start_action.isEnabled() and not window.filters.follow_button.isHidden()
     _send(sender, 50)
     _pump(window, lambda: window.model.top_count() == 50)
     _send(sender, 25, 0x200)
@@ -79,7 +81,7 @@ def test_start_shows_frames_as_they_arrive_and_stop_opens_the_capture(online):
     assert len(files) == 1
     assert len(window.logs) == 1 and Path(window.logs.entries[0].path) == files[0]
     assert len(window.view.frames) == 75 and window.model.top_count() == 75
-    assert not window.filters.follow_button.isVisible()
+    assert window.filters.follow_button.isHidden()
 
 
 def test_fixed_position_shows_one_row_per_message(online):
@@ -122,18 +124,22 @@ def test_scrolling_up_leaves_follow_and_the_button_takes_it_up_again(online):
     window.stop_measurement()
 
 
-def test_closing_the_window_while_measuring_finishes_the_file(online):
+def test_closing_the_window_while_measuring_finishes_the_file(online, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *args, **kwargs: asked.append(args[2]) or QMessageBox.StandardButton.Yes)
     window, sender, tmp_path = online
     window.start_measurement()
     _send(sender, 20)
     _pump(window, lambda: len(window.view.frames) == 20)
     window.close()
-    assert not window.is_online()
+    assert asked and not window.is_online()
     files = list((tmp_path / "captures").glob("capture_*.blf"))
     assert len(files) == 1 and not list((tmp_path / "captures").glob("*.tmp"))
-    from can_toolbox.canlog.reader import read_log
+    from can_toolbox.canlog.reader import open_log
 
-    assert len(read_log(files[0]).frames) == 20
+    assert len(open_log(files[0]).frames) == 20
 
 
 def test_a_signal_added_while_measuring_is_drawn_from_the_window(online):

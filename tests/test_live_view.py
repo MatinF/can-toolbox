@@ -262,3 +262,29 @@ def test_decode_window_costs_the_window_not_the_capture(tmp_path):
     started = time.perf_counter()
     decode_window(live, [ref], end - 50_000_000, end)
     assert time.perf_counter() - started < 0.05
+
+
+def test_channel_statistics_of_a_growing_view_match_the_finished_log(mixed, database):
+    from can_toolbox.canlog.bitrate import Bitrate
+    from can_toolbox.canlog.busstats import channel_statistics
+    from can_toolbox.canlog.live_signals import live_channel_statistics
+
+    channels = np.unique(mixed.channel).tolist()
+    bitrates = {channel: Bitrate(500_000, 2_000_000) for channel in channels if channel}
+    live, _ = _live(mixed, database)
+    expected = {row.channel: row for row in channel_statistics(LogView(_Log(mixed), database), bitrates)}
+    rows = live_channel_statistics(live, bitrates, {1: 42.0})
+    assert [row.channel for row in rows] == sorted(expected)
+    for row in rows:
+        want = expected[row.channel]
+        assert (row.frames, row.error_frames, row.remote_frames, row.fd_frames, row.brs_frames) == (
+            want.frames, want.error_frames, want.remote_frames, want.fd_frames, want.brs_frames)
+        assert row.first_s == pytest.approx(want.first_s) and row.last_s == pytest.approx(want.last_s)
+        assert row.note == want.note
+        if want.load_avg is None:
+            assert row.load_avg is None
+        else:
+            assert row.load_avg == pytest.approx(want.load_avg, rel=1e-9)
+        assert row.rate_avg == pytest.approx(want.rate_avg) if want.rate_avg else row.rate_avg is None
+    assert next(row for row in rows if row.channel == 1).load_max == 42.0
+    assert all(row.load_max is None for row in rows if row.channel != 1)

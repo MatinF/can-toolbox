@@ -234,7 +234,6 @@ class OnlineMeasurement(QObject):
 
     def _statistics(self) -> None:
         window = self.window
-        view = self.view
         self._loads = self._measure_loads()
         for channel, load in self._loads.items():
             self._peaks[channel] = max(self._peaks.get(channel, 0.0), load)

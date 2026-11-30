@@ -20,7 +20,7 @@ import numpy as np
 
 from can_toolbox.canlog.busstats import slice_bits
 from can_toolbox.canlog.decode import keys_of
-from can_toolbox.canlog.table import FrameTable
+from can_toolbox.canlog.table import FLAG_BRS, FLAG_ERROR, FLAG_FD, FLAG_REMOTE, FrameTable
 from can_toolbox.canlog.view import FrameFilter, LogView, MessageStats, _pair_keys, _split_pair
 
 
@@ -72,6 +72,8 @@ class LiveView(LogView):
         self._latest: dict[int, int] = {}
         self._latest_time: dict[int, int] = {}
         self.channel_bits: dict[int, tuple[int, int]] = {}
+        # channel -> [frames, errors, remote, fd, brs, first_ns, last_ns], counted as the frames arrive
+        self.channel_counts: dict[int, list[int]] = {}
 
     # -- growing
 
@@ -144,6 +146,16 @@ class LiveView(LogView):
             before = self.channel_bits.get(channel, (0, 0))
             self.channel_bits[channel] = (before[0] + int(nominal[here].sum(dtype=np.int64)),
                                           before[1] + int(fast[here].sum(dtype=np.int64)))
+            flags = frames.flags[start:end][here]
+            times = frames.time_ns[start:end][here]
+            counts = self.channel_counts.setdefault(channel, [0, 0, 0, 0, 0, int(times.min()), int(times.max())])
+            counts[0] += len(flags)
+            counts[1] += int(np.count_nonzero(flags & FLAG_ERROR))
+            counts[2] += int(np.count_nonzero(flags & FLAG_REMOTE))
+            counts[3] += int(np.count_nonzero(flags & FLAG_FD))
+            counts[4] += int(np.count_nonzero(flags & FLAG_BRS))
+            counts[5] = min(counts[5], int(times.min()))
+            counts[6] = max(counts[6], int(times.max()))
 
     def _add_latest(self, rows: np.ndarray) -> None:
         """The newest kept frame (by time stamp, a tie goes to the later arrival) of every channel and ID, error

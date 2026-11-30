@@ -215,6 +215,21 @@ PCAN) is shown as which **CAN n**. It listens only while **Listen only** is tick
 - All rows must use the same kind of interface: do not mix Vector and PCAN.
 - Problems in the table are listed at the bottom and **OK** stays disabled until there are none.
 
+## Measuring live
+
+After the hardware is set up, **Measurement → Start Measurement** (F9) opens the interfaces and the
+trace, graph and statistics fill as frames arrive. **Stop Measurement** (Esc or Shift+F9) ends it and
+opens the finished capture as an ordinary log, so everything above works on it. The file is a BLF named
+`capture_<date>_<time>.blf` in the **Capture folder** of the hardware dialog (default
+`Documents\CAN Toolbox\Captures`); closing the window while measuring also finishes it.
+
+- **Follow** (End) keeps the newest frame in view; scrolling up leaves it, scrolling to the bottom takes
+  it up again.
+- The status bar shows the elapsed time, the frame count and the load of each channel.
+- Plot signals as you would from a log; the graph shows the newest two minutes.
+- Opening, adding or closing logs, Channel Mapping, Export and workspaces wait for **Stop**. Signal
+  conditions apply to the capture once it is open.
+
 ## Workspaces
 
 A workspace is one `.cantoolbox.json` file that remembers your session: the logs, DBC

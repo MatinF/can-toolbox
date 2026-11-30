@@ -70,3 +70,41 @@ class LiveSignalSource(SignalSource):
         if ref not in found:
             raise KeyError(f"No DBC message {ref.message} for ID key {ref.key:#x} on CAN {ref.channel}")
         return found[ref]
+
+
+def live_channel_statistics(view, bitrates: dict, peaks: dict[int, float] | None = None) -> list:
+    """Per-channel statistics of a running capture, from the counters :class:`LiveView` keeps as frames arrive (no
+    pass over the capture). Same rows as :func:`busstats.channel_statistics`, with two differences a live run needs:
+    ``rate_max`` is the newest second's frame count, and ``load_max`` is the highest load the status line has seen
+    (``peaks``, percent per channel)."""
+    from can_toolbox.canlog.busstats import RATE_WINDOW_NS, ChannelStats
+
+    peaks = peaks or {}
+    frames = view.frames
+    times = frames.time_ns
+    origin = view.origin_ns
+    newest = int(times.max()) if len(times) else 0
+    recent_start = int(np.searchsorted(view.order_times, newest - RATE_WINDOW_NS, side="left")) if len(times) else 0
+    recent = frames.channel[view.order[recent_start:]] if len(times) else np.zeros(0, np.int64)
+    rows = []
+    for channel in sorted(view.channel_counts):
+        count, errors, remote, fd, brs, first, last = view.channel_counts[channel]
+        span = last - first
+        bitrate = bitrates.get(channel)
+        nominal_bits, fast_bits = view.channel_bits.get(channel, (0, 0))
+        load_avg = None
+        note = ""
+        if bitrate is None:
+            note = "no bitrate"
+        elif fast_bits and not bitrate.data:
+            note = "no data bitrate for CAN FD BRS frames"
+        elif span > 0:
+            seconds = nominal_bits / bitrate.nominal + (fast_bits / bitrate.data if fast_bits else 0.0)
+            load_avg = seconds / (span / 1e9) * 100.0
+        rows.append(ChannelStats(
+            channel=int(channel), frames=count, error_frames=errors, remote_frames=remote, fd_frames=fd,
+            brs_frames=brs, first_s=(first - origin) / 1e9, last_s=(last - origin) / 1e9,
+            rate_avg=count / (span / 1e9) if count >= 2 and span > 0 else None,
+            rate_max=int(np.count_nonzero(recent == channel)), load_avg=load_avg,
+            load_max=peaks.get(channel) if bitrate is not None and not note else None, bitrate=bitrate, note=note))
+    return rows
