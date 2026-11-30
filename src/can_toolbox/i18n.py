@@ -92,6 +92,7 @@ SHELL_VI = {
     "Open": "Mở",
     "Skip": "Bỏ qua",
     "Removed": "Đã xóa",
+    "Removed {name}": "Đã xóa {name}",
     "DBC": "DBC",
     "Log": "Log",
     "Missing files: {count}": "Thiếu file: {count}",

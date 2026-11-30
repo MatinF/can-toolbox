@@ -162,6 +162,8 @@ class LogViewerWindow(QMainWindow):
         self._add_also: set[str] = set()
         # Missing logs being pointed at a file: ``{new path: MissingSource}`` until that file is read.
         self._locating: dict[str, MissingSource] = {}
+        # Locate reads already running whose missing log was removed meanwhile: their result is thrown away.
+        self._dropped_locates: set[str] = set()
         # The merged view is built on the one worker, after loads; a change asks for another build and
         # a result older than the last request is dropped.
         self._build_pending = False
@@ -2057,7 +2059,20 @@ class LogViewerWindow(QMainWindow):
             self._snapshot_graph_state()
             self._request_build()
 
+    def _discard_dropped_locate(self) -> bool:
+        """True when the read that just ended was a Locate whose missing log was removed meanwhile."""
+        if self.log_path not in self._dropped_locates:
+            return False
+        self._dropped_locates.discard(self.log_path)
+        self._requested_mapping.pop(self.log_path, None)
+        self._requested_offset.pop(self.log_path, None)
+        self._add_also.discard(self.log_path)
+        self._set_status("Removed {name}", name=Path(self.log_path).name)
+        return True
+
     def _on_loaded(self, loaded) -> None:
+        if self._discard_dropped_locate():
+            return
         view = loaded.view
         if self.logs.current is not None:
             # The window binds what is on screen again below; it keeps its zoom and
@@ -2080,7 +2095,6 @@ class LogViewerWindow(QMainWindow):
                               enabled=enabled)
         if located is not None:
             self._relocated(located, self.log_path)
-        self._settings.setValue(SETTINGS_PREFIX + "last_logs", json.dumps(self.logs.paths()))
         # A reload of the log already shown changes no current state, so bind again here.
         self._show_current_view()
         if entry.enabled and self.logs.merging:
@@ -2283,6 +2297,9 @@ class LogViewerWindow(QMainWindow):
         self._update_signal_values()
 
     def _on_failed(self, message: str) -> None:
+        if self._discard_dropped_locate():
+            self.logs_panel.refresh()
+            return
         located = self._locating.pop(self.log_path, None)
         if located is not None:
             # Still missing; the error belongs to the file just chosen, not to the stored path.
@@ -2618,14 +2635,27 @@ class LogViewerWindow(QMainWindow):
         else:
             self.reload_log(self.logs.active)
 
+    def _cancel_locates(self, missing: list[MissingSource]) -> None:
+        """Removing a missing log wins over a Locate of it that has not finished: nothing may bring it back."""
+        stored = {str(Path(item.path)) for item in missing}
+        for key, item in list(self._locating.items()):
+            if str(Path(item.path)) not in stored:
+                continue
+            del self._locating[key]
+            if key in self._queue:
+                self._queue.remove(key)
+            elif key == self.log_path and self.is_busy():
+                self._dropped_locates.add(key)
+
     def close_logs(self, entries) -> None:
         """Close logs; the newest of the rest becomes active, or nothing is shown. Missing logs are forgotten."""
         if self._blocked_online():
             return
         entries = list(entries)
-        self.logs.forget_missing([item.path for item in entries if isinstance(item, MissingSource)])
+        gone = [item for item in entries if isinstance(item, MissingSource)]
+        self._cancel_locates(gone)
+        self.logs.forget_missing([item.path for item in gone])
         self.logs.close([item for item in entries if not isinstance(item, MissingSource)])
-        self._settings.setValue(SETTINGS_PREFIX + "last_logs", json.dumps(self.logs.paths()))
         if self.logs.current is None:
             self._show_current_view()
         elif self.logs.merging:

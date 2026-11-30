@@ -43,6 +43,20 @@ def format_moment(entry: LogEntry, ns: int) -> str:
     return f"{ns / 1e9:.3f} s"
 
 
+class _LogsTable(QTableWidget):
+    """The table, with Delete and Backspace as the shortcut of Close / Remove."""
+
+    delete_pressed = Signal()
+
+    def keyPressEvent(self, event) -> None:
+        if (event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace)
+                and self.state() != QAbstractItemView.State.EditingState):
+            self.delete_pressed.emit()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class LogsPanel(QWidget):
     """One row per source. Tick a log to merge it into the measurement; double-click shows it alone."""
 
@@ -67,7 +81,7 @@ class LogsPanel(QWidget):
         # Notes per source about the merged view (overlaps, no start time): ``{entry: [(kind, text)]}``.
         self.notes: Callable[[], dict] = dict
         self._refreshing = False
-        self.table = QTableWidget(0, len(COLUMNS))
+        self.table = _LogsTable(0, len(COLUMNS))
         self.table.verticalHeader().hide()
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -85,6 +99,7 @@ class LogsPanel(QWidget):
         self.table.itemDoubleClicked.connect(self._activate_item)
         self.table.itemChanged.connect(self._item_changed)
         self.table.customContextMenuRequested.connect(self._show_menu)
+        self.table.delete_pressed.connect(self._close_selected)
         logs.changed.connect(self.refresh)
         logs.view_changed.connect(self.refresh)
         app_theme.manager.changed.connect(self._theme_changed)  # a bound method: dropped with the widget
@@ -265,6 +280,12 @@ class LogsPanel(QWidget):
             return
         self.activate_requested.emit(entry)
 
+    def _close_selected(self) -> None:
+        """Close the open logs of the selection and remove its missing ones (the Close / Remove menu item)."""
+        chosen = self.selected_entries() + self.selected_missing()
+        if chosen:
+            self.close_requested.emit(chosen)
+
     def _show_menu(self, point) -> None:
         entries = self.selected_entries()
         missing = self.selected_missing()
@@ -286,7 +307,8 @@ class LogsPanel(QWidget):
         export_action.setEnabled(len(entries) == 1)
         reload_action = menu.addAction(tr("Reload"))
         reload_action.setEnabled(len(entries) == 1)
-        close_action = menu.addAction(tr("Close"))
+        # A log that is not open cannot be closed: for a selection of only those the item says Remove.
+        close_action = menu.addAction(tr("Remove") if missing and not entries else tr("Close"))
         close_action.setEnabled(bool(entries or missing))
 
         chosen = menu.exec(self.table.viewport().mapToGlobal(point))
@@ -305,4 +327,4 @@ class LogsPanel(QWidget):
         elif chosen is reload_action:
             self.reload_requested.emit(entries[0])
         elif chosen is close_action:
-            self.close_requested.emit(entries + missing)
+            self._close_selected()
