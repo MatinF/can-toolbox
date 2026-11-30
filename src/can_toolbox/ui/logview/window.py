@@ -71,7 +71,7 @@ from can_toolbox.ui.logview.trace_layout import MARKER_ROW
 from can_toolbox.ui.theme import icon as themed_icon
 from can_toolbox.ui.theme import manager as theme_manager
 from can_toolbox.ui.tool_windows import ToolWindow
-from can_toolbox.ui.widgets import TextBinder
+from can_toolbox.ui.widgets import TextBinder, add_menu_heading
 
 SETTINGS_PREFIX = "logview/"
 DETAIL_VISIBLE_KEY = "logview/trace/detail_visible"
@@ -268,6 +268,7 @@ class LogViewerWindow(QMainWindow):
         self.quit_action = self._action("Quit", "Ctrl+Q")
         self.channel_mapping_action = self._action("Channel Mapping…")
         self.bitrates_action = self._action("Bitrates…")
+        self.hardware_action = self._action("Hardware Configuration…")
         self.merge_date_time_action = self._action("Merge by Date/Time", checkable=True)
         self.merge_timestamp_action = self._action("Merge by Time Stamp Only", checkable=True)
         self.merge_date_time_action.setChecked(True)
@@ -597,6 +598,8 @@ class LogViewerWindow(QMainWindow):
         self.measurement_menu.addSeparator()
         self.measurement_menu.addAction(self.channel_mapping_action)
         self.measurement_menu.addAction(self.bitrates_action)
+        self.measurement_menu.addSeparator()
+        self.measurement_menu.addAction(self.hardware_action)
 
         # The viewer owns the export actions; the shell appends its own tools (DBC Compare…) to this menu.
         self.tools_menu = self.menuBar().addMenu("")
@@ -616,7 +619,7 @@ class LogViewerWindow(QMainWindow):
             ("data_hex", "Data", (("Hex", True), ("Dec", False))),
             ("symbolic", "Signal values", (("Symbolic", True), ("Numeric", False))),
         ):
-            self._binder.bind(self.display_menu.addSection("").setText, title)
+            self._binder.bind(add_menu_heading(self.display_menu).setText, title)
             group = QActionGroup(self)
             for key, value in choices:
                 action = self._action(key, checkable=True)
@@ -656,6 +659,7 @@ class LogViewerWindow(QMainWindow):
         self.quit_action.triggered.connect(self.close)
         self.channel_mapping_action.triggered.connect(self.edit_channel_mappings)
         self.bitrates_action.triggered.connect(self.edit_bitrates)
+        self.hardware_action.triggered.connect(self.edit_hardware)
         self.cancel_button.clicked.connect(self._cancel_load)
         self.filters.filter_changed.connect(self._apply_filter)
         self.filters.mode_changed.connect(self._apply_filter)
@@ -1646,6 +1650,57 @@ class LogViewerWindow(QMainWindow):
         finally:
             dialog.deleteLater()
         self.set_bitrates(chosen)
+
+    def hardware_config(self):
+        """The CAN interface channels a live capture reads (empty when none is set up or the stored text cannot be
+        read; :meth:`hardware_problem` says which)."""
+        return self._stored_hardware()[0]
+
+    def hardware_problem(self) -> str:
+        """Why the stored hardware configuration cannot be used, or an empty string."""
+        return self._stored_hardware()[1]
+
+    def _stored_hardware(self):
+        from can_toolbox.canlog.live import HardwareConfig
+
+        text = str(self._settings.value("live/hardware", "") or "")
+        if not text:
+            return HardwareConfig(), ""
+        try:
+            return HardwareConfig.from_json(text), ""
+        except ValueError as exc:
+            return HardwareConfig(), str(exc)
+
+    def capture_folder(self) -> str:
+        """Where capture files are written (``live/capture_dir``; Documents/CAN Toolbox/Captures by default)."""
+        stored = str(self._settings.value("live/capture_dir", "") or "")
+        if stored:
+            return stored
+        from PySide6.QtCore import QStandardPaths
+
+        documents = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation)
+        return str(Path(documents) / "CAN Toolbox" / "Captures")
+
+    def set_hardware(self, config, capture_dir: str) -> None:
+        self._settings.setValue("live/hardware", config.to_json())
+        self._settings.setValue("live/capture_dir", capture_dir)
+
+    def edit_hardware(self) -> None:
+        """Measurement → Hardware Configuration…: which interface channel feeds which CAN n of a capture."""
+        from can_toolbox.canlog.live import virtual_bus_enabled
+        from can_toolbox.ui.logview.hardware_dialog import HardwareDialog
+
+        problem = self.hardware_problem()
+        notice = (self._binder.tr("The stored hardware configuration cannot be used ({reason}); OK replaces it.")
+                  .format(reason=problem) if problem else "")
+        dialog = HardwareDialog(self, self._binder, self.hardware_config(), self.capture_folder(),
+                                allow_virtual=virtual_bus_enabled(), notice=notice)
+        try:
+            if dialog.exec() != QDialog.DialogCode.Accepted:
+                return
+            self.set_hardware(dialog.config(), dialog.capture_dir())
+        finally:
+            dialog.deleteLater()
 
     def set_bitrates(self, bitrates: dict[int, Bitrate]) -> None:
         """Replace the bitrates typed by the user (channels not on screen keep theirs)."""

@@ -121,6 +121,17 @@ def dialog_buttons(language: str, *buttons: QDialogButtonBox.StandardButton) -> 
     return box
 
 
+def add_menu_heading(menu, text: str = ""):
+    """A greyed, unselectable entry that names the group of entries below it, after a separator when the menu
+    already has entries. Not ``QMenu.addSection``: the app's menu style draws a section as a bare line, so its
+    text never shows. Returns the action, for a caller that retranslates its text."""
+    if menu.actions():
+        menu.addSeparator()
+    action = menu.addAction(text)
+    action.setEnabled(False)
+    return action
+
+
 class NoWheelComboBox(QComboBox):
     """QComboBox that ignores wheel events.
 

@@ -41,7 +41,7 @@ from can_toolbox.ui.logview.trace import (
     REFERENCE_ROLE,
     SOURCE_COLUMN,
 )
-from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, mark_invalid, regex_toggle
+from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, add_menu_heading, mark_invalid, regex_toggle
 
 TRACE_REGEX_KEY = "logview/trace/filter_regex"
 TRACE_FILTER_KEY = "logview/trace/search_filters"
@@ -721,7 +721,7 @@ class FilterBar(QWidget):
         sections.append(("Direction", [(tr("All"), "all"), (tr("Rx"), "rx"), (tr("Tx"), "tx")],
                          self._direction, self.set_direction))
         for title, items, current, setter in sections:
-            menu.addSection(tr(title))
+            add_menu_heading(menu, tr(title))
             group = QActionGroup(menu)
             group.setExclusive(True)
             for text, value in items:

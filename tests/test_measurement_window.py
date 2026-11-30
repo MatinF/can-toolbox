@@ -230,7 +230,7 @@ def _source_actions(win):
     """The entries of the Source section of the trace's Filters menu (empty while it is not offered)."""
     found, inside = [], False
     for action in win.filters.filters_menu.actions():
-        if action.isSeparator():
+        if action.isSeparator() or (not action.isEnabled() and not action.isCheckable()):  # a heading
             inside = action.text() == "Source"
             continue
         if inside:

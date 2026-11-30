@@ -88,13 +88,19 @@ class HardwareChannel:
         if self.bitrate <= 0:
             found.append(f"{label}: the bitrate must be positive.")
         elif self.interface == "pcan" and not self.fd and self.bitrate not in PCAN_BITRATES:
-            found.append(f"{label}: PCAN supports only {', '.join(str(rate) for rate in PCAN_BITRATES)} bit/s.")
+            found.append(f"{label}: PCAN supports only {', '.join(f'{rate / 1000:g}' for rate in PCAN_BITRATES)} kbit/s.")
         if self.fd and (self.data_bitrate is None or self.data_bitrate <= 0):
             found.append(f"{label}: CAN FD needs a data bitrate.")
         for name, value in (("sample point", self.sample_point), ("data sample point", self.data_sample_point)):
             if not 0.5 <= value < 1.0:
                 found.append(f"{label}: the {name} must be between 0.5 and 1.")
         return found
+
+
+_FIELD_TYPES: dict[str, Any] = {
+    "app_channel": int, "interface": str, "channel": str, "serial": int, "bitrate": int, "sample_point": (int, float),
+    "fd": bool, "data_bitrate": int, "data_sample_point": (int, float), "listen_only": bool, "app_name": str,
+}
 
 
 @dataclass(frozen=True)
@@ -136,15 +142,25 @@ class HardwareConfig:
             raise ValueError(f"The hardware configuration is not valid JSON: {exc}") from exc
         if not isinstance(data, dict) or data.get("version") != CONFIG_VERSION:
             raise ValueError(f"Unsupported hardware configuration version: {data.get('version') if isinstance(data, dict) else data!r}")
+        entries = data.get("channels", [])
+        if not isinstance(entries, list):
+            raise ValueError("The channels of the hardware configuration are not a list.")
         fields = {f.name for f in dataclasses.fields(HardwareChannel)}
         channels = []
-        for entry in data.get("channels", []):
+        for entry in entries:
             if not isinstance(entry, dict):
                 raise ValueError("A channel of the hardware configuration is not an object.")
             unknown = set(entry) - fields
             if unknown:
                 raise ValueError(f"Unknown channel setting: {', '.join(sorted(unknown))}")
-            channels.append(HardwareChannel(**entry))
+            for name, kind in _FIELD_TYPES.items():
+                value = entry.get(name)
+                if value is not None and (not isinstance(value, kind) or (isinstance(value, bool) and kind is not bool)):
+                    raise ValueError(f"Channel setting '{name}' has the wrong type.")
+            try:
+                channels.append(HardwareChannel(**entry))
+            except TypeError as exc:
+                raise ValueError(f"A channel of the hardware configuration is incomplete: {exc}") from exc
         return cls(tuple(channels))
 
 

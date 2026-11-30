@@ -142,7 +142,7 @@ class MessageCodec:
         rows = np.asarray(rows, np.int64)
         if not self.decodable:
             return {}
-        rows = rows[table.lengths()[rows] >= self.length]
+        rows = rows[table.lengths_at(rows) >= self.length]
         matrix = table.payload_matrix(rows, self.length)
         ok = np.ones(len(rows), np.bool_)
         found: dict[str, tuple[list[np.ndarray], list[np.ndarray]]] = {}

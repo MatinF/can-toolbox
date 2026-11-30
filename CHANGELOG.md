@@ -12,10 +12,12 @@ for the procedure.
 
 ### Added
 
+- **Hardware Configuration.** **Measurement → Hardware Configuration…** sets up the CAN interface channels (Vector, PEAK PCAN) a live capture will read: scan the drivers for channels, set CAN number, bitrate, CAN FD and the capture folder, with problems listed before OK.
 - **Help links to GitHub.** **Help → Documentation on GitHub** opens the documentation page of the repository and **Help → GitHub Repository** opens the source and releases; **About** and the User Guide link to them too.
 
 ### Changed
 
+- **Menus name their groups.** In **View → Display** the three Hex / Dec / Symbolic pairs sit under greyed headings **ID**, **Data** and **Signal values**, and the trace's **Filters** menu names **Channel**, **Source** and **Direction**; before, only lines told the groups apart.
 - **Opening a workspace with missing files asks first.** DBC files and logs that are no longer at their stored path are listed in one window, where you can locate a replacement for each (a DBC may have another name), take same-named files from a folder, remove an entry, or skip. Replaced paths are written on the next Save; what stays missing is shown in the status bar and can be located later. The DBC Files window marks a DBC that is not found.
 - **Clearer Graphics tabs.** A new-graphics button (Ctrl+T) sits right after the last tab instead of an ambiguous **+** at the far right, tabs close with **×** or a middle click, and the selected tab is underlined. An empty graph offers **Add Signals…**. Stepping to the next or previous change or sample says why it did nothing (no signal selected, no later change) in the toolbar for a few seconds.
 - **Export moved to Tools.** **Tools → Export…** (Ctrl+E) and **Tools → Export Selection…** replace the entries in the File menu; **DBC Compare…** follows them in the same menu.
