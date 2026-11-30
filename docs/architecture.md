@@ -30,7 +30,7 @@ CAN Toolbox is a GUI-only PySide6 app. The application window is the log viewer;
 | `blf_mat/options.py` | `ConversionOptions`, validation (`OptionError`), MATLAB discovery and `run_conversion` for one log |
 | `blf_mat/checks.py` | Non-destructive environment report; never starts MATLAB |
 | `ui/logview/window.py` | `LogViewerWindow`: icon toolbar, filter bar, File/View/Measurement/Tools menus (Export lives in Tools), docks, trace context menu, status bar and every log viewer handler |
-| `ui/logview/panels.py`, `trace.py`, `tasks.py`, `dialogs.py` | Dockable filter bar and signal browser, trace table factories, `TraceModel`, the `Task` thread and the DBC/Export dialogs |
+| `ui/logview/panels.py`, `trace.py`, `tasks.py`, `dialogs.py` | Dockable filter bar and signal browser, trace table factories, `TraceModel`, the `Task` thread and the Export dialogs; DBC assignments live in `dbc_set.py` (`DbcSet`) and are edited in the `dbc_panel.py` dock, whose `channel_map_editor.py` section applies each channel mapping edit to the open logs at once |
 | `ui/main_window.py` | Shell on top of the viewer: adds DBC Compare… to Tools, Settings/Help menus, settings migration, language propagation, close guard |
 | `ui/tool_windows.py` | `ToolWindow`: one tool widget in its own window, geometry remembered per tool |
 | `ui/compare_tab.py`, `ui/blf_tab.py` | One widget per tool with its own workers, progress and status, hosted by a `ToolWindow`; `ui/graphics.py` holds the pyqtgraph signal list and the graph panel that is the viewer's central widget |

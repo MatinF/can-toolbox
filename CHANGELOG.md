@@ -10,8 +10,17 @@ for the procedure.
 
 ## [Unreleased]
 
+### Added
+
+- **DBC Files panel.** **File → DBC Files…** opens a dock that lists the DBC files under the channel each one decodes. Add files to a channel, move one by drag and drop or **Assign to Channel**, remove with **Remove** or Delete, and **Locate…** a file that is not found (it is grey). It replaces the DBC Databases dialog.
+
+### Fixed
+
+- **A log that is not found can be removed.** Its menu item says **Remove**, Delete works on any selection of the Logs tab, and a Locate that was still running no longer brings a removed log back.
+
 ### Changed
 
+- **Channel Mapping is part of the same panel.** **Measurement → Channel Mapping…** shows the sets next to the DBC files and every edit applies to the open logs at once; there is no Save or Cancel.
 - **Graph buttons live on the graph toolbar.** Fit, Fit X, Fit Y, Zoom In, Zoom Out and the two cursor buttons are no longer repeated in **View**; their shortcuts work as before.
 - **The exe shows what it is.** `CanToolbox.exe` carries its version, product name and copyright in Properties → Details; the release download is still named `CanToolbox-<version>.exe`.
 - **Shorter About and Help.** **About** names what the app does in one paragraph and links the documentation, releases and issues.

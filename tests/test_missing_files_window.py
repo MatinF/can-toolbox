@@ -176,17 +176,6 @@ def test_the_dialog_locates_finds_in_a_folder_and_removes(app, tmp_path, monkeyp
     other.deleteLater()
 
 
-def test_the_dbc_dialog_marks_a_missing_file(window, log_files, tmp_path):
-    from can_toolbox.ui.logview.dialogs import DbcDialog
-
-    gone = str(tmp_path / "nowhere" / "x.dbc")
-    dialog = DbcDialog(window, [(str(log_files[1]), 0), (gone, 1)], window._binder, "")
-    assert "Not found" not in dialog.table.item(0, 2).text()
-    assert "Not found" in dialog.table.item(1, 2).text()
-    assert dialog.assignments()[1] == (gone, 1)  # still in the list: the workspace keeps it
-    dialog.deleteLater()
-
-
 def test_a_workspace_file_is_valid_json_after_replacements(window, log_files, tmp_path, monkeypatch):
     path, blf, dbc, new_blf, new_dbc = _broken_workspace(window, log_files, tmp_path)
     monkeypatch.setattr(window, "_ask_missing_files", lambda items, *, opening: [

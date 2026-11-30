@@ -56,7 +56,13 @@ class ViewState:
         """Bus channels with frames in memory."""
         import numpy as np
 
-        return [int(channel) for channel in np.unique(self.view.frames.channel) if channel]
+        frames = self.view.frames
+        cached = getattr(self, "_channels_cache", None)
+        if cached is None or cached[0] is not frames:
+            # Read by the DBC Files panel on every refresh: one pass over the frames per table, not per refresh.
+            cached = (frames, [int(channel) for channel in np.unique(frames.channel) if channel])
+            self._channels_cache = cached
+        return list(cached[1])
 
     def signal_source(self, bitrates: dict | None = None):
         """Decode signals of this view; kept for its lifetime. ``bitrates`` (per channel) serve its bus load."""

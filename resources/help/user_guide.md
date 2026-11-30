@@ -10,7 +10,8 @@ cursor widths and the MATLAB executable.
 
 1. **File → Open Log…** (Ctrl+O), or drop `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
    (candump) or `.csv` files on the window.
-2. **File → DBC Files…** and add your databases, for all channels or for one.
+2. **File → DBC Files…** opens the **DBC Files** panel: click **Add…** to add your databases, under
+   **All channels** or under one CAN channel.
 3. Expand a frame in the trace to read its signals.
 4. Open **View → Signal Browser** and double-click a signal to plot it.
 5. **Tools → Export…** (Ctrl+E) writes the part of the log you need in the formats you need.
@@ -23,8 +24,11 @@ cursor widths and the MATLAB executable.
 - Logs add up rather than replace each other. The **Logs** tab lists every open log; see
   *Several logs at once*.
 - A log loads every channel it holds. To narrow down, use the trace's **Channel** filter.
-- **File → DBC Files…** assigns each database to **All channels** or to one CAN channel. A
-  channel-specific DBC wins. Dropping `.dbc` files on the window adds them for all channels.
+- **File → DBC Files…** (or **View → DBC Files**) lists the databases under the channel each one
+  decodes. **Add…** puts files under the selected channel; drag a file onto another channel, or
+  use its right-click **Assign to Channel**, to move it; **Remove** (or Delete) drops it, and a file
+  that is not found is grey, with **Locate…** to point at its new place. A channel-specific DBC
+  wins. Dropping `.dbc` files on the window adds them for all channels.
 - Each open log keeps its frames in memory, so close the logs you are done with.
 
 ## The trace
@@ -182,7 +186,8 @@ export. With one ticked source nothing differs from opening that log alone.
   dropping a folder) adds every log in a folder, optionally with subfolders, ordered by start
   time, and warns before reading a lot of data (more than 20 files or 1 GB).
 - Double-click a row, or use **Enable only this**, to look at one log alone. The row menu also
-  has **Enable All**, **Disable**, **Export…**, **Reload** and **Close**.
+  has **Enable All**, **Disable**, **Export…**, **Reload** and **Close**. A log that is not found says **Remove** instead, and Delete does the same
+  as either.
 - **Merge by Date/Time** (default) puts every log at its own start time, so a gap between files
   stays a gap. **Merge by Time Stamp Only** starts every log at 0 and lays the runs over each
   other. A log without an absolute start time (candump or CSV without a date) is left out of a
@@ -193,9 +198,10 @@ export. With one ticked source nothing differs from opening that log alone.
 
 ### Channel mapping
 
-**Measurement → Channel Mapping…** keeps named sets of channel pairs (CAN 1 shown as CAN 3). Make
-a set with **New**, add rows or type `1=3, 2=4`, press **Apply**, then **Save**. A channel the
-set does not list keeps its number. Pick a set per log in the **Channel Mapping** column of the
+**Measurement → Channel Mapping…** opens the **Channel Mapping** section of the **DBC Files** panel,
+which keeps named sets of channel pairs (CAN 1 shown as CAN 3). Make a set with **New**, add rows
+and edit their channels, or type `1=3, 2=4` and press **Apply**; every change applies to the open
+logs at once. A channel the set does not list keeps its number. Pick a set per log in the **Channel Mapping** column of the
 Logs tab. The trace, graph, statistics, DBC channel assignments and Export all use the new
 numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1.
 

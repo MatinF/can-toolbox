@@ -32,13 +32,15 @@ from can_toolbox.canlog.bitrate import Bitrate, resolve_bitrates
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import OFFSET_LIMIT_S, PlottedSignal, SignalGroup, TraceDisplay
+from can_toolbox.ui.logview.channel_map_editor import ChannelMapEditor
 from can_toolbox.ui.logview.condition_control import ConditionController
+from can_toolbox.ui.logview.dbc_panel import DbcPanel
+from can_toolbox.ui.logview.dbc_set import DbcSet
 from can_toolbox.ui.logview.detail_panel import DetailPanel
 from can_toolbox.ui.logview.dialogs import (
     LOG_FILTER,
     LOG_SUFFIXES,
     WORKSPACE_FILTER,
-    DbcDialog,
     GoToTimeDialog,
     MissingFilesDialog,
 )
@@ -162,6 +164,8 @@ class LogViewerWindow(QMainWindow):
         self._add_also: set[str] = set()
         # Missing logs being pointed at a file: ``{new path: MissingSource}`` until that file is read.
         self._locating: dict[str, MissingSource] = {}
+        # True while the read in progress is a Locate; if its missing log is removed meanwhile, the result is dropped.
+        self._loading_locate = False
         # The merged view is built on the one worker, after loads; a change asks for another build and
         # a result older than the last request is dropped.
         self._build_pending = False
@@ -183,7 +187,7 @@ class LogViewerWindow(QMainWindow):
         self._restored_layout = False
         self._laid_out = False
         self.log_path = settings.value(SETTINGS_PREFIX + "last_log", "", type=str)
-        self.dbc_assignments: list[tuple[str, int]] = self._load_assignments()
+        self.dbcs = DbcSet(self._load_assignments(), self)
 
         self._update_title()
         self.resize(1280, 860)
@@ -216,6 +220,10 @@ class LogViewerWindow(QMainWindow):
         self.model.set_time_digits(time_digits(self._settings))
         self.signal_browser = SignalBrowser(self._binder, settings=self._settings)
         self.logs_panel = LogsPanel(self.logs, self._binder)
+        self.dbc_panel = DbcPanel(self.dbcs, self.logs, self._binder)
+        self.mapping_editor = ChannelMapEditor(self.logs, self._binder, self._apply_mapping_edit)
+        self.dbc_panel.set_mapping(self.mapping_editor)
+        self.dbc_panel.open_channels = lambda: {channel for entry in self.logs for channel in entry.channels()}
         self.markers_panel = MarkersPanel(self._binder)
         self.pins: list[EventKey] = []
         self.reference: EventKey | None = None
@@ -467,6 +475,8 @@ class LogViewerWindow(QMainWindow):
                                     Qt.DockWidgetArea.BottomDockWidgetArea, "logsDock")
         self.markers_dock = self._dock("Markers", self.markers_panel,
                                        Qt.DockWidgetArea.BottomDockWidgetArea, "markersDock")
+        self.dbc_dock = self._dock("DBC Files", self.dbc_panel,
+                                   Qt.DockWidgetArea.BottomDockWidgetArea, "dbcDock")
         # Statistics: the messages of the log, and the channels with their estimated bus load.
         self.statistics_tabs = QTabWidget()
         self.statistics_tabs.addTab(self.statistics, "")
@@ -481,7 +491,9 @@ class LogViewerWindow(QMainWindow):
         # Logs shares the trace's corner as a tab, the way a second trace would.
         self.tabifyDockWidget(self.trace_dock, self.logs_dock)
         self.tabifyDockWidget(self.logs_dock, self.markers_dock)
+        self.tabifyDockWidget(self.markers_dock, self.dbc_dock)
         self.markers_dock.hide()
+        self.dbc_dock.hide()
         self.trace_dock.raise_()
         # A minimal first screen: toolbar, Graphics and Trace. Everything else is
         # one click away in View, or from the trace's own context menu.
@@ -557,7 +569,7 @@ class LogViewerWindow(QMainWindow):
         self.view_menu = self.menuBar().addMenu("")
         self._binder.bind(self.view_menu.setTitle, "View")
         for dock, key in ((self.trace_dock, "Trace"), (self.logs_dock, "Logs"),
-                          (self.markers_dock, "Markers"),
+                          (self.markers_dock, "Markers"), (self.dbc_dock, "DBC Files"),
                           (self.statistics_dock, "Statistics"), (self.info_dock, "Log Info")):
             action = dock.toggleViewAction()
             self._binder.bind(action.setText, key)
@@ -650,7 +662,8 @@ class LogViewerWindow(QMainWindow):
     def _wire_events(self) -> None:
         self.open_action.triggered.connect(self._choose_log)
         self.reload_action.triggered.connect(self._reload_shown)
-        self.dbc_action.triggered.connect(self._edit_dbcs)
+        self.dbc_action.triggered.connect(partial(self.show_dbc_panel, "dbc"))
+        self.dbcs.changed.connect(self._dbcs_changed)
         self.export_action.triggered.connect(self._export)
         self.export_selection_action.triggered.connect(self.export_selection)
         self.trace.copy_requested.connect(self.copy_trace_selection)
@@ -658,7 +671,7 @@ class LogViewerWindow(QMainWindow):
         self.open_workspace_action.triggered.connect(self._choose_workspace)
         self.save_workspace_action.triggered.connect(self._save_workspace_as)
         self.quit_action.triggered.connect(self.close)
-        self.channel_mapping_action.triggered.connect(self.edit_channel_mappings)
+        self.channel_mapping_action.triggered.connect(partial(self.show_dbc_panel, "mapping"))
         self.bitrates_action.triggered.connect(self.edit_bitrates)
         self.hardware_action.triggered.connect(self.edit_hardware)
         self.cancel_button.clicked.connect(self._cancel_load)
@@ -690,6 +703,11 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel.reload_requested.connect(self.reload_log)
         self.logs_panel.mapping_requested.connect(self.set_source_mapping)
         self.logs_panel.close_requested.connect(self.close_logs)
+        self.dbc_panel.add_requested.connect(self._add_dbc_dialog)
+        self.dbc_panel.remove_requested.connect(self.remove_dbcs)
+        self.dbc_panel.assign_requested.connect(self.assign_dbcs)
+        self.dbc_panel.files_dropped.connect(self.add_dbcs)
+        self.dbc_panel.locate_requested.connect(self._locate_dbc_dialog)
         self.logs_panel.locate_requested.connect(self._locate_dialog)
         self.trace.customContextMenuRequested.connect(self._show_trace_menu)
         self.trace.selectionModel().currentRowChanged.connect(self._trace_moved)
@@ -957,6 +975,8 @@ class LogViewerWindow(QMainWindow):
         self.pages.retitle()
         self.signal_browser.update_language()
         self.markers_panel.update_language()
+        self.dbc_panel.update_language()
+        self.mapping_editor.update_language()
         self.marker_control.set_markers(self.marker_control.markers)
         key, parameters = self._status
         self._set_status(key, **parameters)
@@ -1110,19 +1130,16 @@ class LogViewerWindow(QMainWindow):
         for replacement in replacements:
             item = replacement.item
             if item.kind == "dbc":
-                self.dbc_assignments = [
-                    entry for entry in (
-                        (replacement.path if (path, channel) == (item.path, item.channel) and replacement.path else path,
-                         channel)
-                        for path, channel in self.dbc_assignments
-                        if not ((path, channel) == (item.path, item.channel) and replacement.path is None))]
+                if replacement.path is None:
+                    self.dbcs.remove([(item.path, item.channel)])
+                else:
+                    self.dbcs.replace((item.path, item.channel), replacement.path)
                 dbc_changed = True
             elif replacement.path is None:
                 self.logs.forget_missing([item.path])
             elif (missing := self.logs.find_missing(item.path)) is not None:
                 located.append((missing, replacement.path))
         if dbc_changed:
-            self._save_assignments()
             self.apply_databases()
         if located:
             self.locate_sources(located)
@@ -1136,6 +1153,8 @@ class LogViewerWindow(QMainWindow):
         self.open_action.setEnabled(not busy)
         self.reload_action.setEnabled(not busy and bool(self.log_path) and Path(self.log_path).is_file())
         self.dbc_action.setEnabled(not working)
+        self.dbc_panel.set_editable(not working)
+        self.mapping_editor.set_editable(not busy)
         self.channel_mapping_action.setEnabled(not busy)
         self.bitrates_action.setEnabled(loaded and not busy)
         self.export_action.setEnabled(loaded and not busy)
@@ -1182,6 +1201,59 @@ class LogViewerWindow(QMainWindow):
             action = self.recent_menu.addAction(Path(path).name)
             action.setToolTip(path)
             action.triggered.connect(partial(self.open_log, path))
+
+    @property
+    def dbc_assignments(self) -> list[tuple[str, int]]:
+        """The DBC files and their channels, in priority order; the one place that holds them is :attr:`dbcs`."""
+        return list(self.dbcs.assignments)
+
+    @dbc_assignments.setter
+    def dbc_assignments(self, value) -> None:
+        self.dbcs.set(value)
+
+    def _dbcs_changed(self) -> None:
+        """Every change of the DBC list is stored; applying it to the open logs stays an explicit step."""
+        self._save_assignments()
+        self._update_file_label()
+
+    def add_dbcs(self, paths, channel: int = 0) -> None:
+        """Assign DBC files to a channel (0: all) and decode the open logs with them."""
+        paths = [str(path) for path in paths]
+        refused = self.dbcs.add(paths, channel)
+        if refused:
+            self._set_status("{name} is already assigned to {channel}.", name=Path(refused[0]).name,
+                             channel=self._channel_name(channel))
+        if len(refused) < len(paths):
+            self.apply_databases()
+
+    def remove_dbcs(self, items) -> None:
+        self.dbcs.remove(items)
+        self.apply_databases()
+
+    def assign_dbc(self, item, channel: int) -> None:
+        self.assign_dbcs([item], channel)
+
+    def assign_dbcs(self, items, channel: int) -> None:
+        """Move DBC files to a channel; the open logs are decoded again once, not per file."""
+        moved = False
+        for item in items:
+            if self.dbcs.assign(item, channel):
+                moved = True
+            elif tuple(item) in self.dbcs.assignments and int(item[1]) != channel:
+                self._set_status("{name} is already assigned to {channel}.", name=Path(item[0]).name,
+                                 channel=self._channel_name(channel))
+        if moved:
+            self.apply_databases()
+
+    def locate_dbc(self, item, new_path: str) -> None:
+        if self.dbcs.replace(item, new_path):
+            self.apply_databases()
+        elif tuple(item) in self.dbcs.assignments:
+            self._set_status("{name} is already assigned to {channel}.", name=Path(new_path).name,
+                             channel=self._channel_name(int(item[1])))
+
+    def _channel_name(self, channel: int) -> str:
+        return self._tr("All channels") if not channel else f"CAN {channel}"
 
     def _load_assignments(self) -> list[tuple[str, int]]:
         raw = self._settings.value(SETTINGS_PREFIX + "dbc_assignments", "[]", type=str)
@@ -1548,6 +1620,7 @@ class LogViewerWindow(QMainWindow):
             self._queue.append(str(Path(path)))
             return
         self.log_path = str(Path(path))
+        self._loading_locate = self.log_path in self._locating
         self._settings.setValue(SETTINGS_PREFIX + "last_log", self.log_path)
         self._remember_log(self.log_path)
         self._update_file_label()
@@ -1737,24 +1810,10 @@ class LogViewerWindow(QMainWindow):
                 self._set_status("No bitrate for CAN {channel}: its bus load is not drawn",
                                  channel=lost[0].channel)
 
-    def edit_channel_mappings(self) -> None:
-        """Open the Channel Mapping dialog and apply what it returns to the open logs."""
-        if self._blocked_online():
+    def _apply_mapping_edit(self, sets, renames, removed) -> None:
+        """An edit of the Channel Mapping section: applied at once, never while a log is read or a capture runs."""
+        if self._blocked_online() or self.is_busy():
             return
-        if self.is_busy():
-            return
-        from collections import Counter
-
-        from can_toolbox.ui.logview.channel_map_dialog import ChannelMappingDialog
-
-        used = Counter(entry.mapping for entry in self.logs if entry.mapping)
-        dialog = ChannelMappingDialog(self, self._binder, self.logs.mapping_sets, used)
-        try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            sets, renames, removed = dialog.sets(), dialog.renames(), dialog.removed()
-        finally:
-            dialog.deleteLater()
         self.apply_mapping_sets(sets, renames, removed)
 
     def apply_mapping_sets(self, sets, renames=None, removed=()) -> None:
@@ -2057,7 +2116,20 @@ class LogViewerWindow(QMainWindow):
             self._snapshot_graph_state()
             self._request_build()
 
+    def _discard_dropped_locate(self) -> bool:
+        """True when the read that just ended was a Locate whose missing log was removed meanwhile."""
+        if not self._loading_locate or self.log_path in self._locating:
+            return False
+        self._loading_locate = False
+        self._requested_mapping.pop(self.log_path, None)
+        self._requested_offset.pop(self.log_path, None)
+        self._add_also.discard(self.log_path)
+        self._set_status("Removed {name}", name=Path(self.log_path).name)
+        return True
+
     def _on_loaded(self, loaded) -> None:
+        if self._discard_dropped_locate():
+            return
         view = loaded.view
         if self.logs.current is not None:
             # The window binds what is on screen again below; it keeps its zoom and
@@ -2080,7 +2152,6 @@ class LogViewerWindow(QMainWindow):
                               enabled=enabled)
         if located is not None:
             self._relocated(located, self.log_path)
-        self._settings.setValue(SETTINGS_PREFIX + "last_logs", json.dumps(self.logs.paths()))
         # A reload of the log already shown changes no current state, so bind again here.
         self._show_current_view()
         if entry.enabled and self.logs.merging:
@@ -2283,6 +2354,9 @@ class LogViewerWindow(QMainWindow):
         self._update_signal_values()
 
     def _on_failed(self, message: str) -> None:
+        if self._discard_dropped_locate():
+            self.logs_panel.refresh()
+            return
         located = self._locating.pop(self.log_path, None)
         if located is not None:
             # Still missing; the error belongs to the file just chosen, not to the stored path.
@@ -2500,18 +2574,35 @@ class LogViewerWindow(QMainWindow):
                          f"{len(source.log.frames):,} {self._tr('frames')}, {when}")
         return lines
 
-    def _edit_dbcs(self) -> None:
-        start = str(Path(self.dbc_assignments[-1][0]).parent) if self.dbc_assignments else ""
-        dialog = DbcDialog(self, self.dbc_assignments, self._binder, start)
-        try:
-            if dialog.exec() != QDialog.DialogCode.Accepted:
-                return
-            self.dbc_assignments = dialog.assignments()
-        finally:
-            dialog.deleteLater()
-        self._save_assignments()
-        self._update_file_label()
-        self.apply_databases()
+    def show_dbc_panel(self, section: str = "dbc") -> None:
+        """Show the DBC Files dock and put the focus on its DBC tree (``"dbc"``) or its mapping sets (``"mapping"``)."""
+        self.dbc_dock.show()
+        self.dbc_dock.raise_()
+        target = self.dbc_panel.tree if section == "dbc" else self.mapping_editor.set_list
+        target.setFocus()
+
+    def _dbc_start_dir(self) -> str:
+        return str(Path(self.dbcs.assignments[-1][0]).parent) if self.dbcs.assignments else ""
+
+    def _add_dbc_dialog(self, channel: int) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        if self.is_busy() and not self.is_online():
+            return
+        paths, _ = QFileDialog.getOpenFileNames(self, self._tr("Add DBC files"), self._dbc_start_dir(), "DBC (*.dbc)")
+        if paths:
+            self.add_dbcs(paths, channel)
+
+    def _locate_dbc_dialog(self, item) -> None:
+        from PySide6.QtWidgets import QFileDialog
+
+        if self.is_busy() and not self.is_online():
+            return
+        parent = Path(item[0]).parent
+        path, _ = QFileDialog.getOpenFileName(self, self._tr("Locate {name}", name=Path(item[0]).name),
+                                              str(parent) if parent.is_dir() else "", "DBC (*.dbc)")
+        if path:
+            self.locate_dbc(item, str(Path(path)))
 
     def apply_databases(self) -> None:
         """Give every open log the current DBC set and redraw what is on screen."""
@@ -2618,14 +2709,25 @@ class LogViewerWindow(QMainWindow):
         else:
             self.reload_log(self.logs.active)
 
+    def _cancel_locates(self, missing: list[MissingSource]) -> None:
+        """Removing a missing log wins over a Locate of it that has not finished: nothing may bring it back."""
+        stored = {str(Path(item.path)) for item in missing}
+        for key, item in list(self._locating.items()):
+            if str(Path(item.path)) not in stored:
+                continue
+            del self._locating[key]  # a read of it that is already running notices this when it ends
+            if key in self._queue:
+                self._queue.remove(key)
+
     def close_logs(self, entries) -> None:
         """Close logs; the newest of the rest becomes active, or nothing is shown. Missing logs are forgotten."""
         if self._blocked_online():
             return
         entries = list(entries)
-        self.logs.forget_missing([item.path for item in entries if isinstance(item, MissingSource)])
+        gone = [item for item in entries if isinstance(item, MissingSource)]
+        self._cancel_locates(gone)
+        self.logs.forget_missing([item.path for item in gone])
         self.logs.close([item for item in entries if not isinstance(item, MissingSource)])
-        self._settings.setValue(SETTINGS_PREFIX + "last_logs", json.dumps(self.logs.paths()))
         if self.logs.current is None:
             self._show_current_view()
         elif self.logs.merging:
@@ -2772,7 +2874,6 @@ class LogViewerWindow(QMainWindow):
         self._inherited = None
         self.merge_date_time_action.setChecked(True)
         self.dbc_assignments = []
-        self._save_assignments()
         self.bitrates = {}
         self.filters.restore_display_modes("fixed", "relative")
         self._set_display(TraceDisplay())
@@ -2859,7 +2960,6 @@ class LogViewerWindow(QMainWindow):
         self._update_title()
         self.sort_control.reset()
         self.dbc_assignments = list(workspace.dbcs)
-        self._save_assignments()
         self.filters.restore_display_modes(workspace.mode, workspace.time)
         self._set_display(workspace.display)
         present = [source for source in workspace.sources if Path(source.path).is_file()]
@@ -3433,9 +3533,7 @@ class LogViewerWindow(QMainWindow):
         folders = [str(path) for path in paths if path.is_dir()]
         if dbcs:
             known = {path for path, _ in self.dbc_assignments}
-            self.dbc_assignments += [(path, 0) for path in dbcs if path not in known]
-            self._save_assignments()
-            self._update_file_label()
+            self.dbcs.add([path for path in dbcs if path not in known], 0)
         if logs:
             self.open_logs(logs)
         elif dbcs:

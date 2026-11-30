@@ -9,7 +9,8 @@ chủ đề (theo Windows, Sáng hoặc Tối), độ dày đường đồ thị
 
 1. **File → Mở log…** (Ctrl+O), hoặc kéo thả file `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
    (candump) hoặc `.csv` vào cửa sổ.
-2. **File → File DBC…** rồi thêm database, cho mọi channel hoặc cho một channel.
+2. **File → File DBC…** mở panel **File DBC**: bấm **Thêm…** để thêm database, dưới **Mọi channel**
+   hoặc dưới một channel CAN.
 3. Mở rộng một frame trong trace để xem signal của nó.
 4. Mở **Hiển thị → Danh sách signal** và nhấp đúp một signal để vẽ.
 5. **Công cụ → Export…** (Ctrl+E) ghi phần log cần dùng ra các định dạng cần dùng.
@@ -22,8 +23,11 @@ chủ đề (theo Windows, Sáng hoặc Tối), độ dày đường đồ thị
 - Log mở thêm chứ không thay thế nhau. Tab **Danh sách log** liệt kê mọi log đang mở; xem
   *Nhiều log cùng lúc*.
 - Log nạp mọi channel nó có. Muốn thu hẹp, dùng bộ lọc **Channel** của trace.
-- **File → File DBC…** gán mỗi database cho **Mọi channel** hoặc một channel CAN. DBC gán theo
-  channel được ưu tiên. Kéo thả file `.dbc` vào cửa sổ sẽ thêm cho mọi channel.
+- **File → File DBC…** (hoặc **Hiển thị → File DBC**) liệt kê database dưới channel mà mỗi file
+  decode. **Thêm…** đặt file vào channel đang chọn; kéo file sang channel khác, hoặc bấm chuột phải
+  **Gán vào channel**, để chuyển; **Xóa** (hoặc Delete) bỏ file, và file không tìm thấy hiện màu xám,
+  dùng **Chỉ đến file…** để chỉ chỗ mới. DBC gán theo channel được ưu tiên. Kéo thả file `.dbc` vào
+  cửa sổ sẽ thêm cho mọi channel.
 - Mỗi log đang mở giữ toàn bộ frame trong RAM, nên hãy đóng bớt log không dùng.
 
 ## Trace
@@ -175,7 +179,8 @@ Với một nguồn được tick thì không khác gì mở riêng log đó.
   thả thư mục) thêm mọi log trong thư mục, tùy chọn gồm thư mục con, xếp theo thời điểm bắt đầu,
   và cảnh báo trước khi đọc nhiều dữ liệu (hơn 20 file hoặc 1 GB).
 - Nhấp đúp một dòng, hoặc dùng **Chỉ bật log này**, để xem riêng một log. Menu của dòng còn có
-  **Bật tất cả**, **Tắt**, **Export…**, **Tải lại** và **Đóng**.
+  **Bật tất cả**, **Tắt**, **Export…**, **Tải lại** và **Đóng**; log không tìm thấy thì ghi **Xóa** thay cho Đóng, và phím Delete làm đúng việc
+  đó.
 - **Gộp theo ngày giờ** (mặc định) đặt mỗi log tại thời điểm bắt đầu riêng, nên khoảng trống giữa
   các file vẫn là khoảng trống. **Gộp chỉ theo time stamp** cho mọi log bắt đầu từ 0 và chồng các
   lần chạy lên nhau. Log không có mốc bắt đầu tuyệt đối (candump hoặc CSV không có ngày) bị loại
@@ -186,9 +191,10 @@ Với một nguồn được tick thì không khác gì mở riêng log đó.
 
 ### Channel mapping
 
-**Measurement → Channel Mapping…** giữ các bộ cặp channel có tên (CAN 1 hiện thành CAN 3). Tạo bộ
-bằng **Mới**, thêm dòng hoặc gõ `1=3, 2=4`, bấm **Áp dụng** rồi **Lưu**. Channel không có trong bộ
-giữ nguyên số. Chọn bộ cho từng log ở cột **Channel Mapping** của tab Danh sách log. Trace, đồ
+**Measurement → Channel Mapping…** mở phần **Channel Mapping** của panel **File DBC**, nơi giữ các bộ
+cặp channel có tên (CAN 1 hiện thành CAN 3). Tạo bộ bằng **Mới**, thêm dòng rồi sửa channel, hoặc
+gõ `1=3, 2=4` rồi bấm **Áp dụng**; mỗi thay đổi áp dụng ngay cho các log đang mở. Channel không có
+trong bộ giữ nguyên số. Chọn bộ cho từng log ở cột **Channel Mapping** của tab Danh sách log. Trace, đồ
 thị, thống kê, phần gán DBC theo channel và Export đều dùng số mới: DBC gán cho CAN 3 sẽ decode
 các frame ghi trên CAN 1.
 
