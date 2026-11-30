@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+import queue
 import threading
 
-from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QDialog,
@@ -30,24 +31,16 @@ MAX_CHANNELS = 64
 INTERFACE_NAMES = {"vector": "Vector", "pcan": "PEAK PCAN", "virtual": "Virtual (test)"}
 
 
-_SCANS: list = []  # the result carriers of scans that may still be running: kept for the life of the process
-
-
-class _ScanResult(QObject):
-    """Carries a scan's answer from its thread to the dialog (a signal emitted from another thread is queued)."""
-
-    found = Signal(object, object)
-
-
-def _scan_in_thread(interfaces: tuple[str, ...], result: _ScanResult) -> None:
-    """Ask the drivers which channels they see, off the GUI thread (a driver call can take seconds)."""
+def _scan_in_thread(interfaces: tuple[str, ...], answers: queue.Queue) -> None:
+    """Ask the drivers which channels they see, off the GUI thread (a driver call can take seconds). The answer goes
+    into a plain queue the dialog polls: no Qt object is touched from this thread, so a scan that outlives its
+    dialog, or the process, has nothing to crash."""
     from can_toolbox.canlog.live import detect_channels
 
     try:
-        channels, problems = detect_channels(interfaces)
+        answers.put(detect_channels(interfaces))
     except Exception as exc:  # detect_channels reports driver problems itself; this is a bug in it
-        channels, problems = [], {"scan": f"{type(exc).__name__}: {exc}"}
-    result.found.emit(channels, problems)
+        answers.put(([], {"scan": f"{type(exc).__name__}: {exc}"}))
 
 
 def _kbit(rate: int | None) -> str:
@@ -72,7 +65,10 @@ class HardwareDialog(QDialog):
         super().__init__(parent)
         self._tr = binder.tr
         self._interfaces = ("vector", "pcan") + (("virtual",) if allow_virtual else ())
-        self._scan: _ScanResult | None = None
+        self._scan: queue.Queue | None = None
+        self._scan_timer = QTimer(self)
+        self._scan_timer.setInterval(100)
+        self._scan_timer.timeout.connect(self._poll_scan)
         self.setWindowTitle(self._tr("Hardware Configuration"))
         self.resize(900, 560)
         layout = QVBoxLayout(self)
@@ -245,11 +241,18 @@ class HardwareDialog(QDialog):
         self.scan_button.setEnabled(False)
         self.scan_label.setText(self._tr("Scanning…"))
         self.detected.clear()
-        result = self._scan = _ScanResult()
-        _SCANS.append(result)
-        result.found.connect(self._scanned)
+        answers = self._scan = queue.Queue()
         interfaces = tuple(name for name in self._interfaces if name != "virtual")
-        threading.Thread(target=_scan_in_thread, args=(interfaces, result), daemon=True, name="hardware-scan").start()
+        threading.Thread(target=_scan_in_thread, args=(interfaces, answers), daemon=True, name="hardware-scan").start()
+        self._scan_timer.start()
+
+    def _poll_scan(self) -> None:
+        try:
+            channels, problems = self._scan.get_nowait()
+        except (queue.Empty, AttributeError):
+            return
+        self._scan_timer.stop()
+        self._scanned(channels, problems)
 
     def _scanned(self, channels, problems) -> None:
         for found in channels:
@@ -282,7 +285,6 @@ class HardwareDialog(QDialog):
 
     def done(self, result: int) -> None:
         """Close without waiting for a driver: a scan still running ends on its own and nobody listens."""
-        scan, self._scan = self._scan, None
-        if scan is not None:
-            scan.found.disconnect(self._scanned)
+        self._scan_timer.stop()
+        self._scan = None
         super().done(result)
