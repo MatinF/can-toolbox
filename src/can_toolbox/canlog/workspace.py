@@ -29,7 +29,7 @@ FORMAT = "can-toolbox-workspace"
 #    7 (2.6): sources no longer store channels; older choices are reported and ignored.
 # 8: several Graphics pages (graph.pages, graph.active); files up to 7 read as one page.
 # 9 (2.9): no channel mapping (sets and per-source choices of older files are reported and ignored); a plotted
-#    DBC signal with channel 0 follows its message to the channel its DBC decodes it on.
+#    DBC signal with channel -1 (AUTO_CHANNEL) follows its message to the channel its DBC decodes it on.
 VERSION = 9
 TRACE_MODES = ("chronological", "fixed")
 # The values of ``measurement.MergeMode`` (that module needs the engine stack, this one must not).

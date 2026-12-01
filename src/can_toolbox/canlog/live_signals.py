@@ -54,10 +54,13 @@ class LiveSignalSource(SignalSource):
             seen.setdefault(stats.key, []).append(stats.channel)
         return seen
 
-    def channels_of(self, ref: SignalRef) -> tuple[int, ...]:
+    def channels_of(self, ref: SignalRef, seen: dict[int, list[int]] | None = None) -> tuple[int, ...]:
+        """The channels ``ref`` decodes on; ``seen`` (from :meth:`_seen_channels`) saves rebuilding it per ref."""
         if ref.key == BUS_KEY:
             return ()
-        present = self._seen_channels().get(ref.key, [])
+        if seen is None:
+            seen = self._seen_channels()
+        present = seen.get(ref.key, [])
         if not ref.follows:
             present = [channel for channel in present if channel == ref.channel]
         return matching_channels(self.view.database, ref, present)
@@ -83,7 +86,8 @@ class LiveSignalSource(SignalSource):
         """A series (possibly empty) for each of ``refs`` that the DBC can decode, over the newest window."""
         refs = list(refs)
         end = self.newest_ns()
-        channels = {ref: self.channels_of(ref) for ref in refs if ref.follows}
+        seen = self._seen_channels() if any(ref.follows for ref in refs) else {}
+        channels = {ref: self.channels_of(ref, seen) for ref in refs if ref.follows}
         found = decode_window(self.view, refs, end - self.window_ns, end, channels)
         result = {}
         for ref in refs:

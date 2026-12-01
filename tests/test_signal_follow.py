@@ -119,7 +119,9 @@ def test_a_capture_resolves_from_everything_seen_so_far(tmp_path):
     source = LiveSignalSource(live)
     # Described by the DBC but not seen yet: plottable, empty.
     assert source.has_signal(RPM)
-    assert source.series_for([RPM])[RPM].values.tolist() == []
+    empty = source.series_for([RPM])[RPM]
+    assert empty.values.tolist() == []
+    assert empty.shown_channel is None and empty.label == "Rpm (Engine)"  # no channel until it is seen
     live.extend(_frames([(2, 11), (2, 12)]))
     assert source.channels_of(RPM) == (2,)
     found = source.series_for([RPM])[RPM]

@@ -55,19 +55,24 @@ class SignalSeries:
     offset: float = 0.0
     # Nominal send period in seconds; ``None`` for event-driven signals, which have no gaps.
     period: float | None = None
-    # The channel the values were decoded on (``None``: ``ref.channel``) and the other channels that carry the
-    # message of a following ref; the lowest one is drawn.
+    # The channel the values were decoded on (``None``: ``ref.channel``, or not known yet for a following ref
+    # whose message has not been seen) and the other channels that carry its message; the lowest one is drawn.
     channel: int | None = None
     other_channels: tuple[int, ...] = ()
 
     @property
-    def shown_channel(self) -> int:
-        return self.ref.channel if self.channel is None else self.channel
+    def shown_channel(self) -> int | None:
+        """The channel drawn; ``None`` for a following ref whose message is on no channel yet."""
+        if self.channel is not None:
+            return self.channel
+        return None if self.ref.follows else self.ref.channel
 
     @property
     def label(self) -> str:
-        """The signal, its message and the channel drawn: ``Rpm (Engine, CAN 2)``."""
-        return f"{self.ref.signal} ({self.ref.message}, CAN {self.shown_channel})"
+        """The signal, its message and the channel drawn: ``Rpm (Engine, CAN 2)``, or ``Rpm (Engine)`` before
+        a following ref's message has been seen."""
+        channel = self.shown_channel
+        return self.ref.label if channel is None else f"{self.ref.signal} ({self.ref.message}, CAN {channel})"
 
     def value_at(self, seconds: float) -> float | None:
         """Sample-and-hold value at ``seconds``; ``None`` before the first sample."""
@@ -339,7 +344,7 @@ def _build_series(ref: SignalRef, codec, times: np.ndarray, values: np.ndarray,
         maximum=signal.maximum,
         scale=float(signal.scale),
         offset=float(signal.offset),
-        channel=channels[0] if channels else ref.channel,
+        channel=channels[0] if channels else None,
         other_channels=tuple(channels[1:]),
     )
 
