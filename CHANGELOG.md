@@ -10,6 +10,8 @@ for the procedure.
 
 ## [Unreleased]
 
+## [2.9.0] - 2026-12-01
+
 ### Changed
 
 - **DBC Files is a CANoe-style tree.** **Channels → CAN → All channels / Channel n → file.dbc**, with icons. Right-click a channel and choose **Add Database…**, or drop `.dbc` files on it; right-click a file to **Assign to Channel**, **Locate…** or **Remove**. The path is in the tooltip.
