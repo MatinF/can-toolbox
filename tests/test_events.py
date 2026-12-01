@@ -6,7 +6,6 @@ from dataclasses import replace
 
 import numpy as np
 
-from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
 from can_toolbox.canlog.events import MAX_PINS, EventKey, event_key, find_event
 from can_toolbox.canlog.measurement import Measurement, MergeMode, Source
 from can_toolbox.canlog.view import FrameFilter, LogView
@@ -59,14 +58,12 @@ def test_merged_sources_find_the_frame_of_the_right_one():
         assert shifted.source_of(find_event(shifted, key_b)) == 1
 
 
-def test_a_source_that_is_not_in_the_view_or_a_channel_that_moved_finds_nothing():
+def test_a_source_that_is_not_in_the_view_or_another_channel_finds_nothing():
     log = _run("a.blf", EPOCH, start_time=EPOCH)
     plain = _view(Measurement((Source(log),)).build())
     key = event_key(plain, 2)
     assert key.channel == 1
-    mapped = _view(Measurement((Source(log, channel_map=ChannelMapSet("m", (ChannelPair(1, 3),))),)).build())
-    assert find_event(mapped, key) is None  # CAN 1 is CAN 3 now
-    assert find_event(mapped, replace(key, channel=3)) == 2
+    assert find_event(plain, replace(key, channel=3)) is None
     other = _view(Measurement((Source(_run("b.blf", EPOCH, start_time=EPOCH)),)).build())
     assert find_event(other, key) is None
     assert find_event(plain, replace(key, time_ns=key.time_ns + 1)) is None

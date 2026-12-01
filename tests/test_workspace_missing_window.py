@@ -166,7 +166,6 @@ def test_the_logs_panel_lists_a_missing_log_that_cannot_be_ticked(window, log_fi
     assert panel.table.item(0, logs_panel.SOURCE_COLUMN).text() == log_files[0].name
     assert panel.table.item(0, 2).text() == "Not found"
     assert not panel.table.item(0, logs_panel.ACTIVE_COLUMN).flags() & Qt.ItemFlag.ItemIsUserCheckable
-    assert not panel.mapping_combo(0).isEnabled()
     panel.table.selectRow(0)
     assert [item.name for item in panel.selected_missing()] == [log_files[0].name] and not panel.selected_entries()
 
@@ -246,19 +245,6 @@ def test_closing_a_missing_log_removes_it_from_the_saved_workspace(window, log_f
     out = tmp_path / "closed.cantoolbox.json"
     window.save_workspace(out)
     assert _sources(out) == []
-
-
-def test_a_located_log_can_change_its_channel_mapping(window, log_files, tmp_path):  # noqa: F811
-    saved, moved = _open_with_log_gone(window, log_files, tmp_path)  # the missing row's combo is made first
-    window.locate_source(window.logs.missing[0], str(moved))
-    wait_until(lambda: window.logs.entries and not window.is_busy())
-    _settled(window)
-    seen = []
-    window.logs_panel.mapping_requested.connect(lambda entry, name: seen.append((entry, name)))
-    combo = window.logs_panel.mapping_combo(0)
-    assert combo.isEnabled()
-    combo.activated.emit(0)
-    assert [entry.name for entry, _ in seen] == ["moved.blf"]
 
 
 def test_a_located_file_that_cannot_be_read_leaves_the_log_missing(window, log_files, tmp_path):  # noqa: F811

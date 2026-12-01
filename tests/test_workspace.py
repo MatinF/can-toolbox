@@ -8,7 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
 from can_toolbox.canlog.events import EventKey
 from can_toolbox.canlog.markers import Marker, MarkerOrigin, MarkerSet
 from can_toolbox.canlog.refs import SignalRef
@@ -43,7 +42,7 @@ def test_round_trip_with_paths_relative_to_the_workspace(tmp_path):
     raw = json.loads(path.read_text(encoding="utf-8"))
     assert raw["measurement"]["sources"][0]["path"] == "logs/drive.blf"
     assert raw["dbcs"][0] == {"path": "pt.dbc", "channel": 0}
-    assert raw["version"] == 8 and raw["trace"]["mode"] == "chronological"
+    assert raw["version"] == 9 and raw["trace"]["mode"] == "chronological"
 
     moved = tmp_path / "moved"
     project.rename(moved)
@@ -141,7 +140,7 @@ def test_the_trace_display_survives_a_round_trip(tmp_path):
     display = TraceDisplay(id_hex=False, data_hex=False, symbolic=False)
     path = save_workspace(tmp_path / "display.cantoolbox.json", Workspace(sources=(SourceEntry("a.blf"),), display=display))
     raw = json.loads(path.read_text(encoding="utf-8"))
-    assert raw["version"] == 8 and raw["trace"]["display"] == {"id": "dec", "data": "dec", "values": "numeric"}
+    assert raw["version"] == 9 and raw["trace"]["display"] == {"id": "dec", "data": "dec", "values": "numeric"}
     assert load_workspace(path).display == display
 
 
@@ -195,22 +194,20 @@ def _v6(path, measurement):
 def test_a_measurement_round_trips(tmp_path):
     workspace = Workspace(
         sources=(
-            SourceEntry(str(tmp_path / "a.blf"), True, 0, None),
-            SourceEntry(str(tmp_path / "b.blf"), False, -2_500_000_000, "Car A"),
+            SourceEntry(str(tmp_path / "a.blf"), True, 0),
+            SourceEntry(str(tmp_path / "b.blf"), False, -2_500_000_000),
         ),
         merge_mode="timestamp_only",
-        mapping_sets=(ChannelMapSet("Car A", (ChannelPair(1, 3), ChannelPair(2, 4))),),
     )
     path = save_workspace(tmp_path / "m.cantoolbox.json", workspace)
     block = json.loads(path.read_text(encoding="utf-8"))["measurement"]
     assert block["merge_mode"] == "timestamp_only" and block["sources"][1]["offset_ns"] == -2_500_000_000
-    assert block["mapping_sets"][0]["pairs"][0] == {"bus": "CAN", "source": 1, "destination": 3}
+    assert "mapping_sets" not in block and all("mapping" not in source for source in block["sources"])
     loaded = load_workspace(path)
     assert loaded.sources == tuple(
-        SourceEntry(str((tmp_path / name).resolve()), enabled, offset, mapping)
-        for name, enabled, offset, mapping in (
-            ("a.blf", True, 0, None), ("b.blf", False, -2_500_000_000, "Car A")))
-    assert loaded.merge_mode == "timestamp_only" and loaded.mapping_sets == workspace.mapping_sets
+        SourceEntry(str((tmp_path / name).resolve()), enabled, offset)
+        for name, enabled, offset in (("a.blf", True, 0), ("b.blf", False, -2_500_000_000)))
+    assert loaded.merge_mode == "timestamp_only"
     assert loaded.notes == () and loaded.legacy_channels == ()
     assert all("channels" not in source for source in block["sources"])
 
@@ -241,31 +238,40 @@ def test_an_older_workspace_becomes_a_measurement_with_its_active_log_enabled(tm
         "active": 1, "channels": [{"log": "c.blf", "channels": [2, 1]}],
     }), encoding="utf-8")
     loaded = load_workspace(path)
-    assert [(Path(s.path).name, s.enabled, s.offset_ns, s.mapping) for s in loaded.sources] == [
-        ("a.blf", False, 0, None), ("b.blf", True, 0, None), ("c.blf", False, 0, None)]
+    assert [(Path(s.path).name, s.enabled, s.offset_ns) for s in loaded.sources] == [
+        ("a.blf", False, 0), ("b.blf", True, 0), ("c.blf", False, 0)]
     assert loaded.legacy_channels == ((loaded.sources[2].path, (1, 2)),)
     assert len(loaded.notes) == 1 and loaded.notes[0].startswith("c.blf:") and "(CAN 1, 2)" in loaded.notes[0]
-    assert loaded.merge_mode == "date_time" and loaded.mapping_sets == ()
+    assert loaded.merge_mode == "date_time"
 
 
-def test_a_source_naming_a_missing_mapping_set_opens_without_mapping_and_says_so(tmp_path):
-    path = _v6(tmp_path / "w.cantoolbox.json", {
-        "sources": [{"path": "a.blf", "mapping": "Gone"}, {"path": "b.blf", "mapping": "Here"}],
-        "mapping_sets": [{"name": "Here", "pairs": [{"source": 1, "destination": 2}]}],
-    })
+@pytest.mark.parametrize("measurement", [
+    {"sources": [{"path": "a.blf", "mapping": "Gone"}, {"path": "b.blf", "mapping": "Here"}],
+     "mapping_sets": [{"name": "Here", "pairs": [{"source": 1, "destination": 2}]}]},
+    {"sources": [{"path": "a.blf"}], "mapping_sets": [{"name": "", "pairs": [{"source": 1, "destination": 300}]}]},
+    {"sources": [{"path": "a.blf", "mapping": "Car A"}]},
+])
+def test_a_channel_mapping_of_an_older_version_is_reported_once_and_dropped(tmp_path, measurement):
+    path = _v6(tmp_path / "w.cantoolbox.json", measurement)
     loaded = load_workspace(path)
-    assert [source.mapping for source in loaded.sources] == [None, "Here"]
-    assert len(loaded.notes) == 1 and "a.blf" in loaded.notes[0] and "'Gone'" in loaded.notes[0]
+    assert [Path(source.path).name for source in loaded.sources] == [item["path"] for item in measurement["sources"]]
+    assert loaded.notes == ("The channel mapping of an older version is ignored; logs open with the channels "
+                            "they were logged on",)
+    block = json.loads(save_workspace(tmp_path / "again.cantoolbox.json", loaded).read_text(encoding="utf-8"))
+    assert "mapping_sets" not in block["measurement"]
+    assert all("mapping" not in source for source in block["measurement"]["sources"])
+
+
+def test_a_workspace_without_mapping_has_no_note(tmp_path):
+    loaded = load_workspace(_v6(tmp_path / "w.cantoolbox.json", {"sources": [{"path": "a.blf", "mapping": None}],
+                                                                  "mapping_sets": []}))
+    assert loaded.notes == ()
 
 
 @pytest.mark.parametrize("measurement", [
     {"merge_mode": "sideways", "sources": []},
     {"sources": [{"path": "a.blf"}, {"path": "a.blf"}]},
     {"sources": [{}]},
-    {"mapping_sets": [{"name": "", "pairs": []}]},
-    {"mapping_sets": [{"name": "A", "pairs": []}, {"name": "a", "pairs": []}]},
-    {"mapping_sets": [{"name": "A", "pairs": [{"source": 1, "destination": 300}]}]},
-    {"mapping_sets": [{"name": "A", "pairs": [{"source": 1, "destination": 2}, {"source": 1, "destination": 3}]}]},
 ])
 def test_a_measurement_that_cannot_be_used_is_rejected(tmp_path, measurement):
     with pytest.raises(WorkspaceError, match="invalid entry"):
@@ -274,7 +280,7 @@ def test_a_measurement_that_cannot_be_used_is_rejected(tmp_path, measurement):
 
 def test_a_newer_file_is_refused(tmp_path):
     path = tmp_path / "future.cantoolbox.json"
-    path.write_text('{"format": "can-toolbox-workspace", "version": 9}', encoding="utf-8")
+    path.write_text('{"format": "can-toolbox-workspace", "version": 10}', encoding="utf-8")
     with pytest.raises(WorkspaceError, match="newer"):
         load_workspace(path)
 

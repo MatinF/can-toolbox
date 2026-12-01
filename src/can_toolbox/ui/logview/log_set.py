@@ -91,8 +91,6 @@ class LogEntry(ViewState):
     log: object  # LogFile: the frames with the channel numbers as logged
     enabled: bool = False
     offset_ns: int = 0
-    # Name of the channel mapping set applied to this log; None: channels as logged.
-    mapping: str | None = None
     # (log, first, last) time stamps of ``log.frames`` in ns, cached while the log stays the same.
     _span: tuple | None = field(default=None, init=False, repr=False)
 
@@ -141,10 +139,8 @@ class LogSet(QObject):
         self._live: ViewState | None = None
         # The view of the enabled sources merged together; rebuilt by the window when they change.
         self.merged: ViewState | None = None
-        # How enabled sources are merged (a ``MergeMode`` value) and the channel mapping sets
-        # (``ChannelMapSet``) the sources refer to by name; both belong to the workspace.
+        # How enabled sources are merged (a ``MergeMode`` value); it belongs to the workspace.
         self.merge_mode = "date_time"
-        self.mapping_sets: list = []
 
     # -- reading -------------------------------------------------------------------
 
@@ -239,11 +235,10 @@ class LogSet(QObject):
             self.missing = remaining
             self.changed.emit()
 
-    def add(self, path: str, loaded, *, offset_ns: int = 0, mapping: str | None = None,
-            exclusive: bool = True, enabled: bool | None = None) -> LogEntry:
+    def add(self, path: str, loaded, *, offset_ns: int = 0, exclusive: bool = True, enabled: bool | None = None) -> LogEntry:
         """Add a log (a ``LoadedLog``) or replace the frames of one already open.
 
-        ``offset_ns`` and ``mapping`` are what the view was built with. A new log becomes the only
+        ``offset_ns`` is what the view was built with. A new log becomes the only
         enabled source, or is enabled beside the others when ``exclusive`` is false. A replaced log
         (a reload) keeps its place and whatever is enabled, so reloading several logs in a row does
         not leave the last one on screen. ``enabled`` overrides ``exclusive`` for a new log: true enables it
@@ -252,12 +247,11 @@ class LogSet(QObject):
         entry = self.find(path)
         if entry is not None:
             entry.log = loaded.log
-            entry.offset_ns, entry.mapping = offset_ns, mapping
+            entry.offset_ns = offset_ns
             entry.set_view(loaded.view)
             self.changed.emit()
             return entry
-        entry = LogEntry(view=loaded.view, path=str(Path(path)), log=loaded.log, offset_ns=offset_ns,
-                         mapping=mapping)
+        entry = LogEntry(view=loaded.view, path=str(Path(path)), log=loaded.log, offset_ns=offset_ns)
         self.entries.append(entry)
         self.changed.emit()
         if enabled is False:
@@ -367,15 +361,11 @@ class LogSet(QObject):
         if enabled < 2 and self.merged is not self._current:
             self.merged = None
 
-    def mapping_named(self, name: str | None):
-        """The channel mapping set called ``name``, or ``None`` (no name, or no such set)."""
-        return next((mapping for mapping in self.mapping_sets if mapping.name == name), None) if name else None
-
     def measurement(self):
         """The open logs as a :class:`~can_toolbox.canlog.measurement.Measurement`."""
         from can_toolbox.canlog.measurement import Measurement, MergeMode, Source
 
-        return Measurement(tuple(Source(entry.log, entry.enabled, entry.offset_ns, self.mapping_named(entry.mapping))
+        return Measurement(tuple(Source(entry.log, entry.enabled, entry.offset_ns)
                                  for entry in self.entries), MergeMode(self.merge_mode))
 
     def set_database(self, database) -> None:

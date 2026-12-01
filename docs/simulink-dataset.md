@@ -34,8 +34,7 @@ Dataset."
 3. Choose the **Output folder** and **File name**, then **Export**.
 
 The cut is made once and every ticked format is written from it. A DBC assigned to one channel
-decodes only that channel; with a **Channel mapping** chosen in the dialog, the channel numbers
-are the new ones.
+decodes only that channel.
 
 ## How the interfaces are defined
 

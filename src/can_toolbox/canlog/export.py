@@ -54,8 +54,6 @@ class ExportRequest:
     end_s: float | None = None
     # True: only frames the trace filter shows; False: every frame in the range.
     filtered: bool = False
-    # Channel shown in the viewer -> channel written; unlisted channels keep their number.
-    channel_map: tuple[tuple[int, int], ...] = ()
     # True: exported times start at 0 at the first exported frame (absolute times kept in the BLF header).
     rebase: bool = False
     # Compared by identity of the request, not by array contents: an ndarray has no usable ``==``.
@@ -122,15 +120,8 @@ def select_rows(view: LogView, request: ExportRequest) -> np.ndarray:
 
 
 def cut_table(view: LogView, request: ExportRequest) -> FrameTable:
-    """The exported frames as their own table, channels remapped and time base applied."""
+    """The exported frames as their own table, time base applied."""
     table = view.frames.take(select_rows(view, request))
-    if request.channel_map:
-        mapping = dict(request.channel_map)
-        channel = table.channel.copy()
-        for old, new in mapping.items():
-            channel[table.channel == old] = new
-        table = FrameTable(table.time_ns, table.arbitration_id, channel, table.dlc, table.flags, table.offsets,
-                           table.payload, table.start_time)
     if request.rebase and len(table):
         first = int(table.time_ns[0])
         table = FrameTable(table.time_ns - first, table.arbitration_id, table.channel, table.dlc, table.flags,
@@ -246,8 +237,6 @@ def _export_signals(table: FrameTable, job: ExportJob, log_callback) -> list[Pat
 
     # Without a config the file beside the app applies, as it does for a conversion.
     config = load_config(job.config_path or default_config_path())
-    # The cut already carries the new channel numbers, so the scopes follow the map.
-    remap = dict(job.request.channel_map)
     written: list[Path] = []
     for fmt in job.signal_formats:
         # The name the user typed is the name that is written. Two signal formats in one
@@ -259,7 +248,7 @@ def _export_signals(table: FrameTable, job: ExportJob, log_callback) -> list[Pat
             output_folder=job.folder,
             dbc_sources=[path for path, _channel in job.dbc_paths],
             dbc_channels={
-                str(path.resolve()): remap.get(channel, channel)
+                str(path.resolve()): channel
                 for path, channel in job.dbc_paths if channel
             },
             excel=job.excel,

@@ -10,8 +10,8 @@ cursor widths and the MATLAB executable.
 
 1. **File → Open Log…** (Ctrl+O), or drop `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
    (candump) or `.csv` files on the window.
-2. **File → DBC Files…** opens the **DBC Files** panel: click **Add…** to add your databases, under
-   **All channels** or under one CAN channel.
+2. **File → DBC Files…** opens the **DBC Files** panel: right-click **All channels** or a channel and
+   choose **Add Database…**.
 3. Expand a frame in the trace to read its signals.
 4. Open **View → Signal Browser** and double-click a signal to plot it.
 5. **Tools → Export…** (Ctrl+E) writes the part of the log you need in the formats you need.
@@ -24,11 +24,13 @@ cursor widths and the MATLAB executable.
 - Logs add up rather than replace each other. The **Logs** tab lists every open log; see
   *Several logs at once*.
 - A log loads every channel it holds. To narrow down, use the trace's **Channel** filter.
-- **File → DBC Files…** (or **View → DBC Files**) lists the databases under the channel each one
-  decodes. **Add…** puts files under the selected channel; drag a file onto another channel, or
-  use its right-click **Assign to Channel**, to move it; **Remove** (or Delete) drops it, and a file
-  that is not found is grey, with **Locate…** to point at its new place. A channel-specific DBC
-  wins. Dropping `.dbc` files on the window adds them for all channels.
+- **File → DBC Files…** (or **View → DBC Files**) shows **Channels → CAN** with **All channels** and
+  each channel of the open logs, and the databases under the channel each one decodes.
+  Right-click a channel and choose **Add Database…**, or drop `.dbc` files on it. Drag a file onto
+  another channel, or use its right-click **Assign to Channel**, to move it; **Remove** (or Delete)
+  drops it. A file that is not found is grey: double-click it or use **Locate…** to point at its
+  new place. A database on a channel wins over one on **All channels**. Dropping `.dbc` files on the
+  window adds them for all channels.
 - Each open log keeps its frames in memory, so close the logs you are done with.
 
 ## The trace
@@ -94,6 +96,11 @@ Double-click a signal, drag a selection onto the graph, or click **Add to Graph*
 drag a message row from the trace onto the graph or the signal list to plot all its signals in a
 group named after the message. Each signal gets its own plot on a shared time axis and holds its
 value until the next frame.
+
+A plotted signal belongs to its message, not to a channel: open a log where that bus was logged on
+another channel and the signal is drawn from there, with the channel in its tooltip. When the
+message is on several channels the lowest one is drawn and the status bar says so; assign the DBC
+to the channel you want.
 
 ### The signal list
 
@@ -196,15 +203,6 @@ export. With one ticked source nothing differs from opening that log alone.
 - **Overlaps:** two active logs with frames of the same channel in the same time span are
   flagged in the Logs tab and the status bar. Nothing is blocked.
 
-### Channel mapping
-
-**Measurement → Channel Mapping…** opens the **Channel Mapping** section of the **DBC Files** panel,
-which keeps named sets of channel pairs (CAN 1 shown as CAN 3). Make a set with **New**, add rows
-and edit their channels, or type `1=3, 2=4` and press **Apply**; every change applies to the open
-logs at once. A channel the set does not list keeps its number. Pick a set per log in the
-**Channel Mapping** column of the Logs tab. The trace, graph, statistics, DBC channel assignments
-and Export all use the new numbers: a DBC assigned to CAN 3 decodes the frames logged on CAN 1.
-
 ## Setting up CAN interface channels
 
 **Measurement → Hardware Configuration…** says which channel of a CAN interface (Vector or PEAK
@@ -234,14 +232,13 @@ opens the finished capture as an ordinary log, so everything above works on it. 
   it up again.
 - The status bar shows the elapsed time, the frame count and the load of each channel.
 - Plot signals as you would from a log; the graph shows the newest two minutes.
-- Opening, adding or closing logs, Channel Mapping, Export and workspaces wait for **Stop**. Signal
+- Opening, adding or closing logs, Export and workspaces wait for **Stop**. Signal
   conditions apply to the capture once it is open.
 
 ## Workspaces
 
 A workspace is one `.cantoolbox.json` file that remembers your session: the logs, DBC
-assignments, trace settings, plotted signals, markers, pins, bitrates, channel mappings and
-cursors.
+assignments, trace settings, plotted signals, markers, pins, bitrates and cursors.
 
 - **File → Save Workspace…** (Ctrl+S) writes it; **Open Workspace…**, or dropping the file on
   the window, brings it back; **New Workspace** (Ctrl+N) starts clean.
@@ -261,8 +258,7 @@ menu exports only the selected frames.
 
 1. **Range:** the whole log, the span between the two graph cursors, or a from/to in seconds.
    Tick **Only frames shown in the trace** to apply the current filter.
-2. **Channel mapping** renumbers channels once more with one of your sets. **Time base** keeps
-   the original times or starts at 0.
+2. **Time base** keeps the original times or starts at 0.
 3. **Output formats:** BLF, ASC, MF4, CSV, **MAT frames**, **MAT signals**, **Simulink Dataset**.
    The two signal formats decode the cut and need definitions: the DBCs assigned in the viewer,
    a mapping config, an Excel template, or any combination.

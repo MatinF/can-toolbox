@@ -67,7 +67,7 @@ def match_by_name(items: Iterable[MissingFile], folder: str | Path) -> dict[Miss
 def apply_replacements(workspace: Workspace, replacements: Iterable[Replacement]) -> Workspace:
     """``workspace`` with each replacement applied.
 
-    A replaced DBC keeps its channel; a replaced log keeps its offset, channel mapping and enabled state, and
+    A replaced DBC keeps its channel; a replaced log keeps its offset and enabled state, and
     the pins and the reference that point at it follow. A dropped log takes its pins with it. Entries the
     replacements do not name stay exactly as they are, whether or not their files exist.
     """

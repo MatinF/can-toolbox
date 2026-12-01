@@ -376,16 +376,11 @@ def test_export_writes_every_selected_format_from_one_cut(window, log_files, tmp
     _load(window, log_files[0])
     window.filters.search_input.setText("engine")
     window.filters.search_input.returnPressed.emit()
-    from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
-
-    # The export writes the channels as shown; a mapping set moves them once more (the typed
-    # "1=2, 2=1" box of earlier versions is now a choice among the sets of the measurement).
-    dialog = _dialog(window, tmp_path, dbc_paths=((log_files[1], 0),),
-                     mapping_sets=(ChannelMapSet("to5", (ChannelPair(1, 5),)),))
+    # The export writes the channels as shown.
+    dialog = _dialog(window, tmp_path, dbc_paths=((log_files[1], 0),))
     dialog.custom.setChecked(True)
     dialog.start_input.setText("0.2")
     dialog.end_input.setText("0.25")
-    dialog.channel_map_input.setCurrentIndex(dialog.channel_map_input.findData("to5"))
     dialog.time_input.setCurrentIndex(1)
     for key in ("blf", "csv", "signals"):
         dialog.format_inputs[key].setChecked(True)
@@ -396,7 +391,7 @@ def test_export_writes_every_selected_format_from_one_cut(window, log_files, tmp
     wait_until(lambda: "Exported" in window.status_label.text())
     assert window.last_export.frames == 6  # Engine frames at 0.20 ... 0.25 s
     frames = open_log(tmp_path / "cut.blf").frames
-    assert set(frames.channel.tolist()) == {5}
+    assert set(frames.channel.tolist()) == {1}
     assert frames.arbitration_id.tolist() == [0x100] * 6
     assert frames.seconds()[0] == pytest.approx(0.0, abs=1e-6)
     assert (tmp_path / "cut.csv").is_file()
@@ -883,7 +878,7 @@ def test_several_logs_stay_open_and_the_active_one_drives_the_window(window, log
     panel = window.logs_panel
     assert panel.table.rowCount() == 2
     assert panel.table.item(1, 1).text() == "second.blf"
-    assert panel.table.item(1, 6).text() == "10"
+    assert panel.table.item(1, 5).text() == "10"
     panel.activate_requested.emit(window.logs.entries[1])
     app.processEvents()
     assert window.logs.active.name == "second.blf"
@@ -944,7 +939,7 @@ def test_workspace_restores_every_log(window, log_files, tmp_path, legacy, app):
 
     data = json.loads(saved.read_text(encoding="utf-8"))
     sources = data["measurement"]["sources"]
-    assert data["version"] == 8 and [source["enabled"] for source in sources] == [True, False]
+    assert data["version"] == 9 and [source["enabled"] for source in sources] == [True, False]
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -1595,7 +1590,7 @@ def test_workspace_keeps_the_trace_mode(app, window, legacy, log_files, tmp_path
     window.save_workspace(tmp_path / "chrono.json")
     saved = tmp_path / "chrono.cantoolbox.json"
     data = json.loads(saved.read_text(encoding="utf-8"))
-    assert data["version"] == 8 and data["trace"]["mode"] == "chronological"
+    assert data["version"] == 9 and data["trace"]["mode"] == "chronological"
 
     other = MainWindow(QSettings(str(tmp_path / "other.ini"), QSettings.Format.IniFormat), legacy=legacy)
     try:
@@ -2220,3 +2215,47 @@ def test_open_logs_are_sources_of_one_measurement_with_one_enabled(window, log_f
     window.logs.set_active(first)
     assert window.logs.measurement().enabled() == (0,) and (first.enabled, last.enabled) == (True, False)
     assert window.view.frames is first.log.frames  # one enabled source is shown as read
+
+
+def _engine_log(path, channel, raw=0x1F40):
+    """Ten Engine frames on one channel (0 is CAN 1)."""
+    with can.BLFWriter(path) as writer:
+        for index in range(10):
+            writer.on_message_received(can.Message(
+                timestamp=1_700_000_200 + index * 0.01, arbitration_id=0x100, is_extended_id=False,
+                data=bytes([raw & 0xFF, raw >> 8, 0, 0, 0, 0, 0, 0]), channel=channel,
+            ))
+    return path
+
+
+def test_a_plotted_signal_follows_its_message_to_another_channel(window, log_files, tmp_path):
+    """Plotted from a log with Engine on CAN 1, the signal is still drawn when Engine was logged on CAN 2."""
+    from can_toolbox.canlog.refs import SignalRef
+
+    _load(window, log_files[0])
+    window.plot_signal(SignalRef(1, 0x100, "Engine", "Rpm").follow())
+    ref = window.signals.entries()[0].ref
+    assert ref.follows
+    assert window.series_for(ref).channel == 1
+
+    window.close_logs(list(window.logs))
+    _load(window, _engine_log(tmp_path / "can2.blf", channel=1, raw=0x4E20))
+    wait_until(lambda: window.series_for(ref) is not None)
+    series = window.series_for(ref)
+    assert series.channel == 2 and series.values[0] == 5000.0
+    assert series.label == "Rpm (Engine, CAN 2)"
+    assert [entry.ref for entry in window.signals.entries()] == [ref]
+
+
+def test_a_signal_stored_on_two_channels_is_restored_once_and_follows(window, log_files, tmp_path):
+    from dataclasses import replace
+
+    from can_toolbox.canlog.refs import SignalRef
+    from can_toolbox.canlog.workspace import GraphicsPage, PlottedSignal
+
+    _load(window, log_files[0])
+    pinned = [PlottedSignal(SignalRef(channel, 0x100, "Engine", "Rpm")) for channel in (1, 2)]
+    workspace = replace(window.current_workspace(), graphics=(GraphicsPage(signals=tuple(pinned)),))
+    window._restore_view_settings(workspace)
+    assert [entry.ref for entry in window.signals.entries()] == [SignalRef(1, 0x100, "Engine", "Rpm").follow()]
+    assert "was stored for several channels" in window.info.toPlainText()

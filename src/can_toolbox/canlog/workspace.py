@@ -9,7 +9,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from can_toolbox.canlog.bitrate import Bitrate
-from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair, validate_sets
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MAX_MARKERS, Marker, MarkerSet
 from can_toolbox.canlog.refs import SignalRef
@@ -29,7 +28,9 @@ FORMAT = "can-toolbox-workspace"
 #    ranges (phase B); bus bitrates (phase C). Files without these blocks open with none.
 #    7 (2.6): sources no longer store channels; older choices are reported and ignored.
 # 8: several Graphics pages (graph.pages, graph.active); files up to 7 read as one page.
-VERSION = 8
+# 9 (2.9): no channel mapping (sets and per-source choices of older files are reported and ignored); a plotted
+#    DBC signal with channel 0 follows its message to the channel its DBC decodes it on.
+VERSION = 9
 TRACE_MODES = ("chronological", "fixed")
 # The values of ``measurement.MergeMode`` (that module needs the engine stack, this one must not).
 MERGE_MODES = ("date_time", "timestamp_only")
@@ -120,8 +121,6 @@ class SourceEntry:
     path: str
     enabled: bool = True
     offset_ns: int = 0
-    # A name in ``Workspace.mapping_sets``; None: channels as logged.
-    mapping: str | None = None
 
 
 @dataclass(frozen=True)
@@ -138,7 +137,6 @@ class GraphicsPage:
 class Workspace:
     sources: tuple[SourceEntry, ...] = ()
     merge_mode: str = "date_time"
-    mapping_sets: tuple[ChannelMapSet, ...] = ()
     # The bitrates the user typed per channel, for the bus-load estimate (a DBC's own are read from the DBC).
     bitrates: tuple[tuple[int, Bitrate], ...] = ()
     dbcs: tuple[tuple[str, int], ...] = ()
@@ -224,19 +222,6 @@ def _resolve(path: str, base: Path) -> str:
     return str(candidate if candidate.is_absolute() else (base / candidate).resolve())
 
 
-def _mapping_data(mapping: ChannelMapSet) -> dict:
-    return {"name": mapping.name,
-            "pairs": [{"bus": pair.bus, "source": pair.source, "destination": pair.destination}
-                      for pair in mapping.pairs]}
-
-
-def _read_mapping_set(item: dict) -> ChannelMapSet:
-    name = str(item["name"]).strip()
-    if not name:
-        raise ValueError("a channel mapping set needs a name")
-    pairs = tuple(ChannelPair(int(pair["source"]), int(pair["destination"]), str(pair.get("bus", "CAN")))
-                  for pair in item.get("pairs", []))
-    return ChannelMapSet(name, pairs)
 
 
 def _markers_data(markers: MarkerSet) -> dict:
@@ -378,12 +363,10 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
                     "path": _portable(source.path, base),
                     "enabled": source.enabled,
                     "offset_ns": source.offset_ns,
-                    "mapping": source.mapping,
                     **({"channels": list(legacy[source.path])} if source.path in legacy else {}),
                 }
                 for source in workspace.sources
             ],
-            "mapping_sets": [_mapping_data(mapping) for mapping in workspace.mapping_sets],
             "bitrates": [
                 {"channel": channel, "nominal": bitrate.nominal, "data": bitrate.data}
                 for channel, bitrate in workspace.bitrates
@@ -440,29 +423,28 @@ def _legacy_channels(file: str, channels) -> tuple[tuple[str, tuple[int, ...]], 
                             "every channel is loaded")
 
 
-def _read_measurement(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], str, tuple[ChannelMapSet, ...],
-                                                       tuple[str, ...], tuple[tuple[str, tuple[int, ...]], ...]]:
-    """Version 6: the ``measurement`` block; a source's ``channels`` (before 2.6) is only reported."""
+_NO_MAPPING = "The channel mapping of an older version is ignored; logs open with the channels they were logged on"
+
+
+def _read_measurement(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], str, tuple[str, ...],
+                                                       tuple[tuple[str, tuple[int, ...]], ...]]:
+    """Version 6: the ``measurement`` block. A source's ``channels`` (before 2.6) and the channel mapping (before
+    2.9: ``mapping_sets`` and a source's ``mapping``) are only reported."""
     block = data.get("measurement", {})
     if not isinstance(block, dict):
         raise TypeError("the measurement must be an object")
     merge_mode = str(block.get("merge_mode", "date_time"))
     if merge_mode not in MERGE_MODES:
         raise ValueError(f"unknown merge mode {merge_mode!r}")
-    sets = tuple(_read_mapping_set(item) for item in block.get("mapping_sets", []))
-    validate_sets(sets)
-    known = {mapping.name for mapping in sets}
     sources: list[SourceEntry] = []
     notes: list[str] = []
+    mapped = bool(block.get("mapping_sets"))
     legacy: list[tuple[str, tuple[int, ...]]] = []
     for item in block.get("sources", []):
         file = _resolve(str(item["path"]), base)
         if not file:
             raise ValueError("a source has no path")
-        mapping = item.get("mapping")
-        if mapping is not None and str(mapping) not in known:
-            notes.append(f"{Path(file).name}: channel mapping '{mapping}' not found; the log opens without mapping")
-            mapping = None
+        mapped = mapped or item.get("mapping") is not None
         channels = item.get("channels")
         if channels is not None:
             chosen, note = _legacy_channels(file, channels)
@@ -470,11 +452,12 @@ def _read_measurement(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], 
             notes.append(note)
         sources.append(SourceEntry(
             path=file, enabled=bool(item.get("enabled", True)), offset_ns=_read_offset(item.get("offset_ns", 0), file),
-            mapping=None if mapping is None else str(mapping),
         ))
     if len({str(Path(source.path)).casefold() for source in sources}) != len(sources):
         raise ValueError("a log is listed twice")
-    return tuple(sources), merge_mode, sets, tuple(notes), tuple(legacy)
+    if mapped:
+        notes.append(_NO_MAPPING)
+    return tuple(sources), merge_mode, tuple(notes), tuple(legacy)
 
 
 def _read_bitrates(data: dict) -> tuple[tuple[int, Bitrate], ...]:
@@ -532,10 +515,10 @@ def load_workspace(path: Path) -> Workspace:
         raise WorkspaceError(f"{path.name} was saved by a newer CAN Toolbox (version {data.get('version')})")
     try:
         if int(data.get("version", 0)) >= 6:
-            sources, merge_mode, mapping_sets, notes, legacy = _read_measurement(data, base)
+            sources, merge_mode, notes, legacy = _read_measurement(data, base)
         else:
             sources, notes, legacy = _read_old_logs(data, base)
-            merge_mode, mapping_sets = "date_time", ()
+            merge_mode = "date_time"
         trace = data.get("trace", {})
         graph = data.get("graph", {})
         # An unknown or missing mode (a file from 2.4) opens in fixed position.
@@ -555,7 +538,6 @@ def load_workspace(path: Path) -> Workspace:
         return Workspace(
             sources=sources,
             merge_mode=merge_mode,
-            mapping_sets=mapping_sets,
             bitrates=_read_bitrates(data) if int(data.get("version", 0)) >= 6 else (),
             dbcs=tuple((_resolve(str(item["path"]), base), int(item.get("channel", 0))) for item in data.get("dbcs", [])),
             filter=str(trace.get("filter", "")),

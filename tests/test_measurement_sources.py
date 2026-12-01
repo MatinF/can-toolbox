@@ -6,7 +6,6 @@ import dataclasses
 
 import numpy as np
 
-from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
 from can_toolbox.canlog.measurement import (
     IssueKind,
     Measurement,
@@ -53,9 +52,6 @@ def test_the_same_channel_over_the_same_time_overlaps():
 def test_other_channels_at_the_same_time_are_a_multi_canoe_measurement():
     a, b = _run("a.blf", EPOCH, start_time=EPOCH), _run("b.blf", EPOCH, channel=1, start_time=EPOCH)
     assert _overlaps([Source(a), Source(b)]) == ()
-    # Once a mapping puts both on one channel they overlap.
-    moved = Source(b, channel_map=ChannelMapSet("m", (ChannelPair(2, 1),)))
-    assert [(item.channel, item.first, item.second) for item in _overlaps([Source(a), moved])] == [(1, 0, 1)]
 
 
 def test_touching_ends_and_channel_zero_do_not_overlap():

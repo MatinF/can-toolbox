@@ -98,7 +98,7 @@ def test_what_changes_the_open_logs_waits_for_stop(online):
     window, sender, _ = online
     window.start_measurement()
     for action in (window.open_action, window.add_logs_action, window.add_folder_action, window.export_action,
-                   window.channel_mapping_action, window.new_workspace_action, window.open_workspace_action,
+                   window.new_workspace_action, window.open_workspace_action,
                    window.start_action):
         assert not action.isEnabled(), action.text()
     assert window.filters.search_input.isEnabled() and window.signal_panel.isEnabled()

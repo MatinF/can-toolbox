@@ -235,7 +235,7 @@ def _table_covers(series) -> bool:
 
 def lane_title(series) -> str:
     """The full name of a lane's signal with its unit: what the axis tooltip and the hover show first."""
-    return f"{series.ref.label} [{series.unit}]" if series.unit else series.ref.label
+    return f"{series.label} [{series.unit}]" if series.unit else series.label
 
 
 def hover_text(series, seconds: float, tr) -> str:

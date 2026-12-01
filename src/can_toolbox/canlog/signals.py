@@ -12,7 +12,7 @@ from can_toolbox.canlog.text import clean_comment
 from can_toolbox.canlog.view import LogView
 
 __all__ = ["GAP_FACTOR", "CatalogEntry", "SignalRef", "SignalSeries", "SignalSource", "decode_window",
-           "estimate_period"]
+           "estimate_period", "matching_channels"]
 
 # Half a microsecond: closer than any CAN timestamp, so a cursor sitting exactly
 # on a change still steps to the next one.
@@ -55,6 +55,19 @@ class SignalSeries:
     offset: float = 0.0
     # Nominal send period in seconds; ``None`` for event-driven signals, which have no gaps.
     period: float | None = None
+    # The channel the values were decoded on (``None``: ``ref.channel``) and the other channels that carry the
+    # message of a following ref; the lowest one is drawn.
+    channel: int | None = None
+    other_channels: tuple[int, ...] = ()
+
+    @property
+    def shown_channel(self) -> int:
+        return self.ref.channel if self.channel is None else self.channel
+
+    @property
+    def label(self) -> str:
+        """The signal, its message and the channel drawn: ``Rpm (Engine, CAN 2)``."""
+        return f"{self.ref.signal} ({self.ref.message}, CAN {self.shown_channel})"
 
     def value_at(self, seconds: float) -> float | None:
         """Sample-and-hold value at ``seconds``; ``None`` before the first sample."""
@@ -193,6 +206,7 @@ class SignalSource:
         # Counts the changes of ``bitrates``: a batch decoded under an older count holds stale bus loads.
         self.bitrate_generation = 0
         self._groups: dict[int, np.ndarray] | None = None
+        self._key_channels: dict[int, tuple[int, ...]] | None = None
         self._decoded: dict[tuple[int, int], dict[str, tuple[np.ndarray, np.ndarray]]] = {}
 
     def _rows(self) -> dict[int, np.ndarray]:
@@ -225,38 +239,55 @@ class SignalSource:
         present = set(np.unique(self.view.frames.channel).tolist())
         return sorted(channel for channel in self.bitrates if channel and channel in present)
 
+    def _channels_by_key(self) -> dict[int, tuple[int, ...]]:
+        """The channels each message key is logged on, sorted."""
+        if self._key_channels is None:
+            channel = self.view.frames.channel
+            self._key_channels = {key: tuple(np.unique(channel[rows]).tolist()) for key, rows in self._rows().items()}
+        return self._key_channels
+
+    def channels_of(self, ref: SignalRef) -> tuple[int, ...]:
+        """The channels of the log ``ref`` can be decoded on, lowest first; a pinned ref has at most its own."""
+        if ref.key == BUS_KEY:
+            return (ref.channel,) if self.has_signal(ref) else ()
+        present = self._channels_by_key().get(ref.key, ())
+        if not ref.follows:
+            present = tuple(channel for channel in present if channel == ref.channel)
+        return matching_channels(self.view.database, ref, present)
+
     def has_signal(self, ref: SignalRef) -> bool:
-        """Whether the log carries ``ref`` (its message on its channel, in a DBC); decodes nothing."""
+        """Whether the log carries ``ref`` (its message on its channel, or on any channel for a following ref,
+        in a DBC); decodes nothing."""
         if ref.key == BUS_KEY:
             return ref.message == BUS_MESSAGE and ref.signal == BUS_LOAD_SIGNAL and ref.channel in self._bus_channels()
-        codec = self.view.database.codec(ref.key, ref.channel)
-        if codec is None or codec.name != ref.message:
-            return False
-        if ref.signal not in {signal.name for signal in codec.message.signals}:
-            return False
-        rows = self._rows().get(ref.key)
-        return rows is not None and bool(np.any(self.view.frames.channel[rows] == ref.channel))
+        return bool(self.channels_of(ref))
 
     def frame_values(self, ref: SignalRef) -> tuple[np.ndarray, np.ndarray]:
         """``(rows of view.frames, physical values)`` of ``ref``, one pair per frame that carries it; KeyError
         as :meth:`series` when the log's DBC has no such signal."""
-        return self._signal(ref)[1]
+        return self._signal(ref)[2]
 
     def _signal(self, ref: SignalRef):
-        codec = self.view.database.codec(ref.key, ref.channel)
+        """``(channels, codec, (rows, values))``: the channels ``ref`` is on, lowest first, and its decode on the
+        first one. A following ref that is on no channel of the log raises KeyError like a pinned one."""
+        channels = self.channels_of(ref) if ref.follows else (ref.channel,)
+        if not channels:
+            raise KeyError(f"No DBC message {ref.message} for ID key {ref.key:#x} on any channel of the log")
+        channel = channels[0]
+        codec = self.view.database.codec(ref.key, channel)
         if codec is None or codec.name != ref.message:
-            raise KeyError(f"No DBC message {ref.message} for ID key {ref.key:#x} on CAN {ref.channel}")
-        decoded = self._decode(codec, ref.channel)
+            raise KeyError(f"No DBC message {ref.message} for ID key {ref.key:#x} on CAN {channel}")
+        decoded = self._decode(codec, channel)
         if ref.signal not in {signal.name for signal in codec.message.signals}:
             raise KeyError(f"{ref.message} has no signal {ref.signal}")
-        return codec, decoded.get(ref.signal, (np.zeros(0, np.int64), np.zeros(0)))
+        return channels, codec, decoded.get(ref.signal, (np.zeros(0, np.int64), np.zeros(0)))
 
     def series(self, ref: SignalRef) -> SignalSeries:
         if ref.key == BUS_KEY:
             return self._bus_load(ref)
-        codec, (rows, values) = self._signal(ref)
+        channels, codec, (rows, values) = self._signal(ref)
         frames = self.view.frames
-        return _build_series(ref, codec, (frames.time_ns[rows] - self.view.origin_ns) / 1e9, values)
+        return _build_series(ref, codec, (frames.time_ns[rows] - self.view.origin_ns) / 1e9, values, channels)
 
     def _bus_load(self, ref: SignalRef) -> SignalSeries:
         """The estimated bus load of ``ref.channel`` in percent, one value per 100 ms from the view origin.
@@ -274,7 +305,8 @@ class SignalSource:
         if ref.channel not in self._bus_channels():
             raise KeyError(f"The log has no frames on CAN {ref.channel}")
         seconds, percent = bus_load_series(self.view, ref.channel, bitrate)
-        return SignalSeries(ref=ref, time=seconds, values=percent, unit="%", minimum=0.0, maximum=100.0, period=None)
+        return SignalSeries(ref=ref, time=seconds, values=percent, unit="%", minimum=0.0, maximum=100.0, period=None,
+                            channel=ref.channel)
 
     def _decode(self, codec: MessageCodec, channel: int) -> dict[str, tuple[np.ndarray, np.ndarray]]:
         cache_key = (codec.key, channel)
@@ -285,8 +317,12 @@ class SignalSource:
         return self._decoded[cache_key]
 
 
-def _build_series(ref: SignalRef, codec, times: np.ndarray, values: np.ndarray) -> SignalSeries:
-    """The series of ``ref`` from decoded ``values`` at ``times`` (seconds); sorts them when they are not."""
+def _build_series(ref: SignalRef, codec, times: np.ndarray, values: np.ndarray,
+                  channels: tuple[int, ...] = ()) -> SignalSeries:
+    """The series of ``ref`` from decoded ``values`` at ``times`` (seconds); sorts them when they are not.
+
+    ``channels`` are the channels ``ref`` is on, the decoded one first (empty: ``ref.channel``).
+    """
     if len(times) > 1 and not bool(np.all(times[1:] >= times[:-1])):
         order = np.argsort(times, kind="stable")
         times, values = times[order], values[order]
@@ -303,13 +339,32 @@ def _build_series(ref: SignalRef, codec, times: np.ndarray, values: np.ndarray) 
         maximum=signal.maximum,
         scale=float(signal.scale),
         offset=float(signal.offset),
+        channel=channels[0] if channels else ref.channel,
+        other_channels=tuple(channels[1:]),
     )
 
 
-def decode_window(view: LogView, refs, low_ns: int, high_ns: int) -> dict[SignalRef, SignalSeries]:
+def matching_channels(database, ref: SignalRef, channels) -> tuple[int, ...]:
+    """The channels among ``channels`` where the DBC that decodes the channel describes ``ref``: same message key,
+    same message name, and the signal in it. Sorted; a DBC assigned to another channel never matches."""
+    found = []
+    for channel in sorted({int(number) for number in channels}):
+        codec = database.codec(ref.key, channel)
+        if (codec is not None and codec.name == ref.message
+                and ref.signal in {signal.name for signal in codec.message.signals}):
+            found.append(channel)
+    return tuple(found)
+
+
+def decode_window(view: LogView, refs, low_ns: int, high_ns: int,
+                  channels: dict[SignalRef, tuple[int, ...]] | None = None) -> dict[SignalRef, SignalSeries]:
     """The series of ``refs`` over the frames with ``low_ns <= time <= high_ns`` only, so following a live capture
     costs the width of the window and not the length of the capture. Times are seconds from the view origin, as
-    in :meth:`SignalSource.series`. A ref the view's DBC cannot decode (or the bus load) is left out."""
+    in :meth:`SignalSource.series`. A ref the view's DBC cannot decode (or the bus load) is left out.
+
+    ``channels`` gives the channels of a following ref, lowest first (from the whole capture, so the channel drawn
+    does not change with the window); a following ref it does not list is resolved within the window.
+    """
     frames = view.frames
     times = frames.time_ns
     order_times = view.order_times
@@ -318,23 +373,33 @@ def decode_window(view: LogView, refs, low_ns: int, high_ns: int) -> dict[Signal
     window = view.order[first: max(first, last)]
     window = window[(times[window] >= low_ns) & (times[window] <= high_ns)]
     keys = keys_of(frames.arbitration_id[window], frames.flags[window])
-    channels = frames.channel[window]
+    window_channels = frames.channel[window]
     result: dict[SignalRef, SignalSeries] = {}
     decoded: dict[tuple[int, int], dict[str, tuple[np.ndarray, np.ndarray]]] = {}
+    known = channels or {}
     for ref in refs:
         if ref.key == BUS_KEY:
             continue
-        codec = view.database.codec(ref.key, ref.channel)
+        if ref.follows:
+            on = known.get(ref)
+            if on is None:
+                on = matching_channels(view.database, ref, np.unique(window_channels[keys == ref.key]).tolist())
+            if not on:
+                continue
+        else:
+            on = (ref.channel,)
+        channel = on[0]
+        codec = view.database.codec(ref.key, channel)
         if codec is None or codec.name != ref.message:
             continue
         if ref.signal not in {signal.name for signal in codec.message.signals}:
             continue
-        cache_key = (ref.key, ref.channel)
+        cache_key = (ref.key, channel)
         if cache_key not in decoded:
-            rows = window[(keys == ref.key) & (channels == ref.channel)]
+            rows = window[(keys == ref.key) & (window_channels == channel)]
             decoded[cache_key] = codec.decode(frames, rows)
         rows, values = decoded[cache_key].get(ref.signal, (np.zeros(0, np.int64), np.zeros(0)))
-        result[ref] = _build_series(ref, codec, (times[rows] - view.origin_ns) / 1e9, values)
+        result[ref] = _build_series(ref, codec, (times[rows] - view.origin_ns) / 1e9, values, on)
     return result
 
 

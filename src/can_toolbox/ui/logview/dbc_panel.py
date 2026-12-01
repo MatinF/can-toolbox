@@ -1,4 +1,4 @@
-"""The DBC Files panel: the DBC files of the window under the channel each one decodes, beside Channel Mapping."""
+"""The DBC Files panel: CANoe's Database Management tree, Channels > CAN > channel > the DBC files it decodes."""
 
 from __future__ import annotations
 
@@ -9,12 +9,8 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QHBoxLayout,
-    QHeaderView,
     QLabel,
     QMenu,
-    QPushButton,
-    QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -27,6 +23,13 @@ from can_toolbox.ui.logview.log_set import LogSet
 from can_toolbox.ui.widgets import TextBinder
 
 _DATA = Qt.ItemDataRole.UserRole
+_KIND = Qt.ItemDataRole.UserRole + 1
+# What a tree item is: the root, the CAN bus, a channel (data: its number, 0 for all), a DBC (data: (path, channel)).
+ROOT, BUS, CHANNEL, DBC = "root", "bus", "channel", "dbc"
+
+
+def kind_of(item) -> str | None:
+    return None if item is None else item.data(0, _KIND)
 
 
 class _DbcTree(QTreeWidget):
@@ -37,13 +40,14 @@ class _DbcTree(QTreeWidget):
     delete_pressed = Signal()
 
     def channel_at(self, point) -> int | None:
+        """The channel of the node at ``point``, or of the DBC file there; None elsewhere."""
         item = self.itemAt(point)
-        if item is not None and item.parent() is not None:
+        if kind_of(item) == DBC:
             item = item.parent()
-        return None if item is None else int(item.data(0, _DATA))
+        return int(item.data(0, _DATA)) if kind_of(item) == CHANNEL else None
 
     def selected_dbcs(self) -> list[tuple[str, int]]:
-        return [tuple(item.data(0, _DATA)) for item in self.selectedItems() if item.parent() is not None]
+        return [tuple(item.data(0, _DATA)) for item in self.selectedItems() if kind_of(item) == DBC]
 
     @staticmethod
     def _dbc_urls(event) -> list[str]:
@@ -88,7 +92,7 @@ class _DbcTree(QTreeWidget):
 
 
 class DbcPanel(QWidget):
-    """Two sections side by side: **DBC Files** (this class) and **Channel Mapping** (set with :meth:`set_mapping`)."""
+    """The DBC files under the channel each one decodes; right-click a channel to add one, drag to move one."""
 
     add_requested = Signal(int)  # the channel to assign the chosen files to
     remove_requested = Signal(list)
@@ -103,11 +107,13 @@ class DbcPanel(QWidget):
         self.logs = logs
         # The window sets this to say which channels the open logs have.
         self.open_channels: Callable[[], set[int]] = set
-        self._collapsed: set[int] = set()
+        # Collapsed nodes: (ROOT, 0), (BUS, 0) or (CHANNEL, number).
+        self._collapsed: set[tuple[str, int]] = set()
         self._refreshing = False
 
         self.tree = _DbcTree()
-        self.tree.setColumnCount(2)
+        self.tree.setColumnCount(1)
+        self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(True)
         self.tree.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
         self.tree.setDragEnabled(True)
@@ -115,45 +121,14 @@ class DbcPanel(QWidget):
         self.tree.setDropIndicatorShown(True)
         self.tree.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        header = self.tree.header()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.add_button = QPushButton()
-        self.remove_button = QPushButton()
-        buttons = QHBoxLayout()
-        buttons.addWidget(self.add_button)
-        buttons.addWidget(self.remove_button)
-        buttons.addStretch()
-        self.dbc_title = QLabel()
-        self.dbc_title.setObjectName("sectionTitle")
-        self.dbc_hint = QLabel()
-        self.dbc_hint.setObjectName("hintLabel")
-        self.dbc_hint.setWordWrap(True)
-        left = QWidget()
-        left_layout = QVBoxLayout(left)
-        left_layout.setContentsMargins(6, 6, 6, 6)
-        left_layout.addWidget(self.dbc_title)
-        left_layout.addWidget(self.dbc_hint)
-        left_layout.addWidget(self.tree, 1)
-        left_layout.addLayout(buttons)
-
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.addWidget(left)
-        self.mapping_title = QLabel()
-        self.mapping_title.setObjectName("sectionTitle")
-        self._right = QWidget()
-        self._right_layout = QVBoxLayout(self._right)
-        self._right_layout.setContentsMargins(6, 6, 6, 6)
-        self._right_layout.addWidget(self.mapping_title)
-        self.splitter.addWidget(self._right)
-        self.splitter.setStretchFactor(0, 1)
-        self.splitter.setStretchFactor(1, 1)
+        self.hint = QLabel()
+        self.hint.setObjectName("hintLabel")
+        self.hint.setWordWrap(True)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.splitter)
+        layout.setContentsMargins(6, 6, 6, 6)
+        layout.addWidget(self.tree, 1)
+        layout.addWidget(self.hint)
 
-        self.add_button.clicked.connect(lambda: self.add_requested.emit(self.target_channel()))
-        self.remove_button.clicked.connect(self._remove_selected)
         self.tree.delete_pressed.connect(self._remove_selected)
         self.tree.dropped.connect(self._drop_on)
         self.tree.files_dropped.connect(self.files_dropped)
@@ -161,7 +136,6 @@ class DbcPanel(QWidget):
         self.tree.itemCollapsed.connect(self._remember_collapsed)
         self.tree.itemExpanded.connect(self._remember_collapsed)
         self.tree.customContextMenuRequested.connect(self._show_menu)
-        self.tree.itemSelectionChanged.connect(self._enable_buttons)
         dbcs.changed.connect(self.refresh)
         logs.changed.connect(self.refresh)
         logs.view_changed.connect(self.refresh)
@@ -169,94 +143,93 @@ class DbcPanel(QWidget):
         self._editable = True
         self.update_language()
 
-    # -- the mapping section -------------------------------------------------------
-
-    def set_mapping(self, widget: QWidget) -> None:
-        """The Channel Mapping section: the editor the window built."""
-        self._right_layout.addWidget(widget, 1)
-
     # -- contents ------------------------------------------------------------------
 
     def update_language(self) -> None:
-        tr = self._binder.tr
-        self.dbc_title.setText(tr("DBC Files"))
-        self.dbc_hint.setText(tr("A DBC assigned to a channel wins over one assigned to all channels."))
-        self.mapping_title.setText(tr("Channel Mapping"))
-        self.add_button.setText(tr("Add…"))
-        self.remove_button.setText(tr("Remove"))
-        self.tree.setHeaderLabels([tr("DBC file"), tr("Folder")])
+        self.hint.setText(self._binder.tr(
+            "Right-click a channel to add a database, or drop .dbc files on it. A database on a channel wins over "
+            "one on All channels."))
         self.refresh()
 
     def _theme_changed(self, _theme=None) -> None:
-        self.refresh()
+        self.refresh()  # the icons are tinted for the theme
 
     def set_editable(self, editable: bool) -> None:
         """The tree follows the window: nothing changes the DBC set while a log is being read."""
         self._editable = editable
         self.tree.setEnabled(editable)
-        self._enable_buttons()
-
-    def _enable_buttons(self) -> None:
-        self.add_button.setEnabled(self._editable)
-        self.remove_button.setEnabled(self._editable and bool(self.tree.selected_dbcs()))
 
     def channel_name(self, channel: int) -> str:
-        return self._binder.tr("All channels") if channel == 0 else f"CAN {channel}"
+        tr = self._binder.tr
+        return tr("All channels") if channel == 0 else tr("Channel {number}", number=channel)
 
     def _channels(self) -> list[int]:
         return sorted({0, *self.dbcs.channels(), *self.open_channels()})
 
+    def _node(self, parent, text: str, kind: str, data, icon: str) -> QTreeWidgetItem:
+        item = QTreeWidgetItem([text])
+        item.setData(0, _KIND, kind)
+        item.setData(0, _DATA, data)
+        item.setIcon(0, app_theme.icon(icon))
+        if parent is None:
+            self.tree.addTopLevelItem(item)
+        else:
+            parent.addChild(item)
+        return item
+
     def refresh(self) -> None:
-        """Rebuild the tree: a node per channel in use, the DBC files of each below it, missing ones in grey."""
+        """Rebuild the tree: Channels > CAN > a node per channel in use > its DBC files, missing ones in grey."""
         self._refreshing = True
-        selected = {tuple(item.data(0, _DATA)) for item in self.tree.selectedItems() if item.parent() is not None}
+        selected = set(self.tree.selected_dbcs())
         try:
             self.tree.clear()
             grey = QBrush(QColor(app_theme.manager.theme.disabled_text))
             tr = self._binder.tr
+            plain = Qt.ItemFlag.ItemIsEnabled
+            root = self._node(None, tr("Channels"), ROOT, 0, "bus")
+            root.setFlags(plain)
+            bus = self._node(root, "CAN", BUS, 0, "bus")
+            bus.setFlags(plain)
             for channel in self._channels():
-                node = QTreeWidgetItem([self.channel_name(channel), ""])
-                node.setData(0, _DATA, channel)
-                node.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDropEnabled)
-                font = node.font(0)
-                font.setBold(True)
-                node.setFont(0, font)
-                self.tree.addTopLevelItem(node)
+                node = self._node(bus, self.channel_name(channel), CHANNEL, channel, "channel")
+                node.setFlags(plain | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDropEnabled)
                 for path, assigned in self.dbcs.of_channel(channel):
-                    folder = str(Path(path).parent)
                     missing = not Path(path).is_file()
-                    child = QTreeWidgetItem([Path(path).name, f"{folder}  ({tr('Not found')})" if missing else folder])
-                    child.setData(0, _DATA, (path, assigned))
-                    child.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable
-                                   | Qt.ItemFlag.ItemIsDragEnabled)
+                    name = Path(path).name
+                    child = self._node(node, f"{name}  ({tr('Not found')})" if missing else name, DBC,
+                                       (path, assigned), "dbc")
+                    child.setFlags(plain | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
                     child.setToolTip(0, path)
-                    child.setToolTip(1, path)
                     if missing:
                         child.setForeground(0, grey)
-                        child.setForeground(1, grey)
-                    node.addChild(child)
                     child.setSelected((path, assigned) in selected)
-                node.setExpanded(channel not in self._collapsed)
+                node.setExpanded((CHANNEL, channel) not in self._collapsed)
+            bus.setExpanded((BUS, 0) not in self._collapsed)
+            root.setExpanded((ROOT, 0) not in self._collapsed)
         finally:
             self._refreshing = False
-        self._enable_buttons()
+
+    def channel_node(self, channel: int) -> QTreeWidgetItem | None:
+        """The tree node of ``channel`` (0: All channels), or None when it is not listed."""
+        root = self.tree.topLevelItem(0)
+        bus = root.child(0) if root is not None else None
+        for index in range(bus.childCount() if bus is not None else 0):
+            node = bus.child(index)
+            if int(node.data(0, _DATA)) == channel:
+                return node
+        return None
 
     def _remember_collapsed(self, node) -> None:
-        if self._refreshing or node.parent() is not None:
+        kind = kind_of(node)
+        if self._refreshing or kind == DBC:
             return
-        channel = int(node.data(0, _DATA))
+        key = (kind, int(node.data(0, _DATA)))
         if node.isExpanded():
-            self._collapsed.discard(channel)
+            self._collapsed.discard(key)
         else:
-            self._collapsed.add(channel)
+            self._collapsed.add(key)
 
     # -- actions -------------------------------------------------------------------
-
-    def target_channel(self) -> int:
-        """The channel a new file goes to: the selected node, or the channel of the selected file, else all."""
-        for item in self.tree.selectedItems():
-            return int((item.parent() or item).data(0, _DATA))
-        return 0
 
     def _remove_selected(self) -> None:
         items = self.tree.selected_dbcs()
@@ -273,15 +246,33 @@ class DbcPanel(QWidget):
         self._drop_on(items, channel)
 
     def _double_clicked(self, item, _column) -> None:
-        if item.parent() is None or not self._editable:
+        if kind_of(item) != DBC or not self._editable:
             return
         path, channel = tuple(item.data(0, _DATA))
         if not Path(path).is_file():
             self.locate_requested.emit((path, channel))
 
     def _show_menu(self, point) -> None:
-        items = self.tree.selected_dbcs()
-        if not items or not self._editable:
+        if not self._editable:
+            return
+        item = self.tree.itemAt(point)  # the point is in viewport coordinates, as itemAt expects
+        kind = kind_of(item)
+        if kind == CHANNEL:
+            self._channel_menu(int(item.data(0, _DATA)), point)
+        elif kind == DBC:
+            if not item.isSelected():
+                self.tree.clearSelection()
+                item.setSelected(True)
+            self._dbc_menu(self.tree.selected_dbcs(), point)
+
+    def _channel_menu(self, channel: int, point) -> None:
+        menu = QMenu(self)
+        add_action = menu.addAction(app_theme.icon("dbc"), self._binder.tr("Add Database…"))
+        if menu.exec(self.tree.viewport().mapToGlobal(point)) is add_action:
+            self.add_requested.emit(channel)
+
+    def _dbc_menu(self, items: list, point) -> None:
+        if not items:
             return
         tr = self._binder.tr
         menu = QMenu(self)
