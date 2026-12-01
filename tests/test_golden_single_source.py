@@ -180,7 +180,6 @@ def test_cut(builder, tmp_path):
     view.apply(FrameFilter(channels=frozenset({1, 2})))
     data.append(_cut_data(view, ExportRequest(filtered=True)))
     view.apply(FrameFilter())
-    data.append(_cut_data(view, ExportRequest(channel_map=((1, 3), (3, 1)), rebase=True)))
     data.append(_cut_data(view, ExportRequest(rows=np.array([5, 3, 3, 100]))))
     check_golden("cut-mixed", data)
 

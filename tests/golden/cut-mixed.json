@@ -179,65 +179,6 @@
  {
   "arbitration_id": {
    "dtype": "uint32",
-   "sha256": "0a7869a9004c8b8605502477aa3ec830e9382d5f77d84d28a5e71b6164342c7c",
-   "shape": [
-    2500
-   ]
-  },
-  "channel": {
-   "dtype": "uint16",
-   "sha256": "4f292abca60d306c4b42ae6343003df6fb811c4826f84d18d4c3a238f6215e4d",
-   "shape": [
-    2500
-   ]
-  },
-  "dlc": {
-   "dtype": "uint8",
-   "sha256": "242067e4511404eabda57476762c27c87d96f5cb6388aeddd7257f5e31ea202e",
-   "shape": [
-    2500
-   ]
-  },
-  "flags": {
-   "dtype": "uint8",
-   "sha256": "6d30b26bf0a9c52ccd17b0311c6c5470406e5034177a1a839d8d70722b96e26d",
-   "shape": [
-    2500
-   ]
-  },
-  "offsets": {
-   "dtype": "int64",
-   "sha256": "cd904010413c860555253e69b4f9a5d883141248194513ca896f3993054d8be0",
-   "shape": [
-    2501
-   ]
-  },
-  "payload": {
-   "dtype": "uint8",
-   "sha256": "7b75ad50192f35489fce24b35b0d2ba465a5861f28fe32efa7ed8d82a9c3cb9f",
-   "shape": [
-    20652
-   ]
-  },
-  "rows": {
-   "dtype": "int64",
-   "sha256": "dfda9e56518558aae6d120abcb2937f0dd540f02fce13e6c078405d6d31de8c1",
-   "shape": [
-    2500
-   ]
-  },
-  "start_time": "1700000000",
-  "time_ns": {
-   "dtype": "int64",
-   "sha256": "4eecc06933eefa045a1afead031d00cc375709d6511d3a7e86773c7aeae628ee",
-   "shape": [
-    2500
-   ]
-  }
- },
- {
-  "arbitration_id": {
-   "dtype": "uint32",
    "sha256": "106b0b402faa9478443ed0db8a3137f93e829b8a1d5a2e3c84a1e2294ae072b6",
    "shape": [
     3

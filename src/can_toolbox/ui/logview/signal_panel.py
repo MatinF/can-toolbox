@@ -111,6 +111,14 @@ def build_y_range_menu(menu: QMenu, owner: Entry | Group, signals: SignalSet, gr
     fit_action.triggered.connect(lambda *_: graph.fit_lane_y(owner))
 
 
+def series_tooltip(series, tr) -> str:
+    """``Rpm (Engine, CAN 1)``, and for a message on several channels which others carry it."""
+    if not series.other_channels:
+        return series.label
+    others = ", ".join(f"CAN {channel}" for channel in series.other_channels)
+    return series.label + "\n" + tr("Also on {channels}: assign its DBC to one channel to choose.", channels=others)
+
+
 class SignalTreeModel(QAbstractItemModel):
     """Two levels: groups, then the signals in them; loose signals sit at the root."""
 
@@ -121,6 +129,8 @@ class SignalTreeModel(QAbstractItemModel):
         # (value, y, value2, min, max, delta, mean, std) per entry, filled by the panel.
         self.values: dict[int, tuple[str, ...]] = {}
         self.missing: set[int] = set()
+        # The tooltip of each entry with a series: the channel drawn and the other channels of its message.
+        self.labels: dict[int, str] = {}
         self._theme = app_theme.current_theme()
         # Translates a tooltip; the panel hands in its binder's.
         self.translate = lambda key, **_parameters: key
@@ -214,7 +224,7 @@ class SignalTreeModel(QAbstractItemModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             if id(item) in self.missing:
                 return f"{item.ref.label} — not in this log"
-            return item.ref.label
+            return self.labels.get(id(item), item.ref.label)
         if role == Qt.ItemDataRole.UserRole:
             return item.ref
         return None
@@ -315,7 +325,7 @@ class SignalTreeModel(QAbstractItemModel):
             try:
                 for drop in drops:
                     self.signals.add_message(
-                        drop.message, [SignalRef(drop.channel, drop.key, drop.message, name) for name in drop.signals])
+                        drop.message, [SignalRef(drop.channel, drop.key, drop.message, name).follow() for name in drop.signals])
             finally:
                 self.endResetModel()
         if not refs:
@@ -451,6 +461,7 @@ class SignalPanel(QWidget):
         low, high = (min(first, second), max(first, second)) if self._measuring else self._range
         values: dict[int, tuple[str, ...]] = {}
         missing: set[int] = set()
+        labels: dict[int, str] = {}
         for entry in self.signals.entries():
             series = self.series_for(entry.ref) if self.series_for else None
             # No samples means the active log does not carry this signal.
@@ -459,6 +470,7 @@ class SignalPanel(QWidget):
                     missing.add(id(entry))
                 values[id(entry)] = EMPTY_VALUES
                 continue
+            labels[id(entry)] = series_tooltip(series, self._binder.tr)
             start = series.value_at(first)
             delta = ""
             if self._measuring:
@@ -480,6 +492,7 @@ class SignalPanel(QWidget):
             )
         self.model.values = values
         self.model.missing = missing
+        self.model.labels = labels
         self.model.refresh()
 
     def _apply_measure_columns(self) -> None:

@@ -13,7 +13,6 @@ import numpy as np
 import pytest
 
 from can_toolbox.canlog.blf import ReadCancelled
-from can_toolbox.canlog.channel_map import ChannelMapSet, ChannelPair
 from can_toolbox.canlog.measurement import (
     IssueKind,
     MeasuredLog,
@@ -152,20 +151,6 @@ def test_an_unsorted_source_is_sorted_before_merging():
     _same(built.frames, expected)
 
 
-def test_channel_map_is_applied_to_the_channel_column():
-    messages = [_message(EPOCH + i * 0.01, channel=channel) for i, channel in enumerate((0, 1, 299, -1))]
-    log = _log("m.blf", messages, EPOCH)
-    assert log.frames.channel.tolist() == [1, 2, 300, 0]
-    mapped = Source(log, channel_map=ChannelMapSet("one-to-three", (ChannelPair(1, 3),)))
-    frames = mapped.frames()
-    assert frames.channel.tolist() == [3, 2, 300, 0]
-    assert np.shares_memory(frames.arbitration_id, log.frames.arbitration_id)
-    assert np.shares_memory(frames.payload, log.frames.payload)
-    assert mapped.channel_counts == {0: 1, 2: 1, 3: 1, 300: 1}
-    for identity in (ChannelMapSet("x"), ChannelMapSet("same", (ChannelPair(1, 1),))):
-        assert Measurement((Source(log, channel_map=identity),)).build().frames is log.frames
-
-
 @pytest.mark.parametrize("runs", [1, 2, 3, 7, 64])
 def test_merge_order_equals_a_stable_argsort(runs):
     rng = np.random.default_rng(runs)
@@ -223,17 +208,6 @@ def test_cancel_stops_a_build():
     a, b = _run("a.blf", EPOCH, start_time=EPOCH), _run("b.blf", EPOCH, channel=1, start_time=EPOCH)
     with pytest.raises(ReadCancelled):
         Measurement((Source(a), Source(b))).build(cancel=lambda: True)
-
-
-def test_channel_map_lookup():
-    mapping = ChannelMapSet("swap", (ChannelPair(1, 3), ChannelPair(3, 1), ChannelPair(2, 2)))
-    assert [mapping.destination(number) for number in (0, 1, 2, 3, 4, 300)] == [0, 3, 2, 1, 4, 300]
-    assert not mapping.is_identity() and ChannelMapSet("same", (ChannelPair(2, 2),)).is_identity()
-    lut = mapping.lut()
-    assert lut.dtype == np.uint16 and len(lut) == 65536 and not lut.flags.writeable
-    assert lut is mapping.lut()  # cached per set
-    column = np.array([1, 2, 3, 4, 0], np.uint16)
-    assert mapping.apply(column).tolist() == [3, 2, 1, 4, 0] and column.tolist() == [1, 2, 3, 4, 0]
 
 
 def test_merge_order_rejects_bad_bounds():

@@ -1,10 +1,9 @@
 """An offline measurement: open logs as sources merged into one time-ordered frame table (Qt-free).
 
-As in CANoe Offline Mode, every source can be enabled, shifted by an offset and given a channel
-mapping. The enabled sources are merged by date/time (one wall-clock axis, gaps between files stay
+As in CANoe Offline Mode, every source can be enabled and shifted by an offset. The enabled sources are merged by date/time (one wall-clock axis, gaps between files stay
 gaps) or by time stamp only (every source on its own time base, laid over each other).
 
-One enabled source without offset or mapping is returned as it is: no copy, no merge, so a single
+One enabled source without offset is returned as it is: no copy, no merge, so a single
 log behaves exactly as before measurements existed.
 """
 
@@ -18,7 +17,6 @@ from pathlib import Path
 import numpy as np
 
 from can_toolbox.canlog.blf import ReadCancelled
-from can_toolbox.canlog.channel_map import ChannelMapSet
 from can_toolbox.canlog.jit import njit
 from can_toolbox.canlog.markers import Marker
 from can_toolbox.canlog.reader import LogFile
@@ -69,7 +67,6 @@ class Source:
     enabled: bool = True
     # Added to every time stamp of this source, in nanoseconds; may be negative.
     offset_ns: int = 0
-    channel_map: ChannelMapSet | None = None
 
     @property
     def path(self):
@@ -84,31 +81,9 @@ class Source:
     def has_start_time(self) -> bool:
         return self.start_time > 0
 
-    @property
-    def channel_counts(self) -> dict[int, int]:
-        """Frames per destination channel in the whole file (``log.channel_counts`` through the map), sorted."""
-        counts: dict[int, int] = {}
-        for channel, count in self.log.channel_counts.items():
-            target = channel if self.channel_map is None else self.channel_map.destination(channel)
-            counts[target] = counts.get(target, 0) + count
-        return dict(sorted(counts.items()))
-
-    def channel_merges(self) -> dict[int, tuple[int, ...]]:
-        """Destination channels that receive more than one logged channel of this log (see ``ChannelMapSet.merges``)."""
-        return {} if self.channel_map is None else self.channel_map.merges(self._present_channels())
-
-    def merge_warnings(self) -> tuple[str, ...]:
-        return () if self.channel_map is None else self.channel_map.merge_warnings(self._present_channels())
-
-    def _present_channels(self) -> list[int]:
-        return sorted(self.log.channel_counts) or [int(number) for number in np.unique(self.log.frames.channel)]
-
     def frames(self) -> FrameTable:
-        """The frames with destination channels, not shifted in time; ``log.frames`` itself without a mapping."""
-        table = self.log.frames
-        if self.channel_map is None or self.channel_map.is_identity():
-            return table
-        return _replace(table, channel=self.channel_map.apply(table.channel))
+        """The frames as read, not shifted in time (``log.frames`` itself)."""
+        return self.log.frames
 
 
 @dataclass(frozen=True, eq=False)
@@ -160,7 +135,7 @@ class Measurement:
         """Merge the enabled sources into one table sorted by time (stable: equal time stamps keep source order).
 
         - No enabled source: an empty table, no members.
-        - One member, no offset, no (or an identity) mapping: ``frames is source.log.frames``, ``source`` None.
+        - One member without offset: ``frames is source.log.frames``, ``source`` None.
         - DATE_TIME: ``start_time`` is the earliest member start; each member is shifted by its start
           difference plus its offset. With two or more enabled sources, one without a start time is
           left out and reported as ``NO_START_TIME``.
@@ -189,7 +164,7 @@ class Measurement:
         if source.offset_ns:
             table = _replace(table, time_ns=table.time_ns + np.int64(source.offset_ns))
         return MeasuredLog(
-            table, self, (index,), None, tuple(source.log.warnings) + source.merge_warnings(), issues,
+            table, self, (index,), None, tuple(source.log.warnings), issues,
             markers=_shifted_markers(((index, source.offset_ns),), self), shifts=(source.offset_ns,),
         )
 
@@ -229,7 +204,7 @@ class Measurement:
         _check_cancel(cancel)
         warnings = tuple(f"{Path(self.sources[index].path).name}: {warning}"
                          for index in members
-                         for warning in (*self.sources[index].log.warnings, *self.sources[index].merge_warnings()))
+                         for warning in self.sources[index].log.warnings)
         moved_by = tuple(shift + self.sources[index].offset_ns for index, shift in zip(members, shifts))
         return MeasuredLog(
             joined, self, members, source_column, warnings, issues, _overlaps(members, spans),

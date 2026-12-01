@@ -10,8 +10,16 @@ from __future__ import annotations
 
 import numpy as np
 
+from can_toolbox.canlog.decode import MessageCodec, message_key
 from can_toolbox.canlog.refs import BUS_KEY, SignalRef
-from can_toolbox.canlog.signals import CatalogEntry, SignalSeries, SignalSource, _build_series, decode_window
+from can_toolbox.canlog.signals import (
+    CatalogEntry,
+    SignalSeries,
+    SignalSource,
+    _build_series,
+    decode_window,
+    matching_channels,
+)
 from can_toolbox.canlog.text import clean_comment
 
 WINDOW_NS = 120 * 10**9  # decoded back from the newest frame
@@ -39,10 +47,33 @@ class LiveSignalSource(SignalSource):
     def _bus_channels(self) -> list[int]:
         return []
 
+    def _seen_channels(self) -> dict[int, list[int]]:
+        """The channels each message key has been seen on so far (the whole capture, not the window)."""
+        seen: dict[int, list[int]] = {}
+        for stats in self.view.statistics():
+            seen.setdefault(stats.key, []).append(stats.channel)
+        return seen
+
+    def channels_of(self, ref: SignalRef, seen: dict[int, list[int]] | None = None) -> tuple[int, ...]:
+        """The channels ``ref`` decodes on; ``seen`` (from :meth:`_seen_channels`) saves rebuilding it per ref."""
+        if ref.key == BUS_KEY:
+            return ()
+        if seen is None:
+            seen = self._seen_channels()
+        present = seen.get(ref.key, [])
+        if not ref.follows:
+            present = [channel for channel in present if channel == ref.channel]
+        return matching_channels(self.view.database, ref, present)
+
     def has_signal(self, ref: SignalRef) -> bool:
         """The DBC describes ``ref``; it may not have been seen on the bus yet (its curve starts when it is)."""
         if ref.key == BUS_KEY:
             return False
+        if ref.follows:
+            return any(scope_message.name == ref.message
+                       and message_key(scope_message.frame_id, scope_message.is_extended_frame) == ref.key
+                       and ref.signal in {signal.name for signal in scope_message.signals}
+                       for _scope, scope_message in self.view.database.messages())
         codec = self.view.database.codec(ref.key, ref.channel)
         return (codec is not None and codec.name == ref.message
                 and ref.signal in {signal.name for signal in codec.message.signals})
@@ -53,17 +84,32 @@ class LiveSignalSource(SignalSource):
 
     def series_for(self, refs) -> dict[SignalRef, SignalSeries]:
         """A series (possibly empty) for each of ``refs`` that the DBC can decode, over the newest window."""
+        refs = list(refs)
         end = self.newest_ns()
-        found = decode_window(self.view, list(refs), end - self.window_ns, end)
+        seen = self._seen_channels() if any(ref.follows for ref in refs) else {}
+        channels = {ref: self.channels_of(ref, seen) for ref in refs if ref.follows}
+        found = decode_window(self.view, refs, end - self.window_ns, end, channels)
         result = {}
         for ref in refs:
             if ref in found:
                 result[ref] = found[ref]
                 continue
-            codec = self.view.database.codec(ref.key, ref.channel) if ref.key != BUS_KEY else None
-            if codec is not None and codec.name == ref.message:
-                result[ref] = _build_series(ref, codec, np.zeros(0), np.zeros(0))
+            if ref.key == BUS_KEY or not self.has_signal(ref):
+                continue
+            on = channels.get(ref) or (() if ref.follows else (ref.channel,))
+            codec = self._codec_of(ref, on)
+            if codec is not None:
+                result[ref] = _build_series(ref, codec, np.zeros(0), np.zeros(0), on)
         return result
+
+    def _codec_of(self, ref: SignalRef, channels: tuple[int, ...]):
+        """The codec of ``ref`` on its first channel, or (a following ref not seen yet) from any DBC that has it."""
+        if channels:
+            return self.view.database.codec(ref.key, channels[0])
+        for _scope, message in self.view.database.messages():
+            if message.name == ref.message and message_key(message.frame_id, message.is_extended_frame) == ref.key:
+                return MessageCodec(message)
+        return None
 
     def series(self, ref: SignalRef) -> SignalSeries:
         found = self.series_for([ref])

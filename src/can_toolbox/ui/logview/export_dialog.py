@@ -63,7 +63,6 @@ class ExportDialog(QDialog):
         base_name: str,
         dbc_paths: tuple[tuple[Path, int], ...] = (),
         selection=None,
-        mapping_sets=(),
     ) -> None:
         super().__init__(parent)
         # Frame-table rows picked in the trace: they replace the range and the filter.
@@ -73,7 +72,6 @@ class ExportDialog(QDialog):
         self._settings = settings
         self._cursors = cursors
         self._dbc_paths = dbc_paths
-        self._mapping_sets = tuple(mapping_sets)
         self._default_config = _default_config()
         self.job = None
         tr = self._tr
@@ -145,15 +143,9 @@ class ExportDialog(QDialog):
                 widget.setEnabled(False)
 
         options = QFormLayout()
-        # The channels written are the ones the viewer shows; a set moves them once more.
-        self.channel_map_input = NoWheelComboBox()
-        self.channel_map_input.addItem(tr("None"), None)
-        for mapping in self._mapping_sets:
-            self.channel_map_input.addItem(mapping.name, mapping.name)
         self.time_input = NoWheelComboBox()
         self.time_input.addItem(tr("Keep original times"), False)
         self.time_input.addItem(tr("Start at 0"), True)
-        options.addRow(tr("Channel mapping"), self.channel_map_input)
         options.addRow(tr("Time base"), self.time_input)
         grid.addLayout(options, 4, 0, 1, 2)
         return card
@@ -311,9 +303,6 @@ class ExportDialog(QDialog):
                 raise ValueError(self._tr("Enter the range in seconds, for example 1.5 and 12.")) from None
             if end < start:
                 raise ValueError(self._tr("The end of the range is before its start."))
-        chosen = self.channel_map_input.currentData()
-        mapping = next((item for item in self._mapping_sets if item.name == chosen), None)
-        channel_map = tuple((pair.source, pair.destination) for pair in mapping.pairs) if mapping else ()
         folder = Path(self.folder_input.text().strip() or ".")
         name = self.name_input.text().strip()
         if not name:
@@ -330,7 +319,7 @@ class ExportDialog(QDialog):
             ))
         request = ExportRequest(start_s=start, end_s=end,
                                 filtered=self._selection is None and self.filtered_input.isChecked(),
-                                channel_map=channel_map, rebase=bool(self.time_input.currentData()),
+                                rebase=bool(self.time_input.currentData()),
                                 rows=self._selection)
         return ExportJob(
             request=request,

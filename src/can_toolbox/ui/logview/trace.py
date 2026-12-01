@@ -233,7 +233,7 @@ class TraceModel(QAbstractTableModel):
                 codec = database.codec(int(keys[index]), int(frames.channel[rows[index]]))
                 if codec is not None and int(child[index]) < len(values):
                     ref = SignalRef(int(frames.channel[rows[index]]), int(keys[index]), codec.name,
-                                    values[int(child[index])].name)
+                                    values[int(child[index])].name).follow()
                     if ref not in refs:
                         refs.append(ref)
         if not messages and not refs:

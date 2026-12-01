@@ -118,8 +118,8 @@ def test_opening_a_workspace_restores_the_tabs_and_new_workspace_leaves_one(wind
     assert window.pages.pages[0].name == ""
     window._restore_view_settings(workspace)
     assert [page.name for page in window.pages.pages] == ["", "Second", ""]
-    assert [entry.ref for entry in window.pages.pages[0].signals.entries()] == [RPM]
-    assert [entry.ref for entry in window.pages.pages[1].signals.entries()] == [GEAR]
+    assert [entry.ref for entry in window.pages.pages[0].signals.entries()] == [RPM.follow()]
+    assert [entry.ref for entry in window.pages.pages[1].signals.entries()] == [GEAR.follow()]
     assert window.pages.current is window.pages.pages[2]  # the tab that was active when it was saved
 
 

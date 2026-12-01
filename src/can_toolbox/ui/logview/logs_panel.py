@@ -19,13 +19,12 @@ from PySide6.QtWidgets import (
 
 from can_toolbox.ui import theme as app_theme
 from can_toolbox.ui.logview.log_set import LogEntry, LogSet, MissingSource
-from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder
+from can_toolbox.ui.widgets import TextBinder
 
-COLUMNS = ("Active", "Source", "Start", "End", "Offset", "Channel Mapping", "Frames", "Channels", "Path")
+COLUMNS = ("Active", "Source", "Start", "End", "Offset", "Frames", "Channels", "Path")
 ACTIVE_COLUMN = COLUMNS.index("Active")
 SOURCE_COLUMN = COLUMNS.index("Source")
 OFFSET_COLUMN = COLUMNS.index("Offset")
-MAPPING_COLUMN = COLUMNS.index("Channel Mapping")
 
 
 def format_offset(offset_ns: int) -> str:
@@ -67,8 +66,6 @@ class LogsPanel(QWidget):
     offset_requested = Signal(object, str)
     export_requested = Signal(object)
     reload_requested = Signal(object)
-    # (entry, name of the channel mapping set or None)
-    mapping_requested = Signal(object, object)
     # A missing log (``MissingSource``) the user wants to point at a file.
     locate_requested = Signal(object)
     # Logs and missing logs to close.
@@ -134,7 +131,6 @@ class LogsPanel(QWidget):
                 "Start": format_moment(entry, first + entry.offset_ns),
                 "End": format_moment(entry, last + entry.offset_ns),
                 "Offset": format_offset(entry.offset_ns),
-                "Channel Mapping": entry.mapping or "",
                 "Frames": f"{entry.frames:,}",
                 "Channels": entry.channel_summary(),
                 "Path": entry.path,
@@ -163,7 +159,6 @@ class LogsPanel(QWidget):
                     item.setToolTip("\n".join(text for _kind, text in marks))
                 else:
                     item.setToolTip(entry.path if column != ACTIVE_COLUMN else "")
-            self._set_mapping_combo(row, entry)
         for row, missing in enumerate(self.logs.missing, len(self.logs)):
             self._fill_missing(row, missing)
         self.table.resizeColumnsToContents()
@@ -198,46 +193,6 @@ class LogsPanel(QWidget):
             item.setFont(font)
             item.setForeground(grey)
             item.setToolTip(tooltip)
-        combo = self._mapping_combo_at(row)
-        combo.setProperty("entry", None)
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem(source.mapping or tr("None"), source.mapping)
-        combo.blockSignals(False)
-        combo.setEnabled(False)
-
-    def mapping_combo(self, row: int) -> NoWheelComboBox:
-        return self.table.cellWidget(row, MAPPING_COLUMN)
-
-    def _mapping_combo_at(self, row: int) -> NoWheelComboBox:
-        """The mapping combo of ``row``, created with its handler: a row can hold a log or a missing log in turn."""
-        combo = self.table.cellWidget(row, MAPPING_COLUMN)
-        if combo is None:
-            combo = NoWheelComboBox()
-            self.table.setCellWidget(row, MAPPING_COLUMN, combo)
-            combo.activated.connect(self._mapping_picked)
-        return combo
-
-    def _mapping_picked(self, _index: int) -> None:
-        box = self.sender()
-        entry = box.property("entry")
-        if entry is not None:  # a missing log's combo is disabled and has no entry
-            self.mapping_requested.emit(entry, box.currentData())
-
-    def _set_mapping_combo(self, row: int, entry: LogEntry) -> None:
-        """A combo of the channel mapping sets in this row; picking one asks the window to apply it."""
-        names = [mapping.name for mapping in self.logs.mapping_sets]
-        combo = self._mapping_combo_at(row)
-        # A new entry may sit in this row: the handler reads it from the combo, not from a closure.
-        combo.setProperty("entry", entry)
-        combo.setEnabled(True)
-        combo.blockSignals(True)
-        combo.clear()
-        combo.addItem(self._binder.tr("None"), None)
-        for name in names:
-            combo.addItem(name, name)
-        combo.setCurrentIndex(names.index(entry.mapping) + 1 if entry.mapping in names else 0)
-        combo.blockSignals(False)
 
     def _selected(self) -> list:
         rows = sorted({index.row() for index in self.table.selectedIndexes()})

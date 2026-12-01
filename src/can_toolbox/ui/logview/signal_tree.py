@@ -78,7 +78,7 @@ class SignalTree(QTreeWidget):
                 child = QTreeWidgetItem([name, one_line(description)])
                 if description:
                     child.setToolTip(DESCRIPTION_COLUMN, description)
-                child.setData(0, Qt.ItemDataRole.UserRole, SignalRef(entry.channel, entry.key, entry.message, name))
+                child.setData(0, Qt.ItemDataRole.UserRole, SignalRef(entry.channel, entry.key, entry.message, name).follow())
                 parent.addChild(child)
             self.addTopLevelItem(parent)
 

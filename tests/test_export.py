@@ -69,7 +69,7 @@ def test_blf_writer_keeps_sub_millisecond_start_and_unknown_wall_clock(tmp_path)
     assert info.start_time == 0.0 and np.array_equal(plain.time_ns, no_clock.time_ns)
 
 
-def test_cut_by_time_filter_channel_map_and_rebase(source):
+def test_cut_by_time_filter_and_rebase(source):
     view = LogView(open_log(source))
     view.apply(FrameFilter(FrameQuery.parse("0-7FF")))
     total = (int(view.frames.time_ns.max()) - view.origin_ns) / 1e9
@@ -82,10 +82,9 @@ def test_cut_by_time_filter_channel_map_and_rebase(source):
     assert 0 < len(filtered) < len(rows)
     assert set(filtered.tolist()) <= set(rows.tolist())
 
-    cut = cut_table(view, ExportRequest(channel_map=((1, 3), (3, 1)), rebase=True))
+    cut = cut_table(view, ExportRequest(rebase=True))
     original = view.frames.take(view.order)
-    assert np.array_equal(cut.channel == 3, original.channel == 1)
-    assert np.array_equal(cut.channel == 1, original.channel == 3)
+    assert np.array_equal(cut.channel, original.channel)
     assert cut.time_ns[0] == 0
     assert np.allclose(cut.timestamps(), original.timestamps(), atol=1e-6, rtol=0)
 
@@ -93,7 +92,7 @@ def test_cut_by_time_filter_channel_map_and_rebase(source):
 @pytest.mark.parametrize("fmt", ["blf", "asc", "mf4"])
 def test_log_formats_read_back(source, tmp_path, fmt):
     view = LogView(open_log(source))
-    request = ExportRequest(start_s=0.5, end_s=None, channel_map=((2, 4),))
+    request = ExportRequest(start_s=0.5, end_s=None)
     expected = cut_table(view, request)
     result = export_log(view, request, tmp_path / f"cut.{fmt}")
     assert result.frames == len(expected) and result.path.is_file()
@@ -225,26 +224,26 @@ def scoped_log(tmp_path):
     return path, dbc
 
 
-def _signal_export(view, folder, dbc, channel_map=(), config=None):
+def _signal_export(view, folder, dbc, config=None):
     from can_toolbox.canlog.export import ExportJob, run_export
 
     job = ExportJob(
-        request=ExportRequest(channel_map=channel_map),
+        request=ExportRequest(),
         formats=("signals",), folder=folder, base_name="cut",
         dbc_paths=((dbc, 1),), config_path=config,
     )
     return run_export(view, job, log_callback=lambda _line: None)
 
 
-def test_remapped_channels_keep_their_dbc_scope(scoped_log, tmp_path, blf_runtime):
-    """Exporting with 1=5 must still decode the frames the DBC was assigned to."""
+def test_signal_export_keeps_the_dbc_scope(scoped_log, tmp_path, blf_runtime):
+    """A DBC assigned to CAN 1 decodes the frames of CAN 1 only."""
     from can_toolbox.canlog import open_log
     from can_toolbox.canlog.database import DbcAssignment, LogDatabase
 
     path, dbc = scoped_log
     view = LogView(open_log(path), LogDatabase.load([DbcAssignment(dbc, 1)]))
-    result = _signal_export(view, tmp_path / "remapped", dbc, channel_map=((1, 5),))
-    scenario = loadmat(tmp_path / "remapped" / "cut.mat", simplify_cells=True)["Scenario"]
+    result = _signal_export(view, tmp_path / "scoped", dbc)
+    scenario = loadmat(tmp_path / "scoped" / "cut.mat", simplify_cells=True)["Scenario"]
     assert result.frames == 2
     # Decoded from the one frame of the assigned bus, not defaulted to 0.
     assert np.atleast_1d(scenario["Shared"]["Value"]["Data"]).tolist() == [7]

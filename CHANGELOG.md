@@ -10,6 +10,15 @@ for the procedure.
 
 ## [Unreleased]
 
+### Changed
+
+- **DBC Files is a CANoe-style tree.** **Channels → CAN → All channels / Channel n → file.dbc**, with icons. Right-click a channel and choose **Add Database…**, or drop `.dbc` files on it; right-click a file to **Assign to Channel**, **Locate…** or **Remove**. The path is in the tooltip.
+- **Plotted signals follow their message.** A signal on the graph is no longer tied to a channel: open a log where the bus was logged on another channel and it is still drawn, with the channel in its tooltip. When the message is on several channels, the lowest one is drawn and the status bar says so. Workspaces are format 9; older ones open with their signals following.
+
+### Removed
+
+- **Channel mapping.** **Measurement → Channel Mapping…**, the Channel Mapping column of the Logs tab and Export's **Channel mapping** field are gone; logs show the channels they were logged on. An older workspace's mapping is ignored with a note in Log Info. See `docs/migration-2.9.md`.
+
 ## [2.8.0] - 2026-11-30
 
 ### Added

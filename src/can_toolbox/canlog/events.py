@@ -17,7 +17,7 @@ class EventKey:
 
     # Path of the measurement source the frame came from ("" for a log outside a measurement).
     source: str
-    # Channel as shown (after channel mapping).
+    # Channel number as logged.
     channel: int
     # Message key: ID | 0x80000000 for an extended ID; -1 for error and remote frames.
     key: int

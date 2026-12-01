@@ -65,11 +65,11 @@ def test_frames_without_a_message_carry_nothing(app, database):
 def test_signal_rows_carry_their_signal_and_may_travel_with_messages(app, database):
     model = _model(database)
     model.expand(0)  # Engine: rows 1 (Rpm) and 2 (Gear) follow the frame row 0
-    assert refs_from_mime(model.drag_mime([2])) == [SignalRef(1, 0x100, "Engine", "Gear")]
+    assert refs_from_mime(model.drag_mime([2])) == [SignalRef(1, 0x100, "Engine", "Gear").follow()]
     assert messages_from_mime(model.drag_mime([2])) == []
     both = model.drag_mime([0, 1, 3])  # Engine frame, its Rpm row and the Brake frame
     assert messages_from_mime(both) == [ENGINE, BRAKE]
-    assert refs_from_mime(both) == [SignalRef(1, 0x100, "Engine", "Rpm")]
+    assert refs_from_mime(both) == [SignalRef(1, 0x100, "Engine", "Rpm").follow()]
 
 
 def test_marker_rows_and_frames_not_shown_yet_carry_nothing(app, database):

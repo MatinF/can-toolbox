@@ -31,7 +31,7 @@ class MissingFilesTests(unittest.TestCase):
         self.gone_log = str(self.root / "gone" / "drive.blf")
         self.workspace = Workspace(
             sources=(SourceEntry(str(self.good_log)),
-                     SourceEntry(self.gone_log, enabled=False, offset_ns=7, mapping="swap")),
+                     SourceEntry(self.gone_log, enabled=False, offset_ns=7)),
             dbcs=((str(self.good_dbc), 0), (self.gone_dbc, 2)),
             pins=(_key(self.gone_log), _key(str(self.good_log))),
             reference=_key(self.gone_log),
@@ -42,14 +42,14 @@ class MissingFilesTests(unittest.TestCase):
                          (MissingFile("dbc", self.gone_dbc, 2), MissingFile("log", self.gone_log)))
         self.assertEqual(find_missing(Workspace()), ())
 
-    def test_replacing_keeps_the_channel_offset_mapping_enabled_state_and_follows_pins(self):
+    def test_replacing_keeps_the_channel_offset_enabled_state_and_follows_pins(self):
         new_dbc, new_log = self.root / "new.dbc", self.root / "drive2.blf"
         result = apply_replacements(self.workspace, [
             Replacement(MissingFile("dbc", self.gone_dbc, 2), str(new_dbc)),
             Replacement(MissingFile("log", self.gone_log), str(new_log)),
         ])
         self.assertEqual(result.dbcs, ((str(self.good_dbc), 0), (str(new_dbc), 2)))
-        self.assertEqual(result.sources[1], SourceEntry(str(new_log), enabled=False, offset_ns=7, mapping="swap"))
+        self.assertEqual(result.sources[1], SourceEntry(str(new_log), enabled=False, offset_ns=7))
         self.assertEqual([pin.source for pin in result.pins], [str(new_log), str(self.good_log)])
         self.assertEqual(result.reference.source, str(new_log))
 
