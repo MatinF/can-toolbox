@@ -14,6 +14,7 @@ from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QDialog,
     QDockWidget,
     QLabel,
@@ -369,8 +370,8 @@ class LogViewerWindow(QMainWindow):
         splitter.addWidget(panel)
         splitter.addWidget(graph)
         splitter.setStretchFactor(0, 1)
-        splitter.setStretchFactor(1, 3)
-        splitter.setSizes([360, 900])
+        splitter.setStretchFactor(1, 4)
+        splitter.setSizes([240, 960])
         page = GraphPage(signals, panel, graph, splitter)
         self._wire_page(page)
         return page
@@ -497,6 +498,32 @@ class LogViewerWindow(QMainWindow):
         for dock in self.panel_docks:
             dock.hide()
         self._apply_default_dock_sizes()
+        self._titles_timer = QTimer(self)
+        self._titles_timer.setSingleShot(True)
+        self._titles_timer.timeout.connect(self._sync_dock_titles)
+        self.tabifiedDockWidgetActivated.connect(lambda _dock: self._queue_dock_titles())
+        for dock in self.findChildren(QDockWidget):
+            dock.topLevelChanged.connect(lambda _floating: self._queue_dock_titles())
+            dock.visibilityChanged.connect(lambda _shown: self._queue_dock_titles())
+        self._sync_dock_titles()
+
+    def _queue_dock_titles(self) -> None:
+        # Never inside the signal: Qt is still moving the dock, and changing its title bar re-enters that code.
+        self._titles_timer.start(0)
+
+    def _sync_dock_titles(self) -> None:
+        """A tabbed dock has its name on the tab: hide its title bar so the name shows once."""
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            self._titles_timer.start(100)  # a dock is being dragged: wait for the drop
+            return
+        for dock in self.findChildren(QDockWidget):
+            tabbed = not dock.isFloating() and any(not other.isHidden() for other in self.tabifiedDockWidgets(dock))
+            bar = dock.titleBarWidget()
+            if tabbed and bar is None:
+                dock.setTitleBarWidget(QWidget(dock))
+            elif not tabbed and bar is not None:
+                dock.setTitleBarWidget(None)
+                bar.deleteLater()
 
     def _apply_default_dock_sizes(self) -> None:
         """Graphics keeps the centre; the browser is a narrow column, the trace wide.
@@ -1251,6 +1278,7 @@ class LogViewerWindow(QMainWindow):
             self.restoreGeometry(geometry)
         state = self._settings.value("window/state")
         self._restored_layout = bool(state) and self.restoreState(state, STATE_VERSION)
+        self._sync_dock_titles()
 
     def showEvent(self, event) -> None:
         super().showEvent(event)
@@ -2253,6 +2281,8 @@ class LogViewerWindow(QMainWindow):
         menu = QMenu(self)
         menu.setTitle(self._binder.tr("Y Range"))
         build_y_range_menu(menu, owner, self.signals, self.graph, self._binder, self)
+        menu.addSeparator()
+        menu.addAction(self.graph.clear_action)
         self._exec_lane_menu(menu, point)
         menu.deleteLater()
 
