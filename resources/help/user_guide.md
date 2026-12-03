@@ -9,7 +9,7 @@ cursor widths and the MATLAB executable.
 ## Quick start
 
 1. **File → Open Log…** (Ctrl+O), or drop `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
-   (candump) or `.csv` files on the window.
+   (candump) or `.csv` (Export, [CANedge](https://www.csselectronics.com/products/can-bus-data-logger-4g-lte-canedge3-gnss), [CANsub](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2)) files on the window.
 2. **File → DBC Files…** opens the **DBC Files** panel: right-click **All channels** or a channel and
    choose **Add Database…**.
 3. Expand a frame in the trace to read its signals.

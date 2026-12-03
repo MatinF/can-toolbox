@@ -8,7 +8,7 @@ chủ đề (theo Windows, Sáng hoặc Tối), độ dày đường đồ thị
 ## Bắt đầu nhanh
 
 1. **File → Mở log…** (Ctrl+O), hoặc kéo thả file `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
-   (candump) hoặc `.csv` vào cửa sổ.
+   (candump) hoặc `.csv` (Export, [CANedge](https://www.csselectronics.com/products/can-bus-data-logger-4g-lte-canedge3-gnss), [CANsub](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2)) vào cửa sổ.
 2. **File → File DBC…** mở panel **File DBC**: nhấp chuột phải **Mọi channel** hoặc một channel rồi
    chọn **Thêm database…**.
 3. Mở rộng một frame trong trace để xem signal của nó.
