@@ -8,20 +8,21 @@ cursor widths and the MATLAB executable.
 
 ## Quick start
 
-1. **File → Open Log…** (Ctrl+O), or drop `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
+1. **Open Log** on the toolbar (Ctrl+O), or drop `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
    (candump) or `.csv` (Export, [CANedge](https://www.csselectronics.com/products/can-bus-data-logger-4g-lte-canedge3-gnss), [CANsub](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2)) files on the window.
-2. **File → DBC Files…** opens the **DBC Files** panel: right-click **All channels** or a channel and
-   choose **Add Database…**.
-3. Expand a frame in the trace to read its signals.
-4. Open **View → Signal Browser** and double-click a signal to plot it.
-5. **Tools → Export…** (Ctrl+E) writes the part of the log you need in the formats you need.
+2. **Add DBC** on the toolbar to decode signals.
+3. Expand a frame in the trace and double-click a signal to plot it, or pick signals with
+   **Add Signals** on the toolbar.
+4. **Export** on the toolbar (Ctrl+E) writes the part of the log you need in the formats you need.
+
+While the graph is empty, the button in the middle of it takes you to the next step.
 
 ## Opening logs and DBC files
 
 - Several files can be opened or dropped at once. They are read one after another in the
   background; **Cancel** stops the queue. **File → Recent Logs** reopens the last eight, and
   **Reload** (F5) reads the log on screen again.
-- Logs add up rather than replace each other. The **Logs** tab lists every open log; see
+- Logs add up rather than replace each other. The **Logs** panel, at the top of the left column, lists every open log; see
   *Several logs at once*.
 - A log loads every channel it holds. To narrow down, use the trace's **Channel** filter.
 - **File → DBC Files…** (or **View → DBC Files**) shows **Channels → CAN** with **All channels** and
@@ -60,8 +61,14 @@ name, direction, type, DLC and data. Error frames are red.
 
 One field above the trace does both jobs. Type IDs, ranges and name fragments, for example
 `100, 200-2FF, 18FF00x, Engine`, or a **signal condition**; the label at its left shows which one
-it took (**ID** or **ƒ**). Press Enter to apply. **Filters** narrows the trace by **Channel**,
+it took (**ID** or **ƒ**). Press Enter to apply. **Show** narrows the trace by **Channel**,
 **Direction** and **Show error frames**; the **.\*** button reads the text as a regular expression.
+
+- Put `!` before a term to hide what it matches: `!100`, `!100-1FF`, `!Engine`.
+- Signal and message names are suggested as you type; press ↓ in the empty field for your last ten
+  searches.
+- Right-click a frame → **Show only this message** or **Hide this message**.
+- **N IDs without a DBC** in the status bar filters the trace to those IDs.
 
 A signal condition keeps the frames whose decoded signals meet a test:
 
@@ -76,7 +83,7 @@ combine tests with `and`, `or`, `not` and brackets. Prefix `CAN2::` or `Message.
 signal. A frame that does not carry the signal never passes, so `and` between two messages
 matches nothing; use `or`. A mistake is marked at the field and the previous condition stays on.
 
-Switch **Filter** off to keep every frame on screen and step through the matches instead: Enter or
+Choose **Find** instead of **Filter** to keep every frame on screen and step through the matches: Enter or
 **▶** (F3) goes to the next matching frame, **◀** (Shift+F3) to the previous one. Ctrl+F puts the
 cursor in the field.
 
@@ -92,7 +99,8 @@ cursor in the field.
 ## Plotting signals
 
 Open **View → Signal Browser**, which has a search box and **Channel** and **Message** filters.
-Double-click a signal, drag a selection onto the graph, or click **Add to Graph**. You can also
+Double-click a signal, drag a selection onto the graph, or click **Add to Graph**. In the trace,
+double-click a signal row (or right-click it → **Plot this signal**) to plot just that signal. You can also
 drag a message row from the trace onto the graph or the signal list to plot all its signals in a
 group named after the message. Each signal gets its own plot on a shared time axis and holds its
 value until the next frame.
@@ -105,11 +113,11 @@ to the channel you want.
 ### The signal list
 
 The list beside the graph holds what is plotted. Each row shows the signal in the colour of its
-curve, its **Value** at cursor 1 (the value-table text where there is one), the plain number in
-**y**, the value at cursor 2 in **Value2**, and **Min**, **Max** and **Delta** over the span
+curve, its **Value** at cursor 1 (the value-table text where there is one), the value at cursor 2 in **Value2**, and **Min**, **Max** and **Delta** over the span
 between the cursors while measuring, otherwise over the time range on screen. Untick a row to
 keep the signal without drawing it. A signal that the log on screen does not carry is greyed out
-and not drawn.
+and not drawn. Right-click the list header to show or hide columns, such as **y** (the plain
+number).
 
 Right-click the list for **Add Signals…**, **New Group**, **Rename**, **Delete**, **Move to
 Group**, **Expand/Collapse All** and **Ctrl+click plot mode** (the selected rows are exactly
@@ -143,7 +151,7 @@ them. Up to sixteen lanes are drawn at a time.
 | **Cursor 1 / Cursor 2** | Show the main cursor and the measurement cursor |
 | **◀ / ▶** | Move cursor 1 to the previous or next value change of the selected signal |
 | **Show samples** | Mark every sample with a dot, when the zoom leaves room |
-| **Remove plot / Clear** | Drop the selected plot, or all of them |
+| **Remove Plot** | Drop the selected plot; right-click a plot → **Clear Graph** drops all of them |
 | **Image ▾** | Save the plots as a PNG or copy them to the clipboard |
 
 - A log opens on its last 50 s with cursor 1 on its last frame. The scroll bar under the graph
@@ -168,6 +176,10 @@ chronological trace, markers appear as rows at their time.
 
 ## Statistics and bitrates
 
+**Statistics**, **Log Info** and **Markers** share one tabbed area right of the trace. **View →
+Trace** hides the trace to give the graph its room. A narrow window folds away the side panels and
+brings them back when it is widened.
+
 **View → Statistics** has two tabs. **Messages** lists counts and cycle times per message.
 **Channels** lists frames, frames per second (average and busiest second), error, remote, CAN FD
 and BRS frames, and the estimated bus load of every channel. **View → Log Info** shows the file,
@@ -186,7 +198,7 @@ with the reason as a tooltip.
 ## Several logs at once
 
 Every open log is a source of one **measurement**, as in CANoe's Offline Mode. The sources
-ticked as **Active** in the **Logs** tab are merged into one trace, graph, statistics table and
+ticked as **Active** in the **Logs** panel are merged into one trace, graph, statistics table and
 export. With one ticked source nothing differs from opening that log alone.
 
 - **Measurement → Add Logs…** opens logs and ticks them beside the others. **Add Folder…** (or
@@ -240,8 +252,8 @@ opens the finished capture as an ordinary log, so everything above works on it. 
 A workspace is one `.cantoolbox.json` file that remembers your session: the logs, DBC
 assignments, trace settings, plotted signals, markers, pins, bitrates and cursors.
 
-- **File → Save Workspace…** (Ctrl+S) writes it; **Open Workspace…**, or dropping the file on
-  the window, brings it back; **New Workspace** (Ctrl+N) starts clean.
+- **File → Save Workspace…** (Ctrl+S) writes it; **Open Workspace…**, **Recent Workspaces**, or
+  dropping the file on the window, brings it back; **New Workspace** (Ctrl+N) starts clean.
 - Paths are stored relative to the workspace file, so a project folder can be moved or shared.
 - When a workspace names DBC files or logs that are no longer there, a **Files not found** window
   lists them before anything loads. Pick a replacement for each with **Locate…** (the file may have
@@ -263,8 +275,9 @@ menu exports only the selected frames.
    The two signal formats decode the cut and need definitions: the DBCs assigned in the viewer,
    a mapping config, an Excel template, or any combination.
 4. **Output:** a folder and one file name, written as you type it. Each format adds its own
-   extension. MAT frames, MAT signals and a Dataset all write `<name>.mat`, so ticking more than
-   one of them leaves only the last. Existing files are overwritten.
+   extension. When you tick two or more of MAT frames, MAT signals and Simulink Dataset, each
+   adds `_frames`, `_signals` or `_dataset` to the name. Export asks before it replaces a file.
+5. After the export, **Open folder** in the status bar shows the files.
 
 | Inputs | Files |
 |---|---|
@@ -322,7 +335,8 @@ load; see [Migrating from 1.0](https://github.com/longvo92/can-toolbox/blob/main
    ECUs…**. A selected transmitter includes all its changed signals; a selected receiver
    includes only its own signals. Changing the inputs or the ECU pairing clears the selection.
 6. Enable **Include Unchanged** to also list unchanged messages and signals.
-7. Click **Run Compare**; the report is written automatically. Click **Open Report**.
+7. In folder mode, enable **Ignore Routed Messages** to hide gateway copies (see below).
+8. Click **Run Compare**; the report is written automatically. Click **Open Report**.
 
 The finished status shows file errors and pairs that need review. **Report incomplete** means
 some inputs could not be compared, and zero changes in such a report does not mean equality.
@@ -334,6 +348,20 @@ messages match by frame key, then name, then a rename score; signals match by na
 score. Rename confidence (**High**, **Medium**, **Low**) is a heuristic, so review Medium and Low
 rows. A message moved to another DBC or a signal moved to another message appears as
 Added/Removed.
+
+### Routed messages
+
+A gateway ECU receives a message on one bus and sends it again on another bus. Each bus is one
+DBC in the folder, so the same change shows up twice. **Ignore Routed Messages** hides the copy
+and keeps the original. A message is a routed copy when another DBC of the same baseline has a
+message with the **same name** that a node of the ECU **receives**, and the same ECU **sends**
+this copy.
+
+The ECU can have a different node name on each bus. In **Routing Pairs…**, pair those names, for
+example `IVC_P` (PCAN) with `IVC_D` (DiagCAN). Nodes with the same name on two buses are joined
+without a pair. A row is hidden only when its message is routed on every side where it exists, so
+a routing that changes between OLD and NEW stays visible. **Summary** lists the pairs, how many
+routed messages were hidden and each routed copy found.
 
 ### The Excel report
 

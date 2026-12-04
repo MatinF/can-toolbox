@@ -227,6 +227,7 @@ def test_filters_find_and_time_display(window, log_files):
 
 def test_statistics_and_log_info(window, log_files):
     _load(window, log_files[0])
+    window.show()
     window.open_panel(window.statistics_dock)
     wait_until(lambda: window.statistics.rowCount() == 2)
     names = {window.statistics.item(r, 2).text(): r for r in range(2)}
@@ -509,15 +510,12 @@ def test_default_screen_is_graphics_and_trace(window):
     window.hide()
 
 
-def test_panels_open_as_their_own_window_from_the_trace(window, log_files):
+def test_panels_open_in_place_from_the_trace(window, log_files):
     _load(window, log_files[0])
     window.show()
     panel = window.open_panel(window.statistics_dock)
     assert panel is window.statistics_dock
-    assert not panel.isHidden() and panel.isFloating()
-    window.statistics_dock.setFloating(False)
-    window.open_panel(window.statistics_dock)  # a docked panel the user kept stays docked
-    assert not window.statistics_dock.isFloating()
+    assert not panel.isHidden() and not panel.isFloating()
 
     window.signal_search_action.trigger()
     assert window.browser_window.isVisible() and window.browser_window.widget is window.signal_browser
@@ -670,11 +668,10 @@ def test_window_layout_is_remembered(app, settings, legacy):
 
 
 def test_a_docked_panel_stays_docked_when_it_is_reopened(window):
-    """Only a panel the user has never placed opens as its own window."""
+    """Opening a panel never floats it."""
     window.show()
     panel = window.open_panel(window.statistics_dock)
-    assert panel.isFloating()
-    panel.setFloating(False)
+    assert not panel.isFloating()
     panel.hide()
     window.open_panel(window.statistics_dock)
     assert not panel.isHidden() and not panel.isFloating()
@@ -743,7 +740,7 @@ def test_graph_toolbar_holds_the_window_actions_and_its_own(window, log_files):
     names = [action.property("iconName") for action in graph.toolbar.actions() if action.property("iconName")]
     # Fit, Fit X and Fit Y are pressed often: three buttons, no drop-down.
     assert names == ["fit", "fit-x", "fit-y", "zoom-in", "zoom-out", "cursor-1", "cursor-2", "prev-change",
-                     "next-change", "samples", "remove-plot", "clear-graph"]
+                     "next-change", "samples", "remove-plot"]
     assert not hasattr(graph, "fit_button")
     assert graph.toolbar.actions()[:3] == [window.fit_action, window.fit_x_action, window.fit_y_action]
     assert [action.text() for action in graph.image_button.menu().actions()] == ["Save Image…", "Copy Image"]
@@ -807,7 +804,7 @@ def test_lane_is_named_on_its_axis_with_the_full_name_as_tooltip(window, log_fil
     assert plot.titleLabel.text == ""  # no title row: the lane is short
     axis = plot.getAxis("left")
     assert axis.labelText == ""  # the name is drawn by the axis itself, not by a pyqtgraph label
-    assert axis.name_text == "Rpm [rpm]"
+    assert axis.name_text == "Rpm" and axis.unit_shown == "[rpm]"
     assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
 
 
@@ -1107,10 +1104,10 @@ def test_graph_marks_samples_and_dashes_the_missed_ones(window, gappy_log, monke
     assert markers.xData.tolist() == pytest.approx([0.05, 0.06, 0.07, 0.08, 0.09, 0.15, 0.16, 0.17, 0.18, 0.19, 0.2])
 
     # Too dense to read: no markers; switched off: none either, and the choice is kept.
-    monkeypatch.setattr(graphics, "MIN_SAMPLE_SPACING_PX", 10_000)
+    monkeypatch.setattr(graphics, "SAMPLE_GAP_FACTOR", 10_000)
     graph._refresh_lanes()
     assert len(markers.xData if markers.xData is not None else []) == 0
-    monkeypatch.setattr(graphics, "MIN_SAMPLE_SPACING_PX", 4)
+    monkeypatch.setattr(graphics, "SAMPLE_GAP_FACTOR", 2)
     graph.samples_action.trigger()
     assert not graph.show_samples() and len(markers.xData if markers.xData is not None else []) == 0
     assert window._settings.value("graph/show_samples", type=bool) is False
@@ -2259,3 +2256,41 @@ def test_a_signal_stored_on_two_channels_is_restored_once_and_follows(window, lo
     window._restore_view_settings(workspace)
     assert [entry.ref for entry in window.signals.entries()] == [SignalRef(1, 0x100, "Engine", "Rpm").follow()]
     assert "was stored for several channels" in window.info.toPlainText()
+
+
+def test_export_asks_before_replacing_a_file(window, log_files, tmp_path, monkeypatch):
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    _load(window, log_files[0])
+    old = tmp_path / "cut.csv"
+    old.write_text("old", encoding="ascii")
+    dialog = _dialog(window, tmp_path)
+    try:
+        for key, box in dialog.format_inputs.items():
+            box.setChecked(key == "csv")
+        monkeypatch.setattr(ExportDialog, "_confirm_replace", lambda _self, _paths: False)
+        dialog._accept()
+        assert dialog.job is None and dialog.error_label.text() == "Nothing was exported."
+        monkeypatch.setattr(ExportDialog, "_confirm_replace", lambda _self, _paths: True)
+        dialog._accept()
+        assert dialog.job.overwrite
+        assert old.read_text(encoding="ascii") == "old"  # the dialog writes nothing itself
+    finally:
+        dialog.deleteLater()
+
+
+def test_open_folder_link_follows_the_last_export(window, log_files, tmp_path, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+
+    from can_toolbox.canlog.export import JobResult
+
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    assert window.open_folder_button.isHidden()
+    window._engine_log = []
+    window._on_exported(JobResult(1, (tmp_path / "cut.csv",), ()))
+    assert not window.open_folder_button.isHidden()
+    window.open_folder_button.click()
+    assert opened == [tmp_path.as_posix()]
+    _load(window, log_files[0])
+    assert window.open_folder_button.isHidden()

@@ -52,14 +52,20 @@ PLOT_HEIGHT = 80
 # Every lane's axis is as wide as the widest one needs (so the time axes line up), between these.
 AXIS_MIN_WIDTH = 90
 AXIS_MAX_WIDTH = 220
+# The empty graph's hint and button for each next step.
+NEXT_STEPS = {
+    "open_log": ("Open a BLF, ASC or MF4 log to begin.", "Open Log…"),
+    "add_dbc": ("Add a DBC file to decode signals.", "Add DBC…"),
+    "add_signals": ("Double-click or drag signals from the list to plot them.", "Add Signals…"),
+}
 LINE_WIDTHS = (1, 2, 3, 4)
 DEFAULT_LINE_WIDTH = 2
 # The cursor lines keep their own width: a curve and a measurement line are read differently.
 CURSOR_WIDTHS = (1, 2, 3, 4)
 DEFAULT_CURSOR_WIDTH = 2
-# Sample markers show only while neighbours sit at least this far apart on screen:
-# denser, they merge into a bar that hides the curve and costs a lot to draw.
-MIN_SAMPLE_SPACING_PX = 4
+# Sample markers show only while the median gap between neighbours on screen is at least this many marker
+# sizes: denser, they merge into a bar that hides the curve and costs a lot to draw.
+SAMPLE_GAP_FACTOR = 2
 
 
 # CANoe-style time axis: a new log opens on its last INITIAL_WINDOW_S seconds, and
@@ -298,6 +304,20 @@ class _DropArea(pg.GraphicsLayoutWidget):
             event.acceptProposedAction()
 
 
+def samples_fit(times, start: int, stop: int, low: float, high: float, width_px: float, symbol_px: float) -> bool:
+    """Whether the markers of ``times[start:stop]`` stay apart on a plot ``width_px`` wide showing low..high.
+
+    The median gap decides, so a few outliers (a burst, a hole) do not.
+    """
+    count = stop - start
+    if count < 1 or high <= low or count > width_px:
+        return False
+    if count == 1:
+        return True  # alone in view: the marker is what shows where it is
+    gap = float(np.median(np.diff(times[start:stop])))
+    return gap * width_px / (high - low) >= SAMPLE_GAP_FACTOR * symbol_px
+
+
 class _LaneViewBox(pg.ViewBox):
     """A lane's view box: a right click (not a drag) asks the graph for the lane's menu."""
 
@@ -371,7 +391,7 @@ class GraphPanel(QWidget):
     # The marker strip: a double-click asks for a marker at a time, a drag ends on a time, a right-click
     # asks for a menu (marker id or None, global position, time under the mouse), a locked marker was grabbed.
     marker_add_requested = Signal(float)
-    add_signals_requested = Signal()
+    next_step_requested = Signal(str)  # "open_log", "add_dbc" or "add_signals"
     notice = Signal(str)    # a short hint shown in the toolbar for a few seconds
     marker_moved = Signal(int, float)
     marker_menu_requested = Signal(object, object, float)
@@ -430,8 +450,6 @@ class GraphPanel(QWidget):
         self.placeholder = QLabel()
         self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.placeholder.setObjectName("hintLabel")
-        binder.bind(self.placeholder.setText,
-                    "Double-click or drag signals from the list to plot them.")
 
         self.delta_label = QLabel()
         self.delta_label.setObjectName("hintLabel")
@@ -439,10 +457,10 @@ class GraphPanel(QWidget):
         self._notice_timer.setSingleShot(True)
         self._notice_timer.setInterval(NOTICE_MS)
         self._notice_timer.timeout.connect(self._refresh_delta_text)
-        self.add_signals_button = QPushButton()
-        self.add_signals_button.setObjectName("primaryButton")
-        binder.bind(self.add_signals_button.setText, "Add Signals…")
-        self.add_signals_button.clicked.connect(self.add_signals_requested)
+        self.next_button = QPushButton()
+        self.next_button.setObjectName("primaryButton")
+        self.next_button.clicked.connect(lambda: self.next_step_requested.emit(self._next_step))
+        self._next_step = "add_signals"
         self.toolbar = self._build_toolbar(actions)
 
         # Each plot keeps a readable height; many signals scroll instead of shrinking.
@@ -464,7 +482,7 @@ class GraphPanel(QWidget):
         empty_layout = QVBoxLayout(self.empty_area)
         empty_layout.addStretch(1)
         empty_layout.addWidget(self.placeholder)
-        empty_layout.addWidget(self.add_signals_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addWidget(self.next_button, 0, Qt.AlignmentFlag.AlignHCenter)
         empty_layout.addStretch(1)
         layout.addWidget(self.empty_area, 1)
         layout.addWidget(self.scroll, 1)
@@ -524,9 +542,9 @@ class GraphPanel(QWidget):
         toolbar.addAction(self.samples_action)
         toolbar.addSeparator()
         self.remove_action = self._action("Remove Plot", "remove-plot", self.remove_selected)
+        # In the right-click menus only: on the toolbar it looked like Remove Plot.
         self.clear_action = self._action("Clear Graph", "clear-graph", self.clear)
         toolbar.addAction(self.remove_action)
-        toolbar.addAction(self.clear_action)
         toolbar.addSeparator()
 
         self.save_image_action = self._action("Save Image…", "image", self.save_image)
@@ -968,7 +986,18 @@ class GraphPanel(QWidget):
 
     # -- internals -----------------------------------------------------------------
 
+    def set_next_step(self, step: str) -> None:
+        """What the empty graph asks for: ``open_log``, ``add_dbc`` or ``add_signals``."""
+        self._next_step = step
+        self._update_next_step_text()
+
+    def _update_next_step_text(self) -> None:
+        hint, button = NEXT_STEPS[self._next_step]
+        self.placeholder.setText(self._binder.tr(hint))
+        self.next_button.setText(self._binder.tr(button))
+
     def _update_language(self) -> None:
+        self._update_next_step_text()
         self._update_delta()
 
     def _show_canvas(self) -> None:
@@ -1193,17 +1222,19 @@ class GraphPanel(QWidget):
             if len(gaps):
                 dashed = pg.PlotDataItem(pen=pg.mkPen(color, width=self._line_width, style=Qt.PenStyle.DashLine))
                 plot.addItem(dashed)
-            markers = pg.PlotDataItem(pen=None, symbol="s", symbolSize=3 + 2 * self._line_width,
+            markers = pg.PlotDataItem(pen=None, symbol="s", symbolSize=self._symbol_size(),
                                       symbolPen=None, symbolBrush=color)
             plot.addItem(markers)
             made.append(_Curve(entry, series, gaps, curve, dashed, markers))
         return made
 
+    def _symbol_size(self) -> int:
+        return 3 + 2 * self._line_width
+
     def _refresh_lanes(self, *_args) -> None:
         """Hand every lane the part of its series that is on screen.
 
-        Markers come only while samples sit at least :data:`MIN_SAMPLE_SPACING_PX`
-        apart: denser, they merge into a bar and cost a lot to draw.
+        Markers come only while :func:`samples_fit` says they stay apart.
         """
         if not self._plots:
             return
@@ -1223,7 +1254,7 @@ class GraphPanel(QWidget):
                     lane.dashed.setData(*gap_path(times, values, gaps))
                 start = int(np.searchsorted(times, low, side="left"))
                 stop = int(np.searchsorted(times, high, side="right"))
-                if self._show_samples and stop > start and (stop - start) * MIN_SAMPLE_SPACING_PX <= width:
+                if self._show_samples and samples_fit(times, start, stop, low, high, width, self._symbol_size()):
                     lane.markers.setData(times[start:stop], values[start:stop])
                 else:
                     lane.markers.setData([], [])
@@ -1245,9 +1276,9 @@ class GraphPanel(QWidget):
         if len(view.members) == 1:
             entry, series = view.members[0]
             color = self._curve_color(entry)
-            name = f"{series.ref.signal} [{series.unit}]" if series.unit else series.ref.signal
             enum = (series.choices, series.scale, series.offset) if _table_covers(series) else None
-            axis.configure([(name, color)], color, color, enum, self._theme.plot_fg, _extremes(series))
+            axis.configure([(series.ref.signal, color)], color, color, enum, self._theme.plot_fg,
+                           _extremes(series), unit=series.unit)
         else:
             parts = [(series.ref.signal, self._curve_color(entry)) for entry, series in view.members]
             extremes = [value for _entry, series in view.members for value in _extremes(series)]

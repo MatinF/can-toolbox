@@ -14,6 +14,39 @@ for the procedure.
 
 - **CANedge and CANsub CSV.** The raw CAN CSV of the CSS Electronics CANedge (mdf2csv) and CANsub opens like any log, each frame on the channel it was logged on.
 
+## [2.11.0] - 2026-12-04
+
+### Added
+
+- **DBC compare, Ignore Routed Messages** (folder mode): hides the copy of a message that a gateway ECU receives in one DBC and sends again in another DBC of the folder, so a routed change is reported once. **Routing Pairs…** joins the node names one ECU has on each bus (e.g. `IVC_P` on PCAN with `IVC_D` on DiagCAN). Summary lists the pairs, the number of hidden routed messages and every routed copy found.
+
+### Fixed
+
+- **DBC compare, ECU Focus search** filters by node name. Letters of the `OLD`/`NEW` tags no longer match every row, and Enter in the search box no longer saves and closes the dialog.
+
+### Changed
+
+- Reopening **ECU Focus** or **ECU Pairing…** is faster: only DBC files whose content changed are read again.
+
+## [2.10.0] - 2026-12-04
+
+### Added
+
+- **Trace search:** `!` terms hide what they match; name suggestions and the last ten searches; **Show only this message** / **Hide this message**; a status bar link for IDs without a DBC.
+- **Open folder** link in the status bar after an export.
+- **Main toolbar:** Open Log, Add DBC, Add Signals, Export and Start/Stop.
+- The empty graph shows one button for the next step: **Open Log…**, **Add DBC…**, then **Add Signals…**.
+- Plot one signal by double-clicking its row in the trace (or **Plot this signal**).
+- **File → Recent Workspaces**, and **File → Add DBC…**.
+
+### Changed
+
+- **Export asks before replacing files.** With two or more of MAT frames, MAT signals and Simulink Dataset ticked, each file name gets `_frames`, `_signals` or `_dataset`, so none overwrites another. See `docs/migration-2.10.md`.
+- **Tidier window.** The signal list starts narrower and hides the **y** column, sample dots show only when they stay apart, the axis shows the unit under the name, trace rows are shorter with headers aligned to their values, the search bar is compact, and a tabbed panel shows its name once (on its tab; drag the tab to float it). Column widths of the signal list reset once.
+- **New panel layout:** Logs and DBC Files in a left column; Statistics, Log Info and Markers in one tab group right of the trace, no longer floating. Narrow windows fold the side panels. A saved layout resets once.
+- The search's **Filter** toggle is now a **Filter** / **Find** choice, and the **Filters** menu is called **Show**.
+- **Clear Graph** moved from the graph toolbar to the plot's right-click menu.
+
 ## [2.9.0] - 2026-12-01
 
 ### Changed

@@ -267,6 +267,13 @@ QToolButton::menu-indicator {
     subcontrol-position: right center;
     right: 8px;
 }
+QPushButton#linkButton {
+    border: none;
+    background: transparent;
+    color: $accent;
+    padding: 0 8px;
+    text-decoration: underline;
+}
 QPushButton#missingButton {
     border: none;
     background: transparent;
@@ -294,6 +301,7 @@ QToolButton#graphAddButton {
 }
 QToolButton#graphAddButton:hover { background: $hover; }
 QToolButton#graphAddButton:pressed { background: $pressed; }
+QToolButton#filterMenuButton { padding: 0 20px 0 8px; }
 QPushButton#compactButton {
     padding: 6px 2px;
 }

@@ -7,20 +7,21 @@ chủ đề (theo Windows, Sáng hoặc Tối), độ dày đường đồ thị
 
 ## Bắt đầu nhanh
 
-1. **File → Mở log…** (Ctrl+O), hoặc kéo thả file `.blf`, `.asc`, `.mf4`, `.trc` (PEAK), `.log`
-   (candump) hoặc `.csv` (Export, [CANedge](https://www.csselectronics.com/products/can-bus-data-logger-4g-lte-canedge3-gnss), [CANsub](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2)) vào cửa sổ.
-2. **File → File DBC…** mở panel **File DBC**: nhấp chuột phải **Mọi channel** hoặc một channel rồi
-   chọn **Thêm database…**.
-3. Mở rộng một frame trong trace để xem signal của nó.
-4. Mở **Hiển thị → Danh sách signal** và nhấp đúp một signal để vẽ.
-5. **Công cụ → Export…** (Ctrl+E) ghi phần log cần dùng ra các định dạng cần dùng.
+1. **Mở log** trên thanh công cụ (Ctrl+O), hoặc kéo thả file `.blf`, `.asc`, `.mf4`, `.trc`
+   (PEAK), `.log` (candump) hoặc `.csv` (Export, [CANedge](https://www.csselectronics.com/products/can-bus-data-logger-4g-lte-canedge3-gnss), [CANsub](https://www.csselectronics.com/products/can-fd-usb-interface-ethernet-cansub-2)) vào cửa sổ.
+2. **Thêm DBC** trên thanh công cụ để decode signal.
+3. Mở rộng một frame trong trace và nhấp đúp một signal để vẽ, hoặc chọn signal bằng
+   **Thêm signal** trên thanh công cụ.
+4. **Export** trên thanh công cụ (Ctrl+E) ghi phần log cần dùng ra các định dạng cần dùng.
+
+Khi đồ thị còn trống, nút ở giữa đồ thị dẫn bạn tới bước tiếp theo.
 
 ## Mở log và file DBC
 
 - Có thể mở hoặc kéo thả nhiều file một lần. Các file được đọc lần lượt ở luồng nền; **Hủy** dừng
   cả hàng đợi. **File → Log gần đây** mở lại tám log gần nhất, **Tải lại** (F5) đọc lại log
   đang hiện.
-- Log mở thêm chứ không thay thế nhau. Tab **Danh sách log** liệt kê mọi log đang mở; xem
+- Log mở thêm chứ không thay thế nhau. Panel **Danh sách log**, ở đầu cột trái, liệt kê mọi log đang mở; xem
   *Nhiều log cùng lúc*.
 - Log nạp mọi channel nó có. Muốn thu hẹp, dùng bộ lọc **Channel** của trace.
 - **File → File DBC…** (hoặc **Hiển thị → File DBC**) hiện **Channel → CAN** với **Mọi channel** và
@@ -59,8 +60,13 @@ message, hướng, loại, DLC và dữ liệu. Error frame màu đỏ.
 
 Một ô phía trên trace làm cả hai việc. Gõ ID, khoảng ID và một phần tên, ví dụ
 `100, 200-2FF, 18FF00x, Engine`, hoặc một **điều kiện signal**; nhãn bên trái ô cho biết nó hiểu là
-loại nào (**ID** hay **ƒ**). Nhấn Enter để áp dụng. **Bộ lọc** thu hẹp thêm theo **Channel**,
+loại nào (**ID** hay **ƒ**). Nhấn Enter để áp dụng. **Hiện** thu hẹp thêm theo **Channel**,
 **Hướng** và **Hiện error frame**; nút **.\*** đọc nội dung ô như một regular expression.
+
+- Thêm `!` trước một mục để ẩn những gì nó khớp: `!100`, `!100-1FF`, `!Engine`.
+- Tên signal và message được gợi ý khi gõ; nhấn ↓ ở ô trống để xem mười lần tìm gần nhất.
+- Chuột phải một frame → **Chỉ hiện message này** hoặc **Ẩn message này**.
+- **N ID không có DBC** ở thanh trạng thái lọc trace theo các ID đó.
 
 Điều kiện signal chỉ giữ các frame có signal đã decode thỏa một phép thử:
 
@@ -75,7 +81,7 @@ bằng `and`, `or`, `not` và dấu ngoặc. Thêm tiền tố `CAN2::` hoặc `
 signal. Frame không chứa signal thì không bao giờ thỏa phép thử, nên `and` giữa hai message
 không khớp frame nào; hãy dùng `or`. Lỗi được đánh dấu tại ô và điều kiện trước đó vẫn được giữ.
 
-Tắt **Lọc** để giữ nguyên mọi frame và nhảy qua các kết quả: Enter hoặc **▶** (F3) tới frame khớp
+Chọn **Tìm** thay cho **Lọc** để giữ nguyên mọi frame và nhảy qua các kết quả: Enter hoặc **▶** (F3) tới frame khớp
 kế tiếp, **◀** (Shift+F3) tới frame khớp trước đó. Ctrl+F đưa con trỏ vào ô.
 
 ### Ghim, tham chiếu và sao chép
@@ -90,7 +96,8 @@ kế tiếp, **◀** (Shift+F3) tới frame khớp trước đó. Ctrl+F đưa c
 ## Vẽ signal
 
 Mở **Hiển thị → Danh sách signal**, có ô tìm kiếm và bộ lọc **Channel**, **Message**. Nhấp đúp
-một signal, kéo phần đã chọn vào đồ thị, hoặc bấm **Thêm vào đồ thị**. Cũng có thể kéo một dòng
+một signal, kéo phần đã chọn vào đồ thị, hoặc bấm **Thêm vào đồ thị**. Trong trace, nhấp đúp một dòng signal (hoặc chuột phải →
+**Vẽ signal này**) để vẽ riêng signal đó. Cũng có thể kéo một dòng
 message từ trace vào đồ thị hoặc danh sách signal để vẽ mọi signal của nó trong một nhóm mang tên
 message. Mỗi signal có một plot riêng trên cùng trục thời gian và giữ giá trị cho tới frame kế
 tiếp.
@@ -102,10 +109,10 @@ channel, channel số nhỏ nhất được vẽ và thanh trạng thái báo l�
 ### Danh sách signal
 
 Bảng bên cạnh đồ thị là những gì đang vẽ. Mỗi dòng hiện tên signal theo màu đường vẽ, cột
-**Value** là giá trị tại cursor 1 (text theo value table nếu có), cột **y** là số thô tương ứng,
+**Value** là giá trị tại cursor 1 (text theo value table nếu có),
 **Value2** là giá trị tại cursor 2, cùng **Min**, **Max** và **Chênh lệch** — tính trên khoảng
 giữa hai cursor khi đang đo, còn lại tính trên khoảng thời gian đang hiển thị. Bỏ tick một dòng
-để giữ signal mà không vẽ. Signal không có trong log hiện tại hiện màu xám và không được vẽ.
+để giữ signal mà không vẽ. Signal không có trong log hiện tại hiện màu xám và không được vẽ. Chuột phải tiêu đề danh sách để hiện hoặc ẩn cột, ví dụ **y** (số thô).
 
 Chuột phải danh sách để dùng **Thêm signal…**, **Nhóm mới**, **Đổi tên**, **Xóa**, **Chuyển sang
 nhóm**, **Mở/Thu hết** và **Chế độ vẽ theo lựa chọn** (các dòng đang chọn chính là những gì đồ
@@ -137,7 +144,7 @@ thị vẽ). Kéo dòng để sắp xếp lại hoặc chuyển giữa các nhó
 | **Cursor 1 / Cursor 2** | Hiện cursor chính và cursor đo |
 | **◀ / ▶** | Đưa cursor 1 tới lần đổi giá trị trước hoặc sau của signal đang chọn |
 | **Hiện điểm sample** | Đánh dấu từng sample bằng một chấm khi mức zoom đủ chỗ |
-| **Xóa plot / Xóa** | Bỏ plot đang chọn, hoặc tất cả |
+| **Xóa plot** | Bỏ plot đang chọn; chuột phải một plot → **Xóa đồ thị** bỏ tất cả |
 | **Ảnh ▾** | Lưu các plot thành PNG hoặc chép vào clipboard |
 
 - Log mở ra ở 50 s cuối với cursor 1 tại frame cuối; thanh cuộn dưới đồ thị di chuyển dọc log,
@@ -162,6 +169,9 @@ marker là các dòng tại thời điểm của chúng.
 
 ## Thống kê và bitrate
 
+**Thống kê**, **Thông tin log** và **Marker** dùng chung một vùng tab bên phải trace. **Hiển thị →
+Trace** ẩn trace để đồ thị rộng ra. Cửa sổ hẹp tự thu các panel hai bên và mở lại khi rộng ra.
+
 **Hiển thị → Thống kê** có hai tab. **Messages** liệt kê số lượng và chu kỳ theo message.
 **Channels** liệt kê số frame, frame mỗi giây (trung bình và giây bận nhất), error, remote, CAN FD,
 BRS và bus load ước tính của từng channel. **Hiển thị → Thông tin log** hiện file, thời điểm bắt
@@ -178,7 +188,7 @@ tiên. Channel chưa có bitrate thì không hiện load, lý do nằm trong too
 ## Nhiều log cùng lúc
 
 Mỗi log đang mở là một nguồn của một **measurement**, như Offline Mode của CANoe. Các nguồn được
-tick **Bật** trong tab **Danh sách log** được gộp thành một trace, đồ thị, bảng thống kê và export.
+tick **Bật** trong panel **Danh sách log** được gộp thành một trace, đồ thị, bảng thống kê và export.
 Với một nguồn được tick thì không khác gì mở riêng log đó.
 
 - **Measurement → Thêm log…** mở log và tick chúng cạnh các log khác. **Thêm thư mục…** (hoặc kéo
@@ -193,7 +203,7 @@ Với một nguồn được tick thì không khác gì mở riêng log đó.
   khỏi phép gộp theo ngày giờ và được đánh dấu; hãy dùng *chỉ theo time stamp* hoặc đặt **Offset**.
 - **Offset:** nhấp đúp ô rồi gõ số giây (`1.5`, `-0.25`) để dịch một log.
 - **Chồng lấn:** hai log đang bật có frame cùng channel trong cùng khoảng thời gian sẽ được đánh
-  dấu ở tab Danh sách log và thanh trạng thái. Không có gì bị chặn.
+  dấu ở panel Danh sách log và thanh trạng thái. Không có gì bị chặn.
 
 ## Thiết lập channel của CAN interface
 
@@ -230,7 +240,7 @@ hoàn tất như một log bình thường, nên mọi thao tác ở trên đề
 Workspace là một file `.cantoolbox.json` ghi nhớ phiên làm việc: log, phần gán DBC, thiết lập
 trace, signal đã vẽ, marker, frame ghim, bitrate và cursor.
 
-- **File → Lưu workspace…** (Ctrl+S) ghi file; **Mở workspace…**, hoặc kéo thả file vào cửa sổ,
+- **File → Lưu workspace…** (Ctrl+S) ghi file; **Mở workspace…**, **Workspace gần đây**, hoặc kéo thả file vào cửa sổ,
   nạp lại; **Workspace mới** (Ctrl+N) bắt đầu lại từ đầu.
 - Đường dẫn lưu tương đối so với file workspace, nên thư mục dự án có thể di chuyển hoặc chia sẻ.
 - Khi workspace nhắc tới file DBC hoặc log không còn ở chỗ cũ, cửa sổ **Không tìm thấy file** liệt
@@ -238,12 +248,12 @@ trace, signal đã vẽ, marker, frame ghim, bitrate và cursor.
   tên), để **Tìm trong thư mục…** lấy các file cùng tên từ thư mục bạn chọn, hoặc **Xóa** một mục;
   **Mở** áp dụng lựa chọn, **Bỏ qua** mở workspace mà không thay. Lưu workspace sẽ ghi đường dẫn mới.
   File còn thiếu hiện là **Thiếu file** ở thanh trạng thái (bấm để chọn lại) và, với log, là
-  **Không tìm thấy** ở tab Danh sách log.
+  **Không tìm thấy** ở panel Danh sách log.
 
 ## Export
 
 **Công cụ → Export…** (Ctrl+E) ghi các log đang bật, đã gộp, từ một lần cắt ra mọi định dạng bạn
-tick. **Export…** ở một dòng của tab Danh sách log chỉ export log đó; **Xuất phần đã chọn…** trong
+tick. **Export…** ở một dòng của panel Danh sách log chỉ export log đó; **Xuất phần đã chọn…** trong
 menu trace chỉ export các frame đang chọn.
 
 1. **Phạm vi:** toàn bộ log, khoảng giữa hai cursor đồ thị, hoặc từ/đến theo giây. Tick **Chỉ các
@@ -253,8 +263,9 @@ menu trace chỉ export các frame đang chọn.
    Dataset**. Hai định dạng signal decode phần đã cắt và cần định nghĩa: DBC đã gán trong viewer,
    file mapping config, Excel template, hoặc kết hợp.
 4. **Đầu ra:** một thư mục và một tên file, ghi đúng như bạn gõ. Mỗi định dạng thêm đuôi riêng.
-   MAT frames, MAT signals và Dataset đều ghi `<tên>.mat`, nên tick nhiều hơn một cái thì chỉ còn
-   cái cuối. File đã có sẽ bị ghi đè.
+   Khi tick từ hai trong số MAT frames, MAT signals và Simulink Dataset, mỗi loại thêm `_frames`,
+   `_signals` hoặc `_dataset` vào tên. Export hỏi trước khi ghi đè file.
+5. Export xong, **Mở thư mục** ở thanh trạng thái mở nơi chứa các file.
 
 | Đầu vào | File |
 |---|---|
@@ -311,10 +322,23 @@ cạnh ứng dụng được dùng khi không chọn config. File viết cho b�
    Transmitter được chọn gồm mọi signal đổi của nó; receiver được chọn chỉ gồm signal của riêng
    nó. Đổi đầu vào hoặc ghép cặp ECU sẽ xóa phần đã chọn.
 6. Bật **Gồm mục không đổi** để liệt kê cả message và signal không đổi.
-7. Bấm **Chạy so sánh**; report được ghi tự động. Bấm **Mở report**.
+7. Ở chế độ folder, bật **Bỏ qua message routing** để ẩn bản routing của gateway (xem bên dưới).
+8. Bấm **Chạy so sánh**; report được ghi tự động. Bấm **Mở report**.
 
 Trạng thái kết thúc cho biết lỗi file và các cặp cần xem lại. **Report chưa đầy đủ** nghĩa là một
 số đầu vào không so sánh được, và report như vậy không có thay đổi nào không có nghĩa là bằng nhau.
+
+### Message routing
+
+ECU gateway nhận một message trên một mạng rồi gửi lại trên mạng khác. Mỗi mạng là một DBC trong
+folder, nên cùng một thay đổi hiện hai lần. **Bỏ qua message routing** ẩn bản routing và giữ bản
+gốc. Message là bản routing khi một DBC khác của cùng baseline có message **cùng tên** mà một node
+của ECU **nhận**, và chính ECU đó **gửi** bản này.
+
+ECU có thể mang tên node khác nhau trên mỗi mạng. Trong **Cặp node routing…**, ghép các tên đó, ví
+dụ `IVC_P` (PCAN) với `IVC_D` (DiagCAN). Node cùng tên trên hai mạng được ghép sẵn. Một dòng chỉ bị
+ẩn khi message của nó là bản routing ở mọi phía có mặt, nên routing thay đổi giữa OLD và NEW vẫn
+hiện ra. **Tổng quan** ghi các cặp node, số message routing đã ẩn và từng bản routing tìm thấy.
 
 ### Cách ghép cặp
 
