@@ -97,17 +97,38 @@ def _export_frame(row: list[str]) -> tuple[float, int, int, int, int, bytes]:
 
 def _css_frame(row: list[str]) -> tuple[float, int, int, int, int, bytes]:
     """``(seconds, id, channel, dlc, flags, data)`` of one CANedge/CANsub row (Dir 0 is Rx)."""
-    stamp, bus, identifier, ide, dlc, _length, direction, edl, brs, esi, rtr, data = (cell.strip() for cell in row)
-    remote = rtr == "1"
+    stamp, bus, identifier, ide, dlc, length, direction, edl, brs, esi, rtr, data = (cell.strip() for cell in row)
+    extended, fd, remote = _bit("IDE", ide), _bit("EDL", edl), _bit("RTR", rtr)
     flags = (
-        (FLAG_EXTENDED if ide == "1" else 0)
-        | (FLAG_FD if edl == "1" else 0)
-        | (FLAG_BRS if brs == "1" else 0)
-        | (FLAG_ESI if esi == "1" else 0)
+        (FLAG_EXTENDED if extended else 0)
+        | (FLAG_FD if fd else 0)
+        | (FLAG_BRS if _bit("BRS", brs) else 0)
+        | (FLAG_ESI if _bit("ESI", esi) else 0)
         | (FLAG_REMOTE if remote else 0)
-        | (FLAG_RX if direction == "0" else 0)
+        | (0 if _bit("Dir", direction) else FLAG_RX)
     )
-    return float(stamp), int(identifier, 16), int(bus), int(dlc), flags, b"" if remote else bytes.fromhex(data)
+    arbitration_id = _within("ID", int(identifier, 16), 0x1FFFFFFF if extended else 0x7FF)
+    payload = b""
+    if not remote:
+        size = _within("DataLength", int(length), 64 if fd else 8)
+        payload = bytes.fromhex(data)
+        if len(payload) < size:
+            raise ValueError(f"DataLength is {size} but DataBytes holds {len(payload)}")
+        payload = payload[:size]  # bytes past DataLength are padding, as in the MF4 reader
+    channel = _within("BusChannel", int(bus), 0xFFFF)
+    return float(stamp), arbitration_id, channel, _within("DLC", int(dlc), 15), flags, payload
+
+
+def _bit(name: str, cell: str) -> bool:
+    if cell not in ("0", "1"):
+        raise ValueError(f"{name} must be 0 or 1, got {cell!r}")
+    return cell == "1"
+
+
+def _within(name: str, value: int, highest: int) -> int:
+    if not 0 <= value <= highest:
+        raise ValueError(f"{name} {value} is out of range 0..{highest}")
+    return value
 
 
 def _read_rows(path: Path, delimiter: str, width: int, frame, progress, cancel) -> FrameTable:

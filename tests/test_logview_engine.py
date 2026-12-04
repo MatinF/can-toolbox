@@ -347,6 +347,34 @@ def test_a_canedge_or_cansub_csv_opens(tmp_path):
     assert [frames.data(i) for i in range(len(frames))] == [b"\xaa\xbb", bytes(range(12)), b""]
 
 
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ("1;1;123;true;2;2;0;0;0;0;0;AABB", "IDE must be 0 or 1"),
+        ("1;1;800;0;2;2;0;0;0;0;0;AABB", "ID 2048 is out of range"),
+        ("1;-1;123;0;2;2;0;0;0;0;0;AABB", "BusChannel -1 is out of range"),
+        ("1;1;123;0;99;2;0;0;0;0;0;AABB", "DLC 99 is out of range"),
+        ("1;1;123;0;4;4;0;0;0;0;0;AABB", "DataLength is 4 but DataBytes holds 2"),
+    ],
+)
+def test_a_bad_canedge_row_names_its_line(tmp_path, row, message):
+    path = tmp_path / "bad.csv"
+    header = "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes"
+    path.write_text(f"{header}\n{row}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"line 2: {message}"):
+        open_log(path)
+
+
+def test_canedge_padding_past_data_length_is_dropped(tmp_path):
+    path = tmp_path / "padded.csv"
+    path.write_text(
+        "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes\n"
+        "1;1;123;0;2;2;0;0;0;0;0;AABB000000000000\n",
+        encoding="utf-8",
+    )
+    assert open_log(path).frames.data(0) == b"\xaa\xbb"
+
+
 def test_an_unknown_suffix_names_the_formats_that_open(tmp_path):
     path = tmp_path / "notes.txt"
     path.write_text("not a log", encoding="utf-8")
