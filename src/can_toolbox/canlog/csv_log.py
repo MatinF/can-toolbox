@@ -8,6 +8,7 @@ spreadsheet and openable again here.
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 
 import numpy as np
@@ -66,7 +67,10 @@ def read_csv(
     """Read a CSV written by Export into a :class:`FrameTable`."""
     header = _header(path)
     if header != list(COLUMNS):
-        raise ValueError(f"Unsupported CSV columns {header}; expected {', '.join(COLUMNS)}")
+        raise ValueError(
+            f"Unsupported CSV columns {header}; expected {', '.join(COLUMNS)} (Export), "
+            f"{', '.join(PYTHON_CAN_COLUMNS)} (python-can) or {';'.join(CSS_COLUMNS)} (CANedge/CANsub)"
+        )
     return _read_rows(path, ",", len(COLUMNS), _export_frame, progress, cancel)
 
 
@@ -75,7 +79,7 @@ def read_css_csv(
     progress: ProgressCallback | None = None,
     cancel: CancelCallback | None = None,
 ) -> FrameTable:
-    """Read a CANedge or CANsub CSV into a :class:`FrameTable`; BusChannel is the channel as logged."""
+    """Read a CANedge or CANsub CSV into a :class:`FrameTable`; channels are numbered as the MF4 reader does."""
     return _read_rows(path, ";", len(CSS_COLUMNS), _css_frame, progress, cancel)
 
 
@@ -92,13 +96,15 @@ def _export_frame(row: list[str]) -> tuple[float, int, int, int, int, bytes]:
         | (FLAG_EXTENDED if extended else 0)
         | (FLAG_RX if row[5].strip().lower() == "rx" else 0)
     )
-    return float(row[1]), int(identifier.rstrip("xX") or "0", 16), int(row[2]), int(row[7]), flags, data
+    return _finite(row[1]), int(identifier.rstrip("xX") or "0", 16), int(row[2]), int(row[7]), flags, data
 
 
 def _css_frame(row: list[str]) -> tuple[float, int, int, int, int, bytes]:
     """``(seconds, id, channel, dlc, flags, data)`` of one CANedge/CANsub row (Dir 0 is Rx)."""
     stamp, bus, identifier, ide, dlc, length, direction, edl, brs, esi, rtr, data = (cell.strip() for cell in row)
     extended, fd, remote = _bit("IDE", ide), _bit("EDL", edl), _bit("RTR", rtr)
+    if fd and remote:
+        raise ValueError("a remote frame cannot be CAN FD (EDL and RTR are both 1)")
     flags = (
         (FLAG_EXTENDED if extended else 0)
         | (FLAG_FD if fd else 0)
@@ -108,6 +114,7 @@ def _css_frame(row: list[str]) -> tuple[float, int, int, int, int, bytes]:
         | (0 if _bit("Dir", direction) else FLAG_RX)
     )
     arbitration_id = _within("ID", int(identifier, 16), 0x1FFFFFFF if extended else 0x7FF)
+    code = _within("DLC", int(dlc), 15)
     payload = b""
     if not remote:
         size = _within("DataLength", int(length), 64 if fd else 8)
@@ -115,8 +122,23 @@ def _css_frame(row: list[str]) -> tuple[float, int, int, int, int, bytes]:
         if len(payload) < size:
             raise ValueError(f"DataLength is {size} but DataBytes holds {len(payload)}")
         payload = payload[:size]  # bytes past DataLength are padding, as in the MF4 reader
-    channel = _within("BusChannel", int(bus), 0xFFFF)
-    return float(stamp), arbitration_id, channel, _within("DLC", int(dlc), 15), flags, payload
+        if fd:  # the DLC code follows from the length, as in the MF4 reader
+            from can.util import len2dlc
+
+            code = len2dlc(size)
+        else:
+            code = size
+    # BusChannel counts from 0 in the file; the MF4 reader shows it from 1, so one recording
+    # lands on the same channel whichever way it is opened.
+    channel = _within("BusChannel", int(bus), 0xFFFE) + 1
+    return _finite(stamp), arbitration_id, channel, code, flags, payload
+
+
+def _finite(cell: str) -> float:
+    value = float(cell)
+    if not math.isfinite(value):
+        raise ValueError(f"timestamp {cell!r} is not a finite number")
+    return value
 
 
 def _bit(name: str, cell: str) -> bool:

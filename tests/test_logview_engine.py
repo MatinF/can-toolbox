@@ -322,7 +322,7 @@ def test_a_python_can_csv_opens_and_a_foreign_one_is_rejected(tmp_path):
 
 
 def test_a_canedge_or_cansub_csv_opens(tmp_path):
-    """The CSS Electronics CSV: semicolons, epoch seconds, frames on the BusChannel they were logged on."""
+    """The CSS Electronics CSV: semicolons, epoch seconds, BusChannel numbered like the MF4 reader."""
     path = tmp_path / "css.csv"
     path.write_text(
         "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes\n"
@@ -337,7 +337,7 @@ def test_a_canedge_or_cansub_csv_opens(tmp_path):
     assert frames.start_time == pytest.approx(1700000000.0001)
     assert np.allclose(frames.seconds(), [0.0, 0.5, 1.0], atol=1e-6)
     assert frames.arbitration_id.tolist() == [0x123, 0x18FF0001, 0x200]
-    assert frames.channel.tolist() == [1, 2, 1]
+    assert frames.channel.tolist() == [2, 3, 2]  # BusChannel 1 is channel 2, as the MF4 reader shows it
     assert frames.dlc.tolist() == [2, 9, 4]
     assert frames.flags.tolist() == [
         FLAG_RX,
@@ -354,6 +354,8 @@ def test_a_canedge_or_cansub_csv_opens(tmp_path):
         ("1;1;800;0;2;2;0;0;0;0;0;AABB", "ID 2048 is out of range"),
         ("1;-1;123;0;2;2;0;0;0;0;0;AABB", "BusChannel -1 is out of range"),
         ("1;1;123;0;99;2;0;0;0;0;0;AABB", "DLC 99 is out of range"),
+        ("nan;1;123;0;2;2;0;0;0;0;0;AABB", "timestamp 'nan' is not a finite number"),
+        ("1;1;123;0;2;2;0;1;0;0;1;", "a remote frame cannot be CAN FD"),
         ("1;1;123;0;4;4;0;0;0;0;0;AABB", "DataLength is 4 but DataBytes holds 2"),
     ],
 )
@@ -363,6 +365,17 @@ def test_a_bad_canedge_row_names_its_line(tmp_path, row, message):
     path.write_text(f"{header}\n{row}\n", encoding="utf-8")
     with pytest.raises(ValueError, match=f"line 2: {message}"):
         open_log(path)
+
+
+def test_canedge_dlc_follows_data_length(tmp_path):
+    path = tmp_path / "dlc.csv"
+    path.write_text(
+        "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes\n"
+        "1;0;123;0;15;8;0;0;0;0;0;0001020304050607\n"
+        "2;0;123;0;8;12;0;1;0;0;0;000102030405060708090A0B\n",
+        encoding="utf-8",
+    )
+    assert open_log(path).frames.dlc.tolist() == [8, 9]
 
 
 def test_canedge_padding_past_data_length_is_dropped(tmp_path):

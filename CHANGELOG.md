@@ -12,7 +12,7 @@ for the procedure.
 
 ### Added
 
-- **CANedge and CANsub CSV.** The raw CAN CSV of the CSS Electronics CANedge (mdf2csv) and CANsub opens like any log, each frame on the channel it was logged on.
+- **CANedge and CANsub CSV.** The raw CAN CSV of the CSS Electronics CANedge (mdf2csv) and CANsub opens like any log, channels are numbered as in an MF4 of the same recording (BusChannel 0 is channel 1).
 
 ### Fixed
 
