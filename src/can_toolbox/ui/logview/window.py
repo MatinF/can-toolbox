@@ -82,6 +82,7 @@ SETTINGS_PREFIX = "logview/"
 DETAIL_VISIBLE_KEY = "logview/trace/detail_visible"
 # 5: Logs and DBC Files in a left column, Statistics / Log Info / Markers one tab group
 # right of the trace, so an older saved layout must not be restored.
+_LOADING_DBC = "Loading the DBC files…"
 STATE_VERSION = 5
 LEFT_COLUMN_WIDTH = 260
 # Narrower than this: the left column (260) + signal list (260) + a usable graph no longer fit.
@@ -131,6 +132,10 @@ class LogViewerWindow(QMainWindow):
         self.channel_worker: Task | None = None
         self.warm_worker: Task | None = None
         self.cleanup_worker: Task | None = None
+        # The DBC set loading off the GUI thread; the counter tells a superseded load from the current one.
+        self.dbc_worker: Task | None = None
+        self._dbc_generation = 0
+        self._status_before_dbc: tuple[str, dict] = ("", {})
         # Start-up notes (warm-up, old cache), kept so the info view still shows them after a log loads.
         self._session_notes: list[str] = []
         # The logs of the folder being added, and the ones among them that could not be read.
@@ -1232,10 +1237,11 @@ class LogViewerWindow(QMainWindow):
             self.filters.follow_button.blockSignals(False)
 
     def stop_workers(self) -> None:
+        self._cancel_dbc_load()
         if self.is_online():
             self._online.stop(open_log=False)
         for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker,
+                       self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker, self.dbc_worker,
                        *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
@@ -1243,7 +1249,7 @@ class LogViewerWindow(QMainWindow):
 
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
         for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
-                       self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker,
+                       self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker, self.dbc_worker,
                        *self._retired):
             if worker:
                 worker.wait(timeout_ms)
@@ -2761,20 +2767,79 @@ class LogViewerWindow(QMainWindow):
             self.locate_dbc(item, str(Path(path)))
 
     def apply_databases(self) -> None:
-        """Give every open log the current DBC set and redraw what is on screen."""
+        """Give every open log the current DBC set and redraw what is on screen.
+
+        Parsing a DBC can take seconds, so a set with a file not parsed yet is loaded on a worker thread; a
+        newer change supersedes an older one still loading. A set that is already parsed is applied at once.
+        """
+        # A change always supersedes a load in progress, also when no log is open to show the result.
+        self._cancel_dbc_load()
         if not len(self.logs) and not self.is_online():
             return
-        from can_toolbox.canlog.database import LogDatabase
+        from can_toolbox.canlog.database import LogDatabase, is_parsed
 
+        assignments = self._assignments()
+        if all(is_parsed(assignment.path) for assignment in assignments):
+            self._use_database(LogDatabase.load(assignments))
+            return
+        generation = self._dbc_generation
+        worker = Task(lambda _task: LogDatabase.load(assignments))
+        worker.succeeded.connect(lambda database: self._on_dbc_loaded(worker, generation, database))
+        worker.failed.connect(lambda message: self._on_dbc_failed(worker, generation, message))
+        self.dbc_worker = worker
+        self._status_before_dbc = self._status
+        self._set_status(_LOADING_DBC)
+        worker.start()
+
+    def _use_database(self, database) -> None:
         # One database for every open log; a DBC scoped to a channel still
         # decodes only that channel.
-        self.logs.set_database(LogDatabase.load(self._assignments()))
+        self.logs.set_database(database)
         self._stats_dirty = True
         self._channels_dirty = True
         self.condition.view_changed()
         self._apply_filter()
         self._show_info()
         self._reset_signals()
+
+    def _on_dbc_loaded(self, worker, generation: int, database) -> None:
+        if self._closing or worker is not self.dbc_worker or generation != self._dbc_generation:
+            return  # a newer DBC change has been made since; its result wins
+        self._release_dbc_worker(worker)
+        self._restore_dbc_status()
+        if not len(self.logs) and not self.is_online():
+            return
+        self._use_database(database)
+
+    def _on_dbc_failed(self, worker, generation: int, message: str) -> None:
+        if self._closing or worker is not self.dbc_worker or generation != self._dbc_generation:
+            return
+        self._release_dbc_worker(worker)
+        self._set_status("Cannot load the DBC files: {error}", error=message)
+
+    def _cancel_dbc_load(self) -> None:
+        """Supersede a DBC load in progress; its thread is kept until it ends."""
+        self._dbc_generation += 1
+        old, self.dbc_worker = self.dbc_worker, None
+        if old is not None and old.isRunning():
+            old.cancelled.set()
+            self._keep_until_finished(old)
+        self._restore_dbc_status()
+
+    def _restore_dbc_status(self) -> None:
+        """Replace "Loading the DBC files…" by what the status said before the load started."""
+        if self._status[0] == _LOADING_DBC:
+            key, parameters = self._status_before_dbc
+            self._set_status(key, **parameters)
+
+    def _release_dbc_worker(self, worker) -> None:
+        self.dbc_worker = None
+        if worker.isRunning():
+            self._keep_until_finished(worker)
+
+    def _keep_until_finished(self, worker) -> None:
+        self._retired.append(worker)
+        worker.finished.connect(lambda: self._retired.remove(worker) if worker in self._retired else None)
 
     # -- export --------------------------------------------------------------------
 
@@ -2896,6 +2961,7 @@ class LogViewerWindow(QMainWindow):
         self.logs.forget_missing([item.path for item in gone])
         self.logs.close([item for item in entries if not isinstance(item, MissingSource)])
         if self.logs.current is None:
+            self._cancel_dbc_load()  # with no log open there is nothing for a pending DBC load to decode
             self._show_current_view()
         elif self.logs.merging:
             self._request_build()
@@ -3736,12 +3802,13 @@ class LogViewerWindow(QMainWindow):
         self._save_window_state()
         self._closing = True
         self._decode_queue.clear()
+        self._cancel_dbc_load()
         if self.is_busy():
             self.stop_workers()
         # The condition's evaluation and the ones it retired are not "busy" work, but a QThread
         # destroyed while it runs aborts the process too.
         for worker in (self.decode_worker, self.stats_worker, self.channel_worker, self.expand_worker,
-                       self.condition.worker, *self._retired):
+                       self.condition.worker, self.dbc_worker, *self._retired):
             if worker is not None and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait()
