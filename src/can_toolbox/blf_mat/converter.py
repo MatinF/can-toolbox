@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-import ast
 import math
+import os
 import re
+import signal
 import subprocess
 import tempfile
 import time
@@ -15,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import numpy as np
+
 from can_toolbox.blf_mat.config import (
     InputCanMapping,
     InputForce,
@@ -22,36 +25,7 @@ from can_toolbox.blf_mat.config import (
     empty_config,
     norm,
 )
-
-# Heavy numeric packages load on the first conversion, so the window opens
-# without importing numpy or scipy.
-np: Any = None
-savemat: Any = None
-cantools: Any = None
-yaml: Any = None
-
-
-def load_runtime_dependencies() -> None:
-    global np, savemat, cantools, yaml
-
-    try:
-        import cantools as _cantools
-        import numpy as _np
-        import yaml as _yaml
-        from scipy.io import savemat as _savemat
-    except ImportError as exc:
-        missing = getattr(exc, "name", None) or str(exc)
-        raise RuntimeError(
-            f"Missing Python dependency: {missing}\n"
-            "Reinstall CAN Toolbox; the BLF converter needs cantools, numba, numpy, "
-            "openpyxl, scipy and PyYAML."
-        ) from exc
-
-    np = _np
-    savemat = _savemat
-    cantools = _cantools
-    yaml = _yaml
-
+from can_toolbox.blf_mat.formula import apply_signal_formula
 
 # -----------------------------------------------------------------------------
 # Behavior
@@ -66,6 +40,11 @@ MIN_FALLBACK_DURATION_S = 1.0
 # -----------------------------------------------------------------------------
 
 _log_callback: ContextVar[Callable[[str], None] | None] = ContextVar("log_callback", default=None)
+
+
+# The export job's cancel check while ``convert`` runs: the MATLAB packaging step polls it. A context variable, not
+# a parameter, so the call chain and the functions tests replace keep their signatures.
+_cancel_check: ContextVar[Callable[[], bool] | None] = ContextVar("cancel_check", default=None)
 
 
 def log(msg: str = "") -> None:
@@ -291,129 +270,6 @@ def apply_status_mapping(
 
 
 # -----------------------------------------------------------------------------
-# Safe per-signal arithmetic formulas
-# -----------------------------------------------------------------------------
-
-_ALLOWED_FORMULA_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow)
-_ALLOWED_FORMULA_UNARYOPS = (ast.UAdd, ast.USub)
-
-
-def _normalize_signal_formula(formula: str) -> str:
-    """Convert shorthand such as '*1000' into a normal expression 'x*1000'."""
-    expr = str(formula or "").strip()
-    if not expr:
-        return ""
-
-    # Convenient mapping syntax:
-    #   *1000   -> x*1000
-    #   /10     -> x/10
-    #   +5      -> x+5
-    #   -2.5    -> x-2.5
-    if expr[0] in "+-*/%":
-        expr = "x" + expr
-    return expr
-
-
-def _parse_signal_formula(formula: str) -> ast.Expression:
-    expr = _normalize_signal_formula(formula)
-    if not expr:
-        raise ValueError("formula is empty")
-    try:
-        tree = ast.parse(expr, mode="eval")
-    except SyntaxError as exc:
-        raise ValueError(f"invalid formula syntax: {formula!r}") from exc
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Expression):
-            continue
-        if isinstance(node, ast.BinOp):
-            if not isinstance(node.op, _ALLOWED_FORMULA_BINOPS):
-                raise ValueError(f"operator is not allowed in formula: {formula!r}")
-            continue
-        if isinstance(node, ast.UnaryOp):
-            if not isinstance(node.op, _ALLOWED_FORMULA_UNARYOPS):
-                raise ValueError(f"unary operator is not allowed in formula: {formula!r}")
-            continue
-        if isinstance(node, ast.Name):
-            if node.id != "x":
-                raise ValueError(f"only variable 'x' is allowed in formula: {formula!r}")
-            continue
-        if isinstance(node, ast.Load):
-            continue
-        if isinstance(node, ast.Constant):
-            if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
-                raise ValueError(f"only numeric constants are allowed in formula: {formula!r}")
-            continue
-        if isinstance(node, _ALLOWED_FORMULA_BINOPS + _ALLOWED_FORMULA_UNARYOPS):
-            continue
-        raise ValueError(f"unsupported expression in formula {formula!r}: {type(node).__name__}")
-
-    return tree
-
-
-def validate_signal_formula(formula: str) -> None:
-    try:
-        _parse_signal_formula(formula)
-    except ValueError as exc:
-        raise RuntimeError(
-            f"Invalid signal formula {formula!r}. Supported examples: "
-            "'*1000', '/10', '+5', '-2.5', 'x*1000+5'. "
-            f"Details: {exc}"
-        ) from exc
-
-
-def _eval_signal_formula_node(node: ast.AST, x: Any) -> Any:
-    if isinstance(node, ast.Expression):
-        return _eval_signal_formula_node(node.body, x)
-    if isinstance(node, ast.Name):
-        return x
-    if isinstance(node, ast.Constant):
-        return float(node.value)
-    if isinstance(node, ast.UnaryOp):
-        value = _eval_signal_formula_node(node.operand, x)
-        if isinstance(node.op, ast.UAdd):
-            return +value
-        if isinstance(node.op, ast.USub):
-            return -value
-    if isinstance(node, ast.BinOp):
-        left = _eval_signal_formula_node(node.left, x)
-        right = _eval_signal_formula_node(node.right, x)
-        if isinstance(node.op, ast.Add):
-            return left + right
-        if isinstance(node.op, ast.Sub):
-            return left - right
-        if isinstance(node.op, ast.Mult):
-            return left * right
-        if isinstance(node.op, ast.Div):
-            return left / right
-        if isinstance(node.op, ast.Mod):
-            return left % right
-        if isinstance(node.op, ast.Pow):
-            return left**right
-    raise RuntimeError(f"Unsupported formula node: {type(node).__name__}")
-
-
-def apply_signal_formula(values: Any, formula: str, target_name: str) -> Any:
-    """Apply a validated arithmetic transform before datatype conversion."""
-    tree = _parse_signal_formula(formula)
-    x = np.asarray(values, dtype=np.float64)
-    try:
-        with np.errstate(all="ignore"):
-            result = _eval_signal_formula_node(tree, x)
-        result = np.asarray(result, dtype=np.float64)
-        if result.ndim == 0:
-            result = np.full(x.shape, float(result), dtype=np.float64)
-        else:
-            result = np.broadcast_to(result, x.shape).astype(np.float64, copy=False)
-    except Exception as exc:
-        raise RuntimeError(f"Failed to apply formula {formula!r} to {target_name}: {exc}") from exc
-
-    if not np.all(np.isfinite(result)):
-        raise RuntimeError(f"Formula {formula!r} produced NaN/Inf for {target_name}.")
-    return result
-
-
-# -----------------------------------------------------------------------------
 # TXT schema
 # -----------------------------------------------------------------------------
 
@@ -474,9 +330,11 @@ def load_dbc_sources(
     signal_candidates: dict[str, list[DbcCandidate]] = defaultdict(list)
     all_signal_names: set[str] = set()
 
+    from can_toolbox.canlog.database import parse_dbc
+
     for p in dbc_paths:
         try:
-            db = cantools.database.load_file(str(p), strict=False)
+            db = parse_dbc(p)
             dbs.append((p, db))
         except Exception as exc:
             log(f"  [WARN] Skip DBC {p.name}: {exc}")
@@ -934,6 +792,8 @@ def save_raw_scenarios_mat(
     output_scenario: dict[str, Any],
 ) -> None:
     """Write both prepared scenarios into one temporary MAT file."""
+    from scipy.io import savemat
+
     if not input_scenario and not output_scenario:
         raise RuntimeError("At least one input/output raw scenario must be non-empty.")
     savemat(
@@ -1009,25 +869,88 @@ def make_batch_dataset_packager_script(
     script_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# A headless MATLAB packaging run that outlasts this (a license dialog, a path problem) is stopped.
+MATLAB_BATCH_TIMEOUT_S = 1800
+# How often the run is checked for a cancel request and the timeout.
+MATLAB_POLL_S = 0.2
+
+
+class PackagingCancelled(RuntimeError):
+    """The caller cancelled the export while MATLAB was packaging (``run_export`` reports it as a cancel)."""
+
+
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """Stop ``proc`` and the processes it started; MATLAB spawns children that outlive a plain kill."""
+    try:
+        if os.name == "nt":
+            result = subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True, text=True, errors="replace", check=False, timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            # 128: the process was already gone.
+            if result.returncode not in (0, 128):
+                detail = (result.stderr or result.stdout or "").strip()
+                log(f"  [WARN] taskkill could not stop MATLAB (exit code {result.returncode}): {detail}")
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)  # the run was started as the leader of its own group
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"  [WARN] Could not stop the MATLAB process tree: {exc}")
+    proc.kill()  # a no-op when the tree is already gone; the fallback when the tree kill failed
+
+
 def run_matlab_batch(matlab_exe: Path, script_path: Path, cwd: Path) -> None:
-    """Run one headless MATLAB process and keep successful output concise."""
+    """Run one headless MATLAB process and keep successful output concise.
+
+    The run stops, with its child processes, when the export is cancelled (``PackagingCancelled``) or after
+    ``MATLAB_BATCH_TIMEOUT_S`` (``RuntimeError``).
+    """
     cmd = [
         str(matlab_exe),
         "-batch",
         f"run('{matlab_quote(str(script_path))}')",
     ]
-    proc = subprocess.run(
+    cancelled = _cancel_check.get()
+    timeout_s = MATLAB_BATCH_TIMEOUT_S
+    proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         errors="replace",
-        check=False,
         # A windowed app would otherwise flash a console for the MATLAB process.
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        start_new_session=os.name != "nt",
     )
+    deadline = time.monotonic() + timeout_s
+    try:
+        while True:
+            if cancelled is not None and cancelled():
+                failure: RuntimeError = PackagingCancelled("MATLAB Dataset packaging was cancelled.")
+            elif time.monotonic() >= deadline:
+                failure = RuntimeError(f"MATLAB Dataset packaging timed out after {timeout_s:g} s.")
+            else:
+                try:
+                    stdout, stderr = proc.communicate(timeout=MATLAB_POLL_S)
+                except subprocess.TimeoutExpired:
+                    continue
+                break
+            _kill_process_tree(proc)
+            raise failure
+    finally:
+        # Whatever ended the run, leave no process or open pipe behind.
+        if proc.poll() is None:
+            _kill_process_tree(proc)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
     combined = "\n".join(
-        part.strip() for part in (proc.stdout, proc.stderr) if part and part.strip()
+        part.strip() for part in (stdout, stderr) if part and part.strip()
     )
     if proc.returncode != 0:
         if combined:
@@ -1070,7 +993,6 @@ def _convert(paths: SelectedPaths) -> list[Path]:
     log(" BLF -> MAT")
     log("=" * 72)
 
-    load_runtime_dependencies()
     paths.output_folder.mkdir(parents=True, exist_ok=True)
 
     log("\n[CONFIG]")
@@ -1143,9 +1065,12 @@ def _convert(paths: SelectedPaths) -> list[Path]:
     used_names: set[str] = set()
     packaged_files: list[tuple[Path | None, Path | None]] = []
     frame_files: list[Path] = []
-    with tempfile.TemporaryDirectory(prefix="signal_editor_dataset_") as td:
+    # ``ignore_cleanup_errors``: after a killed run, a MATLAB child may hold a file for a moment longer, and
+    # the error that stopped the run must not be replaced by a failure to delete the scratch folder.
+    with tempfile.TemporaryDirectory(prefix="signal_editor_dataset_", ignore_cleanup_errors=True) as td:
         workdir = Path(td)
         jobs: list[tuple[Path, Path | None, Path | None]] = []
+        moves: list[tuple[Path, Path]] = []
         for index, blf_path in enumerate(paths.blf_files, start=1):
             log(f"\n  [LOG {index}/{len(paths.blf_files)}] {blf_path.name}")
             # Distinct subfolders can contain logs with identical stems.
@@ -1210,6 +1135,8 @@ def _convert(paths: SelectedPaths) -> list[Path]:
             if not input_scenario and not output_scenario:
                 continue
             if paths.output_format == "mat":
+                from scipy.io import savemat
+
                 for target, scenario in (
                     (input_mat, input_scenario),
                     (output_mat, output_scenario),
@@ -1227,7 +1154,16 @@ def _convert(paths: SelectedPaths) -> list[Path]:
                 continue
             raw_mat = workdir / f"raw_{index:05d}.mat"
             save_raw_scenarios_mat(raw_mat, input_scenario, output_scenario)
-            jobs.append((raw_mat, input_mat, output_mat))
+            # MATLAB saves into the scratch folder; a file moves to the output folder only after a clean run,
+            # so a cancelled or timed-out run leaves nothing half written there.
+            staged_input = workdir / f"staged_{index:05d}_input.mat" if input_mat else None
+            staged_output = workdir / f"staged_{index:05d}_output.mat" if output_mat else None
+            jobs.append((raw_mat, staged_input, staged_output))
+            moves.extend(
+                (staged, final)
+                for staged, final in ((staged_input, input_mat), (staged_output, output_mat))
+                if staged is not None and final is not None
+            )
             packaged_files.append((input_mat, output_mat))
             print_side_summary("Input", input_stats)
             print_side_summary("Output", output_stats)
@@ -1238,6 +1174,9 @@ def _convert(paths: SelectedPaths) -> list[Path]:
             helper = workdir / "package_datasets.m"
             make_batch_dataset_packager_script(jobs, helper)
             run_matlab_batch(paths.matlab_exe, helper, cwd=workdir)
+            for staged, final in moves:
+                if staged.is_file():
+                    os.replace(staged, final)
             missing = [str(p) for pair in packaged_files for p in pair if p and not p.is_file()]
             if missing:
                 raise RuntimeError(
@@ -1254,13 +1193,21 @@ def _convert(paths: SelectedPaths) -> list[Path]:
     return [*frame_files, *(path for pair in packaged_files for path in pair if path)]
 
 
-def convert(paths: SelectedPaths, log_callback: Callable[[str], None] | None = None) -> list[Path]:
+def convert(
+    paths: SelectedPaths,
+    log_callback: Callable[[str], None] | None = None,
+    *,
+    cancel: Callable[[], bool] | None = None,
+) -> list[Path]:
     """Run one conversion and return the files it wrote.
 
-    ``log_callback`` receives every log line and stays local to this context.
+    ``log_callback`` receives every log line and stays local to this context. ``cancel`` returns true once
+    the caller wants to stop: a running MATLAB packaging process is then killed and ``RuntimeError`` raised.
     """
     token = _log_callback.set(log_callback)
+    cancel_token = _cancel_check.set(cancel)
     try:
         return _convert(paths)
     finally:
+        _cancel_check.reset(cancel_token)
         _log_callback.reset(token)
