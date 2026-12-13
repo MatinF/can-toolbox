@@ -8,9 +8,9 @@ import pytest
 
 pytest.importorskip("PySide6.QtCore")
 import can  # noqa: E402
-from PySide6.QtCore import QPointF, Qt  # noqa: E402
-from PySide6.QtGui import QColor  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt  # noqa: E402
+from PySide6.QtGui import QColor, QWheelEvent  # noqa: E402
+from PySide6.QtWidgets import QApplication, QToolButton  # noqa: E402
 
 from can_toolbox.canlog.refs import SignalRef  # noqa: E402
 from can_toolbox.canlog.signals import SignalSeries  # noqa: E402
@@ -934,3 +934,163 @@ def test_low_lanes_keep_their_axis_labels_apart_and_inside_the_lane(app):
         for second in rects[index + 1:]:
             assert not first.intersects(second)
     graph.deleteLater()
+
+
+# -- quiet lines and low lanes --------------------------------------------------------
+
+
+def test_lane_separators_and_grid_are_quiet(window):
+    from can_toolbox.ui import theme as app_theme
+
+    _plot(window, RPM)
+    _plot(window, GEAR)
+    theme = app_theme.current_theme()
+    first, second = (view.plot for view in window.graph._order)
+    assert second.getAxis("top").pen().color().name() == theme.border
+    assert first.getAxis("bottom").pen().style() == Qt.PenStyle.NoPen  # one line between lanes, not two
+    for plot in (first, second):
+        for name in ("left", "bottom"):
+            assert plot.getAxis(name).tickPen().color().name() == theme.grid_line, name
+
+
+def test_a_low_lane_names_itself_beside_the_axis_and_never_over_the_plot(window, app):
+    _plot(window, RPM)
+    view = window.graph._order[0]
+    axis = view.plot.getAxis("left")
+    assert axis.name_shown == "Rpm" and axis.horizontal_name == ""
+    axis.configure([("Engine_speed_demand_from_the_gateway", "#ff0000")], "#ff0000", "#ff0000", None, unit="rpm")
+    view.plot.setMinimumHeight(60)
+    view.plot.setMaximumHeight(60)
+    app.processEvents()
+    window.graph.canvas.grab()  # the numbers are laid out when the axis is painted
+    assert axis.name_shown == "" and axis.unit_shown == ""
+    assert axis.horizontal_name.startswith("Eng")
+    assert "Rpm" in axis.toolTip()  # the lane's tooltip keeps the whole names
+    name = axis.name_rect
+    strip = axis.mapRectFromParent(axis.geometry())
+    assert strip.left() <= name.left() and name.right() <= strip.right()  # beside the axis, not on the plot
+    assert not axis.mapRectToScene(name).intersects(view.plot.vb.sceneBoundingRect().adjusted(1, 0, 0, 0))
+    assert axis.number_rects, "this lane still shows numbers"
+    for number in axis.number_rects:
+        assert not name.intersects(number)
+    view.plot.setMaximumHeight(600)
+    view.plot.setMinimumHeight(600)
+    app.processEvents()
+    window.graph.canvas.grab()
+    assert axis.horizontal_name == "" and axis.name_rect is None
+
+
+def test_the_time_label_keeps_the_text_colour(window):
+    from can_toolbox.ui import theme as app_theme
+
+    _plot(window, RPM)
+    bottom = window.graph._order[0].plot.getAxis("bottom")
+    assert bottom.label.toHtml().count(app_theme.current_theme().plot_fg) >= 1
+
+
+# -- the grid stays behind the data ---------------------------------------------------
+
+
+def _close(first: QColor, second: QColor, slack: int = 8) -> bool:
+    return all(abs(a - b) <= slack for a, b in zip(first.getRgb()[:3], second.getRgb()[:3]))
+
+
+@pytest.mark.parametrize("name", ["light", "dark"])
+def test_the_grid_is_painted_behind_the_curves(window, app, name):
+    """A step signal whose levels sit on grid lines: the grid never paints over its flat parts or its edges."""
+    from can_toolbox.ui import theme as app_theme
+
+    app_theme.configure_appearance(app, name)
+    try:
+        _plot(window, GEAR)  # 0 and 1, changing every 0.5 s
+        graph = window.graph
+        graph.set_x_range(1000.0, 1002.0)
+        view = graph._order[0]
+        view.plot.setYRange(-0.2, 1.2, padding=0)
+        app.processEvents()
+        image = graph.canvas.grab().toImage()
+        ratio = image.devicePixelRatio()
+
+        def pixel(t, value):
+            point = graph.canvas.mapFromScene(view.plot.vb.mapViewToScene(QPointF(t, value)))
+            return round(point.x() * ratio), round(point.y() * ratio)
+
+        theme = app_theme.current_theme()
+        grid, curve = QColor(theme.grid_line), view.curves[0].curve.opts["pen"].color()
+        for level in (0, 1):
+            # The flat part at this level, away from its two edges; the other level's time shows the bare grid.
+            start = 1000.0 + 0.5 * level
+            bare, row = pixel(start + 0.75, level)
+            rows = [y for y in range(row - 2, row + 3) if _close(image.pixelColor(bare, y), grid)]
+            assert rows, f"no grid line at {level}"
+            left, right = pixel(start + 0.1, level)[0], pixel(start + 0.4, level)[0]
+            for y in rows:
+                covered = [x for x in range(left, right) if not _close(image.pixelColor(x, y), curve)]
+                assert not covered, f"level {level}: the grid hides the curve at x={covered[:5]}"
+        # The edge at 1000.5 s sits on a vertical grid line.
+        edge, top = pixel(1000.5, 1.1)
+        columns = [x for x in range(edge - 2, edge + 3) if _close(image.pixelColor(x, top), grid)]
+        assert columns, "no grid line at the edge"
+        low, high = pixel(1000.5, 1)[1], pixel(1000.5, 0)[1]
+        for x in columns:
+            covered = [y for y in range(low + 4, high - 4) if not _close(image.pixelColor(x, y), curve)]
+            assert not covered, f"the grid hides the edge at y={covered[:5]}"
+    finally:
+        app_theme.configure_appearance(app, "light")
+
+
+def test_the_wheel_over_an_axis_still_zooms_its_lane(window, app):
+    """The axes sit behind the view box for the grid's sake; the mouse must still reach them."""
+    _plot(window, RPM)
+    view = window.graph._order[0]
+    axis = view.plot.getAxis("left")
+    canvas = window.graph.canvas
+    before = view.plot.vb.viewRange()[1]
+    at = canvas.mapFromScene(axis.mapRectToScene(axis.mapRectFromParent(axis.geometry())).center())
+    event = QWheelEvent(QPointF(at), QPointF(canvas.viewport().mapToGlobal(at)), QPoint(0, 0), QPoint(0, 120),
+                        Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier, Qt.ScrollPhase.NoScrollPhase, False)
+    QApplication.sendEvent(canvas.viewport(), event)
+    app.processEvents()
+    assert view.plot.vb.viewRange()[1] != pytest.approx(before)
+
+
+# -- a narrow window ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["light", "dark"])
+def test_a_narrow_graph_keeps_the_cursor_times_and_shows_what_its_toolbar_hides(window, app, name):
+    from can_toolbox.ui import theme as app_theme
+
+    app_theme.configure_appearance(app, name)
+    try:
+        graph = window.graph
+        window.statistics_dock.show()
+        window.resize(1280, 720)
+        _plot(window, RPM)
+        graph.set_cursor_visible(1, True)
+        graph.setMaximumWidth(300)  # as narrow as the docks leave it on a small screen
+        app.processEvents()
+        label = graph.delta_label
+        assert label.isVisible() and label.height() >= label.heightForWidth(label.width())  # nothing cut off
+        assert graph.rect().contains(QRect(label.mapTo(graph, QPoint(0, 0)), label.size()))
+        more = graph.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
+        assert more.isVisible(), "the panel is meant to be too narrow for every button here"
+        assert more.width() >= 24
+        image = more.grab().toImage()
+        ink = QColor(app_theme.current_theme().text)
+        assert any(_close(image.pixelColor(x, y), ink, 60)
+                   for x in range(image.width()) for y in range(image.height())), "no visible mark on the button"
+        app_theme.configure_appearance(app, "dark" if name == "light" else "light")  # without a resize
+        app.processEvents()
+        image = more.grab().toImage()
+        ink = QColor(app_theme.current_theme().text)
+        assert any(_close(image.pixelColor(x, y), ink, 60)
+                   for x in range(image.width()) for y in range(image.height())), "the mark kept the old theme"
+        graph.setMaximumWidth(16_777_215)
+        window.resize(2200, 800)
+        app.processEvents()
+        assert not more.isVisible()
+        assert label.mapTo(graph, QPoint(0, 0)).y() < graph.toolbar.height()  # back beside the buttons
+    finally:
+        app_theme.configure_appearance(app, "light")
+

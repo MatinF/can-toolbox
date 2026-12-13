@@ -14,11 +14,11 @@ from PySide6.QtGui import QAction, QColor, QImage, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QGridLayout,
     QLabel,
     QMenu,
     QPushButton,
     QScrollBar,
-    QSizePolicy,
     QToolBar,
     QToolButton,
     QToolTip,
@@ -512,7 +512,8 @@ class GraphPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.toolbar)
+        self._toolbar_row = self._build_toolbar_row()
+        layout.addLayout(self._toolbar_row)
         # The hint and its button sit together in the middle of the empty panel.
         self.empty_area = QWidget()
         empty_layout = QVBoxLayout(self.empty_area)
@@ -594,17 +595,47 @@ class GraphPanel(QWidget):
         self.image_button.setMenu(image_menu)
         toolbar.addWidget(self.image_button)
 
-        spacer = QWidget(toolbar)
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        toolbar.addWidget(spacer)
-        toolbar.addWidget(self.delta_label)
         return toolbar
+
+    def _mark_overflow(self) -> None:
+        """The style's own arrow on the toolbar's overflow button is a faint dot: draw ours."""
+        more = self.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
+        if more is not None:
+            more.setIcon(app_theme.icon("overflow"))
+
+    def _build_toolbar_row(self) -> QGridLayout:
+        """The buttons with the cursor times beside them, or under them when the panel is too narrow for both."""
+        row = QGridLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.setColumnStretch(0, 1)
+        row.addWidget(self.toolbar, 0, 0)
+        self.delta_label.setContentsMargins(8, 2, 8, 2)
+        self.delta_label.setWordWrap(True)  # narrower than all three times: two lines, never cut
+        self.delta_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self._readout_below = False
+        row.addWidget(self.delta_label, 0, 1)
+        return row
+
+    def _place_readout(self) -> None:
+        text = self.delta_label.fontMetrics().horizontalAdvance(self.delta_label.text()) + 16  # and its margins
+        below = self.toolbar.sizeHint().width() + text > self.width()
+        if below != self._readout_below:
+            self._readout_below = below
+            self._toolbar_row.removeWidget(self.delta_label)
+            self._toolbar_row.addWidget(self.delta_label, *((1, 0, 1, 2) if below else (0, 1)))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._place_readout()
+        self._mark_overflow()
 
     def _update_icons(self) -> None:
         for action in self.findChildren(QAction):
             name = action.property("iconName")
             if name:
                 action.setIcon(app_theme.icon(str(name)))
+        self._mark_overflow()
 
     # -- public API ----------------------------------------------------------------
 
@@ -1127,14 +1158,18 @@ class GraphPanel(QWidget):
             if row:
                 # A rule between lanes: stacked plots otherwise read as one grid.
                 top = plot.getAxis("top")
-                top.setPen(pg.mkPen(theme.grid_line, width=1))
+                top.setPen(pg.mkPen(theme.border, width=1))
+                top.setTickPen(pg.mkPen(theme.grid_line))
                 top.setStyle(showValues=False, tickLength=0)
                 plot.showAxis("top")
             else:
                 plot.hideAxis("top")
             bottom = plot.getAxis("bottom")
             bottom.setStyle(showValues=row == last)
+            # Between lanes one line is enough: the next lane's top one.
+            bottom.setPen(pg.mkPen(theme.border) if row == last else pg.mkPen(None))
             plot.setLabel("bottom", self._binder.tr("Time (s)") if row == last else None)
+            bottom.setTextPen(theme.plot_fg)  # setPen recolours the label with the quiet line's colour
 
     def _fit_rows(self) -> None:
         """Give every lane the same plot height: what the canvas has left after the marker strip and each lane's
@@ -1157,6 +1192,10 @@ class GraphPanel(QWidget):
         plot = pg.PlotItem(viewBox=box, axisItems={"left": SignalAxis()})
         box.menu_requested.connect(lambda point, owner=plan.owner: self.lane_menu_requested.emit(owner, point))
         plot.showGrid(x=True, y=True, alpha=theme.grid_alpha)
+        # An axis paints its grid lines, and pyqtgraph puts the axes above the view box: behind it instead, so the
+        # opaque grid never hides a curve, a cursor or a marker.
+        for side in ("left", "bottom", "top", "right"):
+            plot.getAxis(side).setZValue(plot.vb.zValue() - 1)
         plot.setMenuEnabled(False)
         plot.hideButtons()
         # The time axis is set by code and the user only: auto-ranging it on every
@@ -1168,7 +1207,7 @@ class GraphPanel(QWidget):
         plot.getAxis("left").setWidth(AXIS_MIN_WIDTH)
         bottom = plot.getAxis("bottom")
         bottom.setTextPen(theme.plot_fg)
-        bottom.setPen(theme.plot_fg)
+        bottom.setTickPen(pg.mkPen(theme.grid_line))
         self._apply_limits(plot)
         curves = self._add_curves(plot, plan.members)
         lines = []
@@ -1367,12 +1406,12 @@ class GraphPanel(QWidget):
             entry, series = view.members[0]
             color = self._curve_color(entry)
             enum = (series.choices, series.scale, series.offset) if _table_covers(series) else None
-            shown = ([(series.ref.signal, color)], color, color, enum, self._theme.plot_fg, _extremes(series),
+            shown = ([(series.ref.signal, color)], color, color, enum, self._theme.grid_line, _extremes(series),
                      series.unit)
         else:
             parts = [(series.ref.signal, self._curve_color(entry)) for entry, series in view.members]
             extremes = [value for _entry, series in view.members for value in _extremes(series)]
-            shown = (parts, self._theme.plot_fg, self._theme.plot_fg, None, None, extremes, "")
+            shown = (parts, self._theme.plot_fg, self._theme.plot_fg, None, self._theme.grid_line, extremes, "")
         if view.label != (tip, shown):
             view.label = (tip, shown)
             axis.setToolTip(tip)
@@ -1715,6 +1754,7 @@ class GraphPanel(QWidget):
         self.hide_cursor_label()
         self._notice_timer.stop()
         self.delta_label.setText(self._delta_text)
+        self._place_readout()
         cursors = (first, second, shown_first, shown_second)
         if cursors != self._reported_cursors:  # new lanes are no news about the cursors
             self._reported_cursors = cursors

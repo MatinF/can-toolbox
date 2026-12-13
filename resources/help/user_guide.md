@@ -17,6 +17,9 @@ cursor widths and the MATLAB executable.
 
 While the graph is empty, the button in the middle of it takes you to the next step.
 
+**Ctrl+K** (**View → Command Palette…**) opens a search box: type a few words of a command, a recent log
+or a signal, then press Enter to run it, open it or plot it. Esc closes the box.
+
 ## Opening logs and DBC files
 
 - Several files can be opened or dropped at once. They are read one after another in the
@@ -120,7 +123,8 @@ The list beside the graph holds what is plotted. Each row shows the signal in th
 curve, its **Value** at cursor 1 (the value-table text where there is one), the value at cursor 2 in **Value2**, and **Min**, **Max** and **Delta** over the span
 between the cursors while measuring, otherwise over the time range on screen. Untick a row to
 keep the signal without drawing it. A signal that the log on screen does not carry is greyed out
-and not drawn. Right-click the list header to show or hide columns, such as **y** (the plain
+and not drawn. In a narrow list **Min** and **Max** make way for the name; widen the list to
+see them again. Right-click the list header to show or hide columns, such as **y** (the plain
 number).
 
 Right-click the list for **Copy Name** (also Ctrl+C), **Copy**, **Add Signals…**, **New Group**,
@@ -239,8 +243,9 @@ without it the interface acknowledges frames like any other node.
 
 ## Measuring live
 
-After the hardware is set up, **Measurement → Start Measurement** (F9) opens the interfaces and the
-trace, graph and statistics fill as frames arrive. **Stop Measurement** (Esc or Shift+F9) ends it and
+After the hardware is set up, **Start** at the right end of the toolbar (or **Measurement → Start
+Measurement**, F9) opens the interfaces and the trace, graph and statistics fill as frames arrive. The same
+button is then **Stop**; it (or **Stop Measurement**, Esc or Shift+F9) ends the measurement and
 opens the finished capture as an ordinary log, so everything above works on it. The file is a BLF named
 `capture_<date>_<time>.blf` in the **Capture folder** of the hardware dialog (default
 `Documents\CAN Toolbox\Captures`); closing the window while measuring also finishes it.
@@ -385,6 +390,7 @@ routed messages were hidden and each routed copy found.
 
 | Keys | Does |
 |---|---|
+| Ctrl+K | Command palette: run a command, open a recent log or plot a signal |
 | Ctrl+O / F5 | Open a log / reload it |
 | Ctrl+N / Ctrl+S | New workspace / save workspace |
 | Ctrl+E | Export |

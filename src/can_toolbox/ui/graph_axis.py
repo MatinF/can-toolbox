@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 import pyqtgraph as pg
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFontMetrics, QPen
 from PySide6.QtWidgets import QApplication
 
@@ -17,6 +17,9 @@ from can_toolbox.ui.axis_ticks import enum_ticks, label_stride, minor_ticks, num
 NAME_PAD_PX = 6
 TICK_ROOM_PX = 14
 MINOR_LENGTH_PX = 3
+# A lane whose vertical name would be cut and has less than this much room for it writes it level, beside the axis.
+LOW_ROOM_PX = 96
+LABEL_MARGIN_PX = 4
 
 
 class SignalAxis(pg.AxisItem):
@@ -33,6 +36,7 @@ class SignalAxis(pg.AxisItem):
         self._numbers: tuple[str, ...] = ()
         self._unit = ""
         self._major_step = 0.0
+        self._numbers_at: list[QRectF] = []  # where the last layout put its numbers
         # Lanes are stacked edge to edge: a label never hangs into the lane above or below.
         self.setStyle(tickTextOffset=4, hideOverlappingLabels=True)
 
@@ -68,14 +72,68 @@ class SignalAxis(pg.AxisItem):
         return ", ".join(text for text, _color in self._parts)
 
     @property
+    def is_low(self) -> bool:
+        """The vertical name would be cut and there is little room for it: it is written level instead."""
+        room = self._room()
+        return bool(self._parts) and room < LOW_ROOM_PX and self._elided(self.name_text) != self.name_text
+
+    @property
     def name_shown(self) -> str:
-        """The name line elided to the lane's height."""
-        return self._elided(self.name_text)
+        """The vertical name line elided to the lane's height; empty when the name is written level."""
+        return "" if self.is_low else self._elided(self.name_text)
 
     @property
     def unit_shown(self) -> str:
         """The second line, ``[unit]``, of a one-signal lane; empty without a unit."""
-        return self._elided(self._unit)
+        return "" if self.is_low else self._elided(self._unit)
+
+    @property
+    def horizontal_name(self) -> str:
+        """What a low lane writes level beside its axis; empty otherwise."""
+        return "".join(text for text, _color in self._level_runs())
+
+    @property
+    def name_rect(self) -> QRectF | None:
+        """Where the level name is drawn, in the axis's coordinates; ``None`` when there is none."""
+        runs = self._level_runs()
+        if not runs:
+            return None
+        metrics = QFontMetrics(self._font())
+        width = sum(metrics.horizontalAdvance(text) for text, _color in runs)
+        bounds = self.mapRectFromParent(self.geometry())
+        return QRectF(self._name_edge() - width, bounds.center().y() - metrics.height() / 2.0, width,
+                      metrics.height())
+
+    @property
+    def number_rects(self) -> list[QRectF]:
+        """Where the numbers (or value texts) of the last layout are."""
+        return list(self._numbers_at)
+
+    def _name_edge(self) -> float:
+        """The right end of the level name: left of the numbers, or of the tick marks when there are none."""
+        bounds = self.mapRectFromParent(self.geometry())
+        left = min((rect.left() for rect in self._numbers_at), default=bounds.right() - TICK_ROOM_PX)
+        return left - LABEL_MARGIN_PX
+
+    def _level_runs(self) -> list[tuple[str, QColor]]:
+        """The (text, colour) pieces of a low lane's name, elided to the room left of the numbers."""
+        if not self.is_low:
+            return []
+        metrics = QFontMetrics(self._font())
+        room = int(self._name_edge() - self.mapRectFromParent(self.geometry()).left()) - LABEL_MARGIN_PX
+        runs = [(text if not number else ", " + text, color) for number, (text, color) in enumerate(self._parts)]
+        if self._unit:
+            runs.append((" " + self._unit, self._parts[0][1]))
+        fitted: list[tuple[str, QColor]] = []
+        for text, color in runs:
+            if metrics.horizontalAdvance(text) > room:
+                # Too little even for the ellipsis: leave it to the tooltip.
+                if room >= metrics.horizontalAdvance("\u2026"):
+                    fitted.append((metrics.elidedText(text, Qt.TextElideMode.ElideRight, room), color))
+                break
+            fitted.append((text, color))
+            room -= metrics.horizontalAdvance(text)
+        return fitted
 
     def _elided(self, text: str) -> str:
         return QFontMetrics(self._font()).elidedText(text, Qt.TextElideMode.ElideRight, self._room())
@@ -158,9 +216,11 @@ class SignalAxis(pg.AxisItem):
     def generateDrawSpecs(self, painter):
         specs = super().generateDrawSpecs(painter)
         self._minor = []
+        self._numbers_at = []
         if specs is None:
             return specs
         axis_spec, ticks, texts = specs
+        self._numbers_at = [QRectF(rect) for rect, _flags, _text in texts]
         if self._enum is not None or self.range[1] <= self.range[0]:
             return specs
         step = self._major_step  # the spacing the numbers of this very layout used
@@ -180,8 +240,9 @@ class SignalAxis(pg.AxisItem):
 
     def paint(self, painter, option, widget=None) -> None:
         super().paint(painter, option, widget)
-        text = self.name_shown
+        text = self.name_shown  # empty for a low lane, which writes its name level
         if not text:
+            self._paint_level_name(painter)
             return
         painter.save()
         font = self._font()
@@ -210,6 +271,20 @@ class SignalAxis(pg.AxisItem):
             painter.setPen(colors[0])
             x = max((self._room() - metrics.horizontalAdvance(unit)) / 2.0, 0.0)
             painter.drawText(QPointF(x, baseline + metrics.height()), unit)
+        painter.restore()
+
+    def _paint_level_name(self, painter) -> None:
+        rect = self.name_rect
+        if rect is None:
+            return
+        painter.save()
+        painter.setFont(self._font())
+        metrics = QFontMetrics(self._font())
+        x = rect.left()
+        for text, color in self._level_runs():
+            painter.setPen(color)
+            painter.drawText(QPointF(x, rect.top() + metrics.ascent()), text)
+            x += metrics.horizontalAdvance(text)
         painter.restore()
 
     def _char_colors(self) -> list[QColor]:

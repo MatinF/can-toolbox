@@ -21,10 +21,10 @@ from PySide6.QtWidgets import (
     QMenu,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QTabWidget,
     QToolBar,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -33,6 +33,7 @@ from can_toolbox.canlog.bitrate import Bitrate, resolve_bitrates
 from can_toolbox.canlog.events import MAX_PINS, EventKey
 from can_toolbox.canlog.markers import MarkerSet
 from can_toolbox.canlog.workspace import TraceDisplay
+from can_toolbox.ui.logview.command_palette import CommandPalette, action_items, signal_items
 from can_toolbox.ui.logview.condition_control import ConditionController
 from can_toolbox.ui.logview.dbc_panel import DbcPanel
 from can_toolbox.ui.logview.dbc_set import DbcSet
@@ -77,7 +78,7 @@ from can_toolbox.ui.logview.workspace_control import WorkspaceController
 from can_toolbox.ui.theme import icon as themed_icon
 from can_toolbox.ui.theme import manager as theme_manager
 from can_toolbox.ui.tool_windows import ToolWindow
-from can_toolbox.ui.widgets import TextBinder, add_menu_heading
+from can_toolbox.ui.widgets import MeasureButton, TextBinder, add_menu_heading
 
 _LOADING_DBC = "Loading the DBC files…"
 DETAIL_VISIBLE_KEY = "logview/trace/detail_visible"
@@ -160,6 +161,7 @@ class LogViewerWindow(QMainWindow):
         # The bus bitrate the user typed per channel; a DBC's own are read from the DBC (effective_bitrates).
         self.bitrates: dict[int, Bitrate] = {}
         self._engine_log: list[str] = []
+        self._catalog: list = []  # the signals of the log's DBCs, as the signal browser lists them
         self._status: tuple[str, dict] = ("Open a BLF, ASC or MF4 log.", {})
         self._restored_layout = False
         self._laid_out = False
@@ -290,6 +292,7 @@ class LogViewerWindow(QMainWindow):
         self.new_graphics_action = self._action("New Graphics", "Ctrl+T", icon="graph-add")
         self._binder.bind(self.new_graphics_action.setToolTip, "New Graphics (Ctrl+T)")
         self.detail_action = self._action("Detail View", checkable=True)
+        self.palette_action = self._action("Command Palette…", "Ctrl+K")
         self.trace_action = self._action("Trace", checkable=True)
         self.expand_all_action = self._action("Expand All")
         self.collapse_all_action = self._action("Collapse All")
@@ -608,11 +611,12 @@ class LogViewerWindow(QMainWindow):
         bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         for action in (self.open_action, self.add_dbc_action, self.signal_browser_action, self.export_action):
             bar.addAction(action)
-        bar.addSeparator()
-        # One button: Start, or Stop while a measurement runs.
-        self.measure_button = QToolButton()
+        # The main action of a measurement sits at the right end. One button: Start, or Stop while it runs.
+        spacer = QWidget()
+        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
+        bar.addWidget(spacer)
+        self.measure_button = MeasureButton(self.stop_action)
         self.measure_button.setDefaultAction(self.start_action)
-        self.measure_button.setToolButtonStyle(bar.toolButtonStyle())
         self.measure_button.setIconSize(bar.iconSize())
         bar.addWidget(self.measure_button)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
@@ -627,7 +631,6 @@ class LogViewerWindow(QMainWindow):
             style = (Qt.ToolButtonStyle.ToolButtonIconOnly if event.size().width() < TOOLBAR_TEXT_WIDTH
                      else Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             bar.setToolButtonStyle(style)
-            self.measure_button.setToolButtonStyle(style)
 
     def _update_search_help(self) -> None:
         """The names the search field suggests and the status link for IDs without a DBC."""
@@ -723,6 +726,7 @@ class LogViewerWindow(QMainWindow):
 
         self.view_menu = self.menuBar().addMenu("")
         self._binder.bind(self.view_menu.setTitle, "View")
+        self.view_menu.addAction(self.palette_action)
         self.view_menu.addAction(self.trace_action)
         for dock, key in ((self.logs_dock, "Logs"),
                           (self.markers_dock, "Markers"), (self.dbc_dock, "DBC Files"),
@@ -816,6 +820,7 @@ class LogViewerWindow(QMainWindow):
 
     def _wire_events(self) -> None:
         self.open_action.triggered.connect(self._choose_log)
+        self.palette_action.triggered.connect(self.open_command_palette)
         self.reload_action.triggered.connect(self._reload_shown)
         self.dbc_action.triggered.connect(self.show_dbc_panel)
         self.add_dbc_action.triggered.connect(lambda: self._add_dbc_dialog(0))
@@ -1966,6 +1971,7 @@ class LogViewerWindow(QMainWindow):
             self.sort_control.request(None, ())
             self.model.set_rows(None, None)
             self._clear_statistics()
+            self._catalog = []
             self.signal_browser.populate([])
             self._refresh_graph()
             self.marker_control.refresh_view()
@@ -2665,7 +2671,8 @@ class LogViewerWindow(QMainWindow):
     def _reset_signals(self) -> None:
         """Rebuild the catalog for the active log and DBCs; keep the signal list as it is."""
         source = self.source
-        self.signal_browser.populate(source.catalog() if source is not None else [])
+        self._catalog = source.catalog() if source is not None else []
+        self.signal_browser.populate(self._catalog)
         self._refresh_graph()
 
     def series_for(self, ref):
@@ -2844,6 +2851,25 @@ class LogViewerWindow(QMainWindow):
             self.trace_window.move(frame.left() + max((frame.width() - self.trace_window.width()) // 2, 0),
                                    max(frame.bottom() - height - 40, frame.top()))
         self.trace_window.show()
+
+    def command_items(self) -> list:
+        """What the command palette lists: the menu and graph actions, then the signals of the log's DBCs."""
+        graph = self.graph
+        graph_actions = [*self.graph_actions, *graph.toolbar.actions(), graph.save_image_action,
+                         graph.copy_image_action]
+        items = action_items(self, [(self._tr("Graphics"), action) for action in graph_actions],
+                             skip=(self.palette_action,))
+        if self.view is not None:
+            items += signal_items(self._catalog, self.plot_signal)
+        return items
+
+    def open_command_palette(self) -> CommandPalette:
+        """Over the window the user is in: the main one or the Trace window."""
+        window = self.trace_window if QApplication.activeWindow() is self.trace_window else self
+        palette = CommandPalette(window, self.command_items(), self._tr)
+        palette.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        palette.open_over(window)
+        return palette
 
     def _open_signal_browser(self) -> None:
         self.browser_window.show()
