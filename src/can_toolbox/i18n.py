@@ -411,6 +411,65 @@ SHELL_VI = {
     "These files exist and will be replaced:\n{files}\nReplace them?":
         "Các file sau đã có và sẽ bị ghi đè:\n{files}\nGhi đè?",
     "Nothing was exported.": "Chưa export gì.",
+    "MAT signals and Simulink Dataset need a DBC file assigned in the viewer.":
+        "MAT signals và Simulink Dataset cần một file DBC đã gán trong viewer.",
+    "MAT signals and Simulink Dataset decode the cut with the DBC files assigned in the viewer.":
+        "MAT signals và Simulink Dataset decode đoạn cắt bằng các file DBC đã gán trong viewer.",
+    "Signal definitions": "Định nghĩa signal",
+    "Column": "Cột",
+    "Meaning": "Ý nghĩa",
+    "Rules": "Quy tắc",
+    "Name of the interface in the MATLAB file (letters, digits and _).":
+        "Tên interface trong file MATLAB (chữ, số và _).",
+    "Name of the signal inside the interface (letters, digits and _).":
+        "Tên signal bên trong interface (chữ, số và _).",
+    "Signal name in the DBC. Blank: the element is not read from CAN.":
+        "Tên signal trong DBC. Để trống: element không đọc từ CAN.",
+    "Optional DBC message of the CAN signal. Blank: the message with the most samples in the exported range.":
+        "Message của CAN signal trong DBC, không bắt buộc. Để trống: lấy message có nhiều mẫu nhất trong đoạn export.",
+    "double (also when blank), single, boolean, int8, uint8 ... uint64.":
+        "double (cũng là khi để trống), single, boolean, int8, uint8 ... uint64.",
+    "Calculation on the value x, for example /10 or x*2+1. In Excel write x*-1, not -x.":
+        "Phép tính trên giá trị x, ví dụ /10 hoặc x*2+1. Trong Excel viết x*-1, đừng viết -x.",
+    "CAN=model pairs, for example 0=1, 4=2. CAN values not listed are kept.":
+        "Các cặp CAN=model, ví dụ 0=1, 4=2. Giá trị CAN không liệt kê được giữ nguyên.",
+    "A fixed value for the whole export, used instead of a CAN signal.":
+        "Giá trị cố định trong suốt đoạn export, dùng thay cho CAN signal.",
+    "FALSE leaves the element out. Blank means TRUE.": "FALSE bỏ element này. Để trống nghĩa là TRUE.",
+    "Order of processing: CAN value, then Value Map, then Formula, then Datatype.":
+        "Thứ tự xử lý: giá trị CAN, rồi Value Map, rồi Formula, rồi Datatype.",
+    "Constant cannot be combined with CAN Signal, Message, Value Map or Formula: the file is refused. "
+    "Neither one overrides the other; clear one of them.":
+        "Constant không dùng chung với CAN Signal, Message, Value Map hoặc Formula: file bị từ chối. "
+        "Không bên nào ghi đè bên nào; hãy xóa một trong hai.",
+    "Message, Value Map and Formula need a CAN Signal.": "Message, Value Map và Formula cần có CAN Signal.",
+    "Without CAN Signal and Constant the element holds 0 (false).":
+        "Không có CAN Signal lẫn Constant thì element giữ giá trị 0 (false).",
+    "A CAN Signal or Message that is not in the DBC files is listed before the export; the element then holds 0.":
+        "CAN Signal hoặc Message không có trong DBC được liệt kê trước khi export; element đó giữ giá trị 0.",
+    "An input whose first sample comes after 0 s starts with a 0 at t = 0.":
+        "Input có mẫu đầu tiên sau 0 s sẽ được thêm giá trị 0 tại t = 0.",
+    "Remove the # of these lines and name the element to add one:":
+        "Bỏ dấu # ở các dòng này và đặt tên element để thêm một element:",
+    "DBC files: {count} assigned in the Log Viewer": "File DBC: {count} file đã gán trong Log Viewer",
+    "Output formats": "Định dạng đầu ra",
+    "Output folder": "Thư mục đầu ra",
+    "File name": "Tên file",
+    "Use a definitions file": "Dùng file định nghĩa",
+    "Definitions file": "File định nghĩa",
+    "Optional: Excel, CSV, YAML, JSON or TXT": "Tùy chọn: Excel, CSV, YAML, JSON hoặc TXT",
+    "Export example…": "Xuất file mẫu…",
+    "Example written: {name}": "Đã ghi file mẫu: {name}",
+    "{count} element(s) name a CAN Signal or Message the DBC files do not have. They will hold 0. Export anyway?":
+        "{count} element dùng CAN Signal hoặc Message không có trong các file DBC. Chúng sẽ giữ giá trị 0. "
+        "Vẫn export?",
+    "Input": "Input",
+    "CAN Signal not found": "Không tìm thấy CAN Signal",
+    "Message not found": "Không tìm thấy Message",
+    "CAN Signal not in that Message": "CAN Signal không nằm trong Message đó",
+    "… and {count} more": "… và {count} mục nữa",
+    "DBC files that could not be read: {files}": "File DBC không đọc được: {files}",
+    "Continue": "Tiếp tục",
     "Export…": "Export…",
     "Export Log": "Export log",
     "Export": "Export",
