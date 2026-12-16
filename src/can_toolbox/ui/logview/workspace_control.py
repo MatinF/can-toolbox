@@ -177,14 +177,19 @@ class WorkspaceController:
             buttons.Save,
         )
 
+    def _has_content(self) -> bool:
+        """Signals or markers made by the user: they outlive the log they were made on."""
+        return bool(self.window.markers.user()) or any(
+            page.signals.groups or page.signals.entries() for page in self.window.pages.pages)
+
     def confirm_discard(self) -> bool:
         """Ask what to do with unsaved changes before they are replaced; ``False`` means stop.
 
-        Nothing is asked for a clean workspace, or for an empty session that has no file.
+        Nothing is asked for a clean workspace, or for a session with no file, no log and nothing built in it.
         """
         if os.environ.get(SAVE_PROMPT_ENV, "1") == "0":
             return True
-        if self.path is None and self.window.view is None:
+        if self.path is None and self.window.view is None and not self._has_content():
             return True
         if self.pending is not None:
             return True  # a workspace is still loading: the window holds a half-built state, not worth saving
@@ -295,6 +300,7 @@ class WorkspaceController:
         if not self.confirm_discard():
             return
         replaced = False
+        answer = []
         if missing_files := find_missing(workspace):
             answer = self.window._ask_missing_files(missing_files, opening=True)
             if answer is None:
@@ -325,6 +331,7 @@ class WorkspaceController:
             self.window._add_session_note(f"[!] {self.window._tr('Not found: {paths}', paths=source.path)}")
         if missing:
             self.window._set_status("Not found: {paths}", paths=", ".join(source.path for source in missing))
+        self.window.report_removed_logs(answer)
         self.window.logs.merge_mode = workspace.merge_mode
         self.window.bitrates = dict(workspace.bitrates)
         if present:
