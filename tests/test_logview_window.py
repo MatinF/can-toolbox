@@ -273,6 +273,7 @@ def test_graph_plots_signals_and_syncs_cursor_with_trace(window, log_files):
     tree.setCurrentItem(gear_item)
     gear_item.setSelected(True)
     window.signal_browser.add_button.click()
+    wait_until(lambda: not window.is_decoding())  # one rebuild, and one decode, for the whole selection
     assert [series.ref.signal for series in window.graph.series] == ["Rpm", "Gear"]
     window.plot_signal(rpm_item.data(0, Qt.ItemDataRole.UserRole))
     assert len(window.graph.series) == 2 and "already in the list" in window.status_label.text()
@@ -2296,7 +2297,7 @@ def test_a_signal_stored_on_two_channels_is_restored_once_and_follows(window, lo
     assert "was stored for several channels" in window.info.toPlainText()
 
 
-def test_a_workspace_page_with_more_than_twenty_signals_loads_the_first_twenty(window, log_files):
+def test_a_workspace_page_with_more_than_twenty_signals_ticks_the_first_twenty(window, log_files):
     from dataclasses import replace
 
     from can_toolbox.canlog.refs import SignalRef
@@ -2309,11 +2310,15 @@ def test_a_workspace_page_with_more_than_twenty_signals_loads_the_first_twenty(w
     late = SignalGroup("Late", (PlottedSignal(SignalRef(1, 0x100, "Engine", "Late")),))
     page = GraphicsPage(groups=(SignalGroup("First", grouped), late), signals=loose)
     workspace = replace(window.current_workspace(), graphics=(page,))
+    rebuilds = []
+    window.signals.changed.connect(lambda: rebuilds.append(True))
     window.workspace_control.restore_view_settings(workspace)
+    assert len(rebuilds) <= 2, "one rebuild for the page (and one for plot mode), not one per signal"
     names = [entry.ref.signal for entry in window.signals.entries()]
-    assert len(names) == MAX_SIGNALS
-    assert names == [f"G{number}" for number in range(MAX_SIGNALS)]
-    assert [group.name for group in window.signals.groups] == ["First"]  # nothing left for "Late"
+    assert names == [f"G{number}" for number in range(22)] + ["Late", "S0", "S1", "S2"]  # all of them listed
+    assert [entry.ref.signal for entry in window.signals.visible_entries()] == names[:MAX_SIGNALS]
+    assert [entry.visible for entry in window.signals.entries()] == [True] * MAX_SIGNALS + [False] * 6
+    assert [group.name for group in window.signals.groups] == ["First", "Late"]
     assert "was stored for several channels" not in window.info.toPlainText()
 
 
@@ -2353,3 +2358,21 @@ def test_open_folder_link_follows_the_last_export(window, log_files, tmp_path, m
     assert opened == [tmp_path.as_posix()]
     _load(window, log_files[0])
     assert window.open_folder_button.isHidden()
+
+
+def test_signals_past_twenty_are_listed_unticked_and_the_window_says_so(window, log_files):
+    from can_toolbox.canlog.refs import SignalRef
+    from can_toolbox.ui.logview.signal_set import MAX_SIGNALS
+
+    _load(window, log_files[0])
+    for number in range(MAX_SIGNALS):
+        window.signals.add(SignalRef(1, 0x100, "Engine", f"S{number}"))
+    window._set_status("Ready")
+    extra = window.signals.add(SignalRef(1, 0x100, "Engine", "Extra"))
+    assert extra is not None and not extra.visible and len(window.signals) == MAX_SIGNALS + 1
+    assert "at most 20 signals" in window.status_label.text()
+    assert "at most 20 signals" in window.graph.delta_label.text()
+    wait_until(lambda: window.decode_worker is None or not window.decode_worker.isRunning())
+    QApplication.processEvents()
+    assert "at most 20 signals" in window.graph.delta_label.text(), "a finished decode wiped the warning"
+    assert extra.ref not in window.logs.current.series and extra.ref not in window._decode_queue

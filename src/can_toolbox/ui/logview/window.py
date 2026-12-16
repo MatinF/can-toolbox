@@ -388,6 +388,7 @@ class LogViewerWindow(QMainWindow):
         page.signals.changed.connect(lambda: self._signals_changed(page))
         # A selection change redraws the graph but must never rebuild the panel.
         page.signals.selection_changed.connect(lambda: self._signals_changed(page))
+        page.signals.capped.connect(partial(self._signals_capped, page))
         page.panel.add_requested.connect(self._open_signal_browser)
         graph.next_step_requested.connect(self._next_step)
         page.panel.focus_changed.connect(graph.set_focus_ref)
@@ -2765,9 +2766,8 @@ class LogViewerWindow(QMainWindow):
             if self._online is not None and self._online.decode_missing():
                 self._refresh_graph()
             return
-        wanted = [item.ref for item in self.signals.entries()
-                  if item.ref not in entry.series and item.ref not in self._decoding
-                  and item.ref not in self._decode_queue]
+        wanted = [ref for ref in self.signals.refs_to_decode()
+                  if ref not in entry.series and ref not in self._decoding and ref not in self._decode_queue]
         self._decode_queue.extend(dict.fromkeys(wanted))
         self._start_decode()
 
@@ -2865,7 +2865,11 @@ class LogViewerWindow(QMainWindow):
         self._request_decode()
 
     def _is_pending(self, ref) -> bool:
-        return ref in self._decoding or ref in self._decode_queue
+        """No samples yet, which is not the same as not being in the log: queued, or an unticked row of a list
+        past the cap, which is decoded once it is ticked."""
+        if ref in self._decoding or ref in self._decode_queue:
+            return True
+        return ref not in self.signals.refs_to_decode() and self._in_log(ref)
 
     def _update_signal_values(self) -> None:
         self.signal_panel.set_view_state(self.signal_panel.series_for, self.signal_panel.pending,
@@ -2918,6 +2922,14 @@ class LogViewerWindow(QMainWindow):
     def _open_signal_browser(self) -> None:
         self.open_panel(self.browser_dock)
 
+    def _signals_capped(self, page) -> None:
+        """Say that not every signal asked for is drawn: in the status bar and beside the graph's buttons."""
+        from can_toolbox.ui.logview.signal_set import MAX_SIGNALS
+
+        message = "A Graphics tab draws at most {count} signals; the others stay in the list, unticked."
+        self._set_status(message, count=MAX_SIGNALS)
+        page.graph.show_notice(message, count=MAX_SIGNALS)
+
     def plot_signal(self, ref, quiet: bool = False) -> None:
         """Add ``ref`` to the signal list, in the group the panel has selected."""
         if self.view is None:
@@ -2934,8 +2946,9 @@ class LogViewerWindow(QMainWindow):
         self.signals.add(ref, self.signal_panel.current_group())
 
     def _plot_refs(self, refs) -> None:
-        for ref in refs:
-            self.plot_signal(ref)
+        with self.signals.batch():
+            for ref in refs:
+                self.plot_signal(ref)
 
     def _plot_messages(self, drops) -> None:
         """Messages dragged from the trace: each one's signals go into a group named after it."""
@@ -2943,15 +2956,15 @@ class LogViewerWindow(QMainWindow):
 
         if self.view is None:
             return
-        for drop in drops:
-            refs = [SignalRef(drop.channel, drop.key, drop.message, name).follow() for name in drop.signals]
-            wanted = [ref for ref in refs if self._in_log(ref)]
-            _group, added = self.signals.add_message(drop.message, wanted)
-            if added:
-                self._set_status("Added {count} signals of {message}.", count=len(added), message=drop.message)
-            # Nothing added because the page is full says nothing: the cap is silent.
-            elif all(self.signals.entry_for(ref) is not None for ref in wanted):
-                self._set_status("All signals of {message} are already in the list.", message=drop.message)
+        with self.signals.batch():
+            for drop in drops:
+                refs = [SignalRef(drop.channel, drop.key, drop.message, name).follow() for name in drop.signals]
+                wanted = [ref for ref in refs if self._in_log(ref)]
+                _group, added = self.signals.add_message(drop.message, wanted)
+                if not added:
+                    self._set_status("All signals of {message} are already in the list.", message=drop.message)
+                elif all(entry.visible for entry in added):  # otherwise the status says how many can be drawn
+                    self._set_status("Added {count} signals of {message}.", count=len(added), message=drop.message)
 
     def _plot_selected(self) -> None:
         self._plot_refs(self.signal_browser.selected_refs())
