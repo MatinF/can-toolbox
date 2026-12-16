@@ -9,8 +9,8 @@ from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QMimeData, QPointF, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QImage, QKeySequence
+from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFontMetrics, QImage, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QPushButton,
     QScrollBar,
+    QSizePolicy,
     QToolBar,
     QToolButton,
     QToolTip,
@@ -45,6 +46,8 @@ MESSAGE_MIME = "application/x-can-toolbox-message"
 # One lane per signal at most: a page holds MAX_SIGNALS signals.
 MAX_PLOTS = MAX_SIGNALS
 NOTICE_MS = 3000
+READOUT_MARGINS = (8, 2, 8, 2)  # the cursor readout's contents margins: left, top, right, bottom
+TOOLBAR_MIN_WIDTH = 220  # pixels the graph buttons keep beside the readout before the readout moves under them
 # A one-lane group draws at most this many signals over each other; the rest stay in the list.
 MAX_CURVES_PER_LANE = 16
 # A press on a marker flag becomes a drag after the mouse moved this many pixels.
@@ -60,6 +63,7 @@ NEXT_STEPS = {
 }
 LINE_WIDTHS = (1, 2, 3, 4)
 DEFAULT_LINE_WIDTH = 2
+DEFAULT_TIME_DIGITS = 3  # decimals of the cursor times; the window passes the View menu's choice
 # The cursor lines keep their own width: a curve and a measurement line are read differently.
 CURSOR_WIDTHS = (1, 2, 3, 4)
 DEFAULT_CURSOR_WIDTH = 2
@@ -254,6 +258,26 @@ def _value_text(series, seconds: float, tr) -> str:
     return tr("no sample") if series.value_at(seconds) is None else series.text_at(seconds)
 
 
+def cursor_readout_text(mode: str, first: float, second: float, digits: int, tr) -> str:
+    """The cursor times as the toolbar and a saved image show them: t1, t2 and Δt of the shown cursors.
+
+    ``mode`` is the graph's cursor mode: ``"one"`` reads t1, ``"two"`` reads t1, t2 and Δt, ``"none"`` nothing.
+    """
+    if mode == "one":
+        return tr("t1 = {t1} s", t1=f"{first:.{digits}f}")
+    if mode == "two":
+        return "   ".join((tr("t1 = {t1} s", t1=f"{first:.{digits}f}"), tr("t2 = {t2} s", t2=f"{second:.{digits}f}"),
+                           tr("Δt = {delta} s", delta=f"{second - first:.{digits}f}")))
+    return ""
+
+
+def marker_value_text(name: str, series_list, seconds: float, tr) -> str:
+    """The marker's name, then ``signal [unit]: value`` for every signal shown, at the marker's time."""
+    lines = [name] if name else []
+    lines += [f"{lane_title(series)}: {_value_text(series, seconds, tr)}" for series in series_list]
+    return "\n".join(lines)
+
+
 def cursor_value_text(series_list, seconds: float, tr) -> str:
     """What the value label of a cursor at ``seconds`` shows for a lane drawing ``series_list``.
 
@@ -401,7 +425,7 @@ class GraphPanel(QWidget):
     cursor_moved = Signal(float)
     signal_dropped = Signal(list)
     messages_dropped = Signal(list)
-    measuring_changed = Signal(bool)
+    cursor_mode_changed = Signal(str)  # "none", "one" or "two"
     remove_requested = Signal()
     clear_requested = Signal()
     range_changed = Signal(float, float)
@@ -426,9 +450,9 @@ class GraphPanel(QWidget):
         self._cursors: list[list[pg.InfiniteLine]] = [[], []]
         self.cursor_time = [0.0, 0.0]
         self._syncing = False
-        self._measuring = False
         self._visible_cursors = [True, False]
         self._line_width = DEFAULT_LINE_WIDTH
+        self._time_digits = DEFAULT_TIME_DIGITS
         self._cursor_width = DEFAULT_CURSOR_WIDTH
         self.plotted: list = []  # (Entry, SignalSeries) pairs in display order, lane by lane
         self._plans: list[LanePlan] = []
@@ -482,7 +506,8 @@ class GraphPanel(QWidget):
         self.canvas.scene().addItem(self.cursor_label)
         self._style_cursor_label()
         # (cursor, lane view) the mouse rests near, and where the mouse is.
-        self._label_target: tuple[int, _LaneView] | None = None
+        # What the value label is for: ("cursor", 0 or 1) or ("marker", marker id), and the lane it is in.
+        self._label_target: tuple[tuple[str, int], _LaneView] | None = None
         self._label_mouse = None
         self._cursor_label_timer = QTimer(self)
         self._cursor_label_timer.setSingleShot(True)
@@ -609,25 +634,64 @@ class GraphPanel(QWidget):
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(0)
         row.setColumnStretch(0, 1)
+        self.toolbar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # may shrink to its »
         row.addWidget(self.toolbar, 0, 0)
-        self.delta_label.setContentsMargins(8, 2, 8, 2)
-        self.delta_label.setWordWrap(True)  # narrower than all three times: two lines, never cut
+        self.delta_label.setContentsMargins(*READOUT_MARGINS)
+        # One line whose width is reserved from the widest text it can show (see _update_readout_geometry), so a
+        # time changing while a cursor is dragged never moves the row, resizes the canvas or shifts the time axis.
+        self.delta_label.setWordWrap(False)
         self.delta_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.delta_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
         self._readout_below = False
         row.addWidget(self.delta_label, 0, 1)
         return row
 
-    def _place_readout(self) -> None:
-        text = self.delta_label.fontMetrics().horizontalAdvance(self.delta_label.text()) + 16  # and its margins
-        below = self.toolbar.sizeHint().width() + text > self.width()
+    def _readout_width(self) -> int:
+        """Pixels the readout needs for the widest text of the shown cursors, at the decimals and log length set."""
+        digits = self._time_digits
+        # A cursor may sit in the padding past either end of the log.
+        low, high = self.x_range()
+        whole = max(len(str(int(max(self._duration, abs(low), abs(high))))), 1)
+        widest = float("-" + "8" * whole + "." + "8" * digits)
+        mode = self.cursor_mode()
+        template = cursor_readout_text(mode if mode != "none" else "one", widest, widest, digits, self._binder.tr)
+        margins = READOUT_MARGINS[0] + READOUT_MARGINS[2]
+        return self.delta_label.fontMetrics().horizontalAdvance(template) + margins + 4
+
+    def _update_readout_geometry(self) -> None:
+        """Reserve the readout's width and pick its row: beside the buttons, or under them when too narrow.
+
+        Runs when the panel is resized or a setting changes (cursor mode, decimals, language, log length), never
+        while a cursor moves.
+        """
+        label = self.delta_label
+        reserved = self._readout_width()
+        # The buttons give way first: the readout stays beside them while they keep room for their first few, the rest
+        # going behind the » button. Only a panel too narrow even for that puts the readout under the buttons.
+        below = self.width() - reserved < min(self.toolbar.sizeHint().width(), TOOLBAR_MIN_WIDTH)
         if below != self._readout_below:
             self._readout_below = below
-            self._toolbar_row.removeWidget(self.delta_label)
-            self._toolbar_row.addWidget(self.delta_label, *((1, 0, 1, 2) if below else (0, 1)))
+            self._toolbar_row.removeWidget(label)
+            self._toolbar_row.addWidget(label, *((1, 0, 1, 2) if below else (0, 1)))
+        unlimited = 16_777_215
+        # Only a panel too narrow for even one line gets a second one, and then at a height fixed by the widest text.
+        lines = 1 if not below or reserved <= self.width() else -(-reserved // max(self.width(), 1))
+        label.setWordWrap(lines > 1)
+        if below:
+            label.setMinimumWidth(0)
+            label.setMaximumWidth(unlimited)
+        else:
+            label.setFixedWidth(reserved)
+        line = label.fontMetrics().lineSpacing()
+        if lines > 1:
+            label.setFixedHeight(lines * line + READOUT_MARGINS[1] + READOUT_MARGINS[3])
+        else:
+            label.setMinimumHeight(0)
+            label.setMaximumHeight(unlimited)
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
-        self._place_readout()
+        self._update_readout_geometry()
         self._mark_overflow()
 
     def _update_icons(self) -> None:
@@ -665,54 +729,53 @@ class GraphPanel(QWidget):
 
     @property
     def measuring(self) -> bool:
-        """Whether the second cursor is shown, which is what measuring means here."""
-        return self._measuring
-
-    def set_measuring(self, enabled: bool) -> None:
-        if enabled == self._measuring:
-            return
-        self._measuring = enabled
-        self._visible_cursors[1] = enabled
-        if enabled:
-            # Switching a cursor on brings it to where the user is looking, not to t = 0.
-            # Cursor 2 lands beside the middle so the two lines never hide each other.
-            centre = self._view_centre()
-            if centre is not None:
-                low, high = self.x_range()
-                beside = centre + (high - low) / 10
-                snapped = self._snap(beside)
-                # Both on one sample would hide one line behind the other.
-                self.cursor_time[1] = beside if snapped == self.cursor_time[0] else snapped
-        for line in self._cursors[1]:
-            line.setValue(self.cursor_time[1])
-            line.setVisible(enabled)
-        self._update_delta()
-        self.measuring_changed.emit(enabled)
-
-    def set_cursor_visible(self, cursor: int, visible: bool) -> None:
-        """Show or hide a cursor line; showing it brings it to the middle of the view."""
-        if cursor == 1:
-            self.set_measuring(visible)
-            return
-        self._visible_cursors[cursor] = visible
-        if visible:
-            centre = self._view_centre()
-            if centre is not None:
-                centre = self._snap(centre)
-                self.set_cursor(centre)
-                self.cursor_moved.emit(centre)
-        for line in self._cursors[cursor]:
-            line.setVisible(visible)
-        self._update_delta()
+        """Whether both cursors are shown (``"two"``): that is what measuring means here."""
+        return self._visible_cursors[1]
 
     def cursor_mode(self) -> str:
-        """``"one"`` (cursor 1 only), ``"two"`` (both), ``"none"``, or ``"second"`` (cursor 2 alone)."""
+        """``"none"`` (no cursor), ``"one"`` (t1) or ``"two"`` (t1, t2 and Δt)."""
         first, second = self._visible_cursors
-        if first and second:
-            return "two"
-        if second:
-            return "second"  # no shortcut mode: either shortcut switches to its own
-        return "one" if first else "none"
+        return "two" if first and second else "one" if first else "none"
+
+    def set_cursor_mode(self, mode: str, *, place: bool = True) -> None:
+        """Show no cursor, t1, or t1 and t2; the modes exclude each other.
+
+        With ``place`` a cursor that appears comes to where the user is looking, not to t = 0: t1 to the
+        middle of the view (the trace follows through :attr:`cursor_moved`), t2 beside it so the two lines
+        never hide each other. ``place=False`` only shows or hides, e.g. when a page hands its cursors on.
+        """
+        if mode not in ("none", "one", "two"):
+            raise ValueError(f"unknown cursor mode {mode!r}")
+        old_first, old_second = self._visible_cursors
+        first, second = mode in ("one", "two"), mode == "two"
+        if (first, second) == (old_first, old_second):
+            return
+        self._visible_cursors = [first, second]
+        if place:
+            if first and not old_first:
+                centre = self._view_centre()
+                if centre is not None:
+                    centre = self._snap(centre)
+                    self.set_cursor(centre)
+                    self.cursor_moved.emit(centre)
+            if second and not old_second:
+                centre = self._view_centre()
+                if centre is not None:
+                    low, high = self.x_range()
+                    beside = centre + (high - low) / 10
+                    snapped = self._snap(beside)
+                    # Both on one sample would hide one line behind the other.
+                    self.cursor_time[1] = beside if snapped == self.cursor_time[0] else snapped
+        was_syncing, self._syncing = self._syncing, True
+        try:
+            for cursor, shown in enumerate((first, second)):
+                for line in self._cursors[cursor]:
+                    line.setValue(self.cursor_time[cursor])
+                    line.setVisible(shown)
+        finally:
+            self._syncing = was_syncing
+        self._update_delta()
+        self.cursor_mode_changed.emit(mode)
 
     def _view_centre(self) -> float | None:
         """Middle of the time axis on screen, or ``None`` when nothing is plotted."""
@@ -746,6 +809,7 @@ class GraphPanel(QWidget):
         if high > low and self._clamped(low, high) != (low, high):  # setting the same range still costs every lane
             self.set_x_range(low, high)
         self._update_scrollbar()
+        self._update_readout_geometry()  # a longer log needs wider times
 
     def _padding(self) -> float:
         return EDGE_PADDING * min(self._duration, self._fit_limit)
@@ -920,10 +984,8 @@ class GraphPanel(QWidget):
         either end the cursor sits off-centre. The trace follows through :attr:`cursor_moved`.
         """
         seconds = float(seconds)
-        if not self._visible_cursors[0]:
-            self._visible_cursors[0] = True
-            for line in self._cursors[0]:
-                line.setVisible(True)
+        if self.cursor_mode() == "none":
+            self.set_cursor_mode("one", place=False)
         low, high = self.x_range()
         if high > low:
             half = (high - low) / 2
@@ -932,15 +994,26 @@ class GraphPanel(QWidget):
         self.cursor_moved.emit(seconds)
 
     def restore_cursors(self, first: float, second: float, measure: bool) -> None:
-        """Put both cursors and the measure mode back, e.g. from a workspace."""
-        self._measuring = measure
-        self._visible_cursors[1] = measure
+        """Put both cursors and the measure mode back, e.g. from a workspace.
+
+        ``measure`` shows t2 as well; without it t2 is hidden and t1 keeps being shown or hidden.
+        """
         self.cursor_time[1] = second
         for line in self._cursors[1]:
             line.setValue(second)
-            line.setVisible(measure)
+        if measure:
+            self.set_cursor_mode("two", place=False)
+        elif self.cursor_mode() == "two":
+            self.set_cursor_mode("one", place=False)
         self.set_cursor(first)
-        self.measuring_changed.emit(measure)
+
+    def restore_cursor_state(self, first: float, second: float, mode: str) -> None:
+        """Take over the cursors of another page: both times and the mode, nothing centred or announced."""
+        self.cursor_time[1] = second
+        for line in self._cursors[1]:
+            line.setValue(second)
+        self.set_cursor_mode(mode, place=False)
+        self.set_cursor(first)
 
     def selected_series(self):
         """The series the change-jump buttons act on, set by the signal panel."""
@@ -973,7 +1046,7 @@ class GraphPanel(QWidget):
             self._show_notice("Select one signal in the list to step through its samples.")
             return False
         if not self._visible_cursors[0]:
-            self._show_notice("Show cursor 1 first.")
+            self._show_notice("Turn on Cursor first.")
             return False
         target = series.step_sample(self.cursor_time[0], forward=forward)
         if target is None:
@@ -1002,9 +1075,33 @@ class GraphPanel(QWidget):
         self._request_refresh()
         self.samples_toggled.emit(shown)
 
+    def image_caption(self) -> str:
+        """What a saved image says about the cursors: their times, empty when no cursor is shown."""
+        return cursor_readout_text(self.cursor_mode(), *self.cursor_time, self._time_digits, self._binder.tr)
+
     def image(self) -> QImage:
-        """The plots as they are on screen, at the canvas' own size."""
-        return self.canvas.grab().toImage()
+        """The plots as they are on screen, at the canvas' own size, under a line with the cursor times if shown."""
+        plots = self.canvas.grab().toImage()
+        caption = self.image_caption()
+        if not caption:
+            return plots
+        theme = self._theme
+        font = self.delta_label.font()
+        scale = plots.devicePixelRatio()
+        band = round((QFontMetrics(font).height() + 12) * scale)
+        image = QImage(plots.width(), plots.height() + band, QImage.Format.Format_ARGB32)
+        image.setDevicePixelRatio(scale)
+        image.fill(QColor(theme.plot_bg))
+        painter = QPainter(image)
+        try:
+            painter.setFont(font)
+            painter.setPen(QColor(theme.text))
+            painter.drawText(QRectF(8, 0, plots.width() / scale - 16, band / scale),
+                             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), caption)
+            painter.drawImage(0, band / scale, plots)
+        finally:
+            painter.end()
+        return image
 
     def copy_image(self) -> None:
         if self.series:
@@ -1029,6 +1126,16 @@ class GraphPanel(QWidget):
         self._line_width = width
         self._rebuild_all()
 
+    def time_digits(self) -> int:
+        return self._time_digits
+
+    def set_time_digits(self, digits: int) -> None:
+        """Decimals of the cursor times (the Timestamp Decimals choice of the View menu)."""
+        if digits == self._time_digits:
+            return
+        self._time_digits = digits
+        self._update_delta()
+
     def cursor_width(self) -> int:
         return self._cursor_width
 
@@ -1048,6 +1155,7 @@ class GraphPanel(QWidget):
         self._bar.configure(self._display_marks(), *self._marker_colors())
         self._style_cursor_label()
         self._rebuild_all()
+        self._update_readout_geometry()
 
     def set_languages(self) -> None:
         self._update_language()
@@ -1582,7 +1690,11 @@ class GraphPanel(QWidget):
         if not self._order or not self._bar.sceneBoundingRect().contains(scene_pos):
             return None
         mark = self.mark_near(self._bar.seconds_at(self._bar.mapFromScene(scene_pos).x()))
-        return None if mark is None else mark.tooltip
+        if mark is None:
+            return None
+        shown = [series for view in self._order for _entry, series in view.members]  # the lanes on screen
+        values = marker_value_text("", shown, mark.seconds, self._binder.tr) if shown else ""
+        return f"{mark.tooltip}\n\n{values}" if values else mark.tooltip
 
     def cursor_near(self, scene_pos) -> tuple[int, _LaneView] | None:
         """``(cursor, lane view)`` when ``scene_pos`` is in a lane within :data:`CURSOR_LABEL_PX` of a shown
@@ -1600,6 +1712,34 @@ class GraphPanel(QWidget):
                 near.append((distance, cursor))
         return (min(near)[1], view) if near else None
 
+    def marker_near(self, scene_pos) -> tuple[MarkerMark, _LaneView] | None:
+        """``(marker, lane view)`` when ``scene_pos`` is in a lane within :data:`CURSOR_LABEL_PX` of a marker's
+        line, the closest marker first; ``None`` otherwise."""
+        view = self._lane_at(scene_pos)
+        if view is None:
+            return None
+        near = []
+        for mark in self._display_marks():
+            distance = abs(scene_pos.x() - view.plot.vb.mapViewToScene(QPointF(mark.seconds, 0.0)).x())
+            if distance <= CURSOR_LABEL_PX:
+                near.append((distance, mark.id, mark))
+        return (min(near)[2], view) if near else None
+
+    def _label_near(self, scene_pos):
+        """What the value label would be for: a cursor line wins over a marker line within reach."""
+        cursor = self.cursor_near(scene_pos)
+        if cursor is not None:
+            return ("cursor", cursor[0]), cursor[1]
+        marker = self.marker_near(scene_pos)
+        return (("marker", marker[0].id), marker[1]) if marker is not None else None
+
+    def _label_seconds(self, key: tuple[str, int]) -> float:
+        """The time of the cursor or marker the label belongs to."""
+        kind, number = key
+        if kind == "cursor":
+            return self.cursor_time[number]
+        return next((mark.seconds for mark in self._display_marks() if mark.id == number), 0.0)
+
     def _hover(self, scene_pos) -> None:
         # A pressed button means a drag (a cursor, the view): a label would only trail it.
         if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
@@ -1613,7 +1753,7 @@ class GraphPanel(QWidget):
             viewport = self.canvas.viewport()
             QToolTip.showText(viewport.mapToGlobal(self.canvas.mapFromScene(scene_pos)), tip, viewport)
             self._marker_tip_shown = True
-        target = self.cursor_near(scene_pos)
+        target = self._label_near(scene_pos)
         if target is None:
             self.hide_cursor_label()
             return
@@ -1633,22 +1773,28 @@ class GraphPanel(QWidget):
         """The mouse rested near a cursor: show the value of its lane at the cursor's time."""
         if self._label_mouse is None or self._label_target is None:
             return
-        target = self.cursor_near(self._label_mouse)
+        target = self._label_near(self._label_mouse)
         if target is None or not self._same_target(target):
             self.hide_cursor_label()
             return
-        cursor, view = target
+        key, view = target
         series_list = [series for _entry, series in view.members]
-        self.cursor_label.setText(cursor_value_text(series_list, self.cursor_time[cursor], self._binder.tr))
+        seconds = self._label_seconds(key)
+        if key[0] == "cursor":
+            text = cursor_value_text(series_list, seconds, self._binder.tr)
+        else:
+            name = next((mark.name for mark in self._display_marks() if mark.id == key[1]), "")
+            text = marker_value_text(name, series_list, seconds, self._binder.tr)
+        self.cursor_label.setText(text)
         self.cursor_label.show()
         self._place_cursor_label()
 
     def _place_cursor_label(self) -> None:
         """Beside the cursor line (right of it, left near the lane's right edge), at the mouse's height kept
         inside the lane."""
-        cursor, view = self._label_target
+        key, view = self._label_target
         area = view.plot.vb.sceneBoundingRect()
-        line_x = view.plot.vb.mapViewToScene(QPointF(self.cursor_time[cursor], 0.0)).x()
+        line_x = view.plot.vb.mapViewToScene(QPointF(self._label_seconds(key), 0.0)).x()
         size = self.cursor_label.boundingRect()
         right = line_x + CURSOR_LABEL_GAP_PX + size.width() <= area.right()
         self.cursor_label.setAnchor((0, 0.5) if right else (1, 0.5))
@@ -1742,19 +1888,13 @@ class GraphPanel(QWidget):
         """
         first, second = self.cursor_time
         shown_first, shown_second = self._visible_cursors
-        tr = self._binder.tr
-        parts = []
-        if shown_first:
-            parts.append(tr("t1 = {t1} s", t1=f"{first:.6f}"))
-        if shown_second:
-            parts.append(tr("t2 = {t2} s", t2=f"{second:.6f}"))
-        if shown_first and shown_second:
-            parts.append(tr("Δt = {delta} s", delta=f"{second - first:.6f}"))
-        self._delta_text = "   ".join(parts)
+        self._delta_text = cursor_readout_text(
+            self.cursor_mode(), first, second, self._time_digits, self._binder.tr)
         self.hide_cursor_label()
         self._notice_timer.stop()
         self.delta_label.setText(self._delta_text)
-        self._place_readout()
+        self.delta_label.setToolTip("")
+        self._update_readout_geometry()
         cursors = (first, second, shown_first, shown_second)
         if cursors != self._reported_cursors:  # new lanes are no news about the cursors
             self._reported_cursors = cursors
@@ -1764,8 +1904,10 @@ class GraphPanel(QWidget):
         """Say why a step did nothing: in place of the t1/t2 text for a few seconds, never a dialog."""
         text = self._binder.tr(key)
         self.delta_label.setText(text)
+        self.delta_label.setToolTip(text)  # the label keeps its width: a long notice is cut, the tooltip has it all
         self._notice_timer.start()
         self.notice.emit(text)
 
     def _refresh_delta_text(self) -> None:
         self.delta_label.setText(getattr(self, "_delta_text", ""))
+        self.delta_label.setToolTip("")

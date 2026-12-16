@@ -40,9 +40,12 @@ DEFAULT_INITIAL_WINDOW_S = 50
 FIT_LIMIT_KEY = "graph/fit_limit_s"
 DEFAULT_FIT_LIMIT_S = 1000
 GRAPH_SECONDS = (1, 1_000_000)
+STAT_DIGITS_KEY = "graph/stat_digits"
+STAT_DIGITS = tuple(range(10))
+DEFAULT_STAT_DIGITS = 3
 TIME_DIGITS_KEY = "trace/time_digits"
 TIME_DIGITS = (3, 6, 9)
-DEFAULT_TIME_DIGITS = 6
+DEFAULT_TIME_DIGITS = 3
 
 
 def migrate_tool_settings(settings: QSettings) -> None:
@@ -54,6 +57,9 @@ def migrate_tool_settings(settings: QSettings) -> None:
     settings.remove(LEGACY_MATLAB_KEY)
     # 2.4 kept a frame cache with these settings; the cache is gone.
     for key in ("cache/enabled", "cache/limit_gb"):
+        settings.remove(key)
+    # The Trace and the Signal Browser were windows of their own; they are docks now, saved with the window state.
+    for key in ("tools/trace/geometry", "tools/signals/geometry", "logview/trace/visible"):
         settings.remove(key)
 
 
@@ -92,6 +98,12 @@ def time_digits(settings: QSettings) -> int:
     """Decimal places of the trace timestamps."""
     value = settings.value(TIME_DIGITS_KEY, DEFAULT_TIME_DIGITS, type=int)
     return value if value in TIME_DIGITS else DEFAULT_TIME_DIGITS
+
+
+def stat_digits(settings: QSettings) -> int:
+    """Decimal places of Mean and Std in the signal list."""
+    value = settings.value(STAT_DIGITS_KEY, DEFAULT_STAT_DIGITS, type=int)
+    return value if value in STAT_DIGITS else DEFAULT_STAT_DIGITS
 
 
 def _seconds(settings: QSettings, key: str, default: int) -> int:
@@ -152,11 +164,10 @@ class SettingsDialog(QDialog):
         report_language: str,
         mode: str,
         matlab: str,
-        width: int = DEFAULT_LINE_WIDTH,
         cursor: int = DEFAULT_CURSOR_WIDTH,
         initial_window: int = DEFAULT_INITIAL_WINDOW_S,
         fit_limit: int = DEFAULT_FIT_LIMIT_S,
-        digits: int = DEFAULT_TIME_DIGITS,
+        stat: int = DEFAULT_STAT_DIGITS,
     ) -> None:
         super().__init__(parent)
         self._binder = binder
@@ -183,12 +194,9 @@ class SettingsDialog(QDialog):
             current=mode,
         )
         self._row(appearance_form, 0, "Theme", self.theme_input)
-        self.line_width_input = self._combo(*((f"{width} px", str(width)) for width in LINE_WIDTHS),
-                                            current=str(width))
-        self._row(appearance_form, 1, "Line width", self.line_width_input)
         self.cursor_width_input = self._combo(*((f"{size} px", str(size)) for size in CURSOR_WIDTHS),
                                               current=str(cursor))
-        self._row(appearance_form, 2, "Cursor width", self.cursor_width_input)
+        self._row(appearance_form, 1, "Cursor width", self.cursor_width_input)
         layout.addWidget(appearance_card)
 
         graph_card, graph_form = section(binder, "Graph")
@@ -196,18 +204,14 @@ class SettingsDialog(QDialog):
         self._row(graph_form, 0, "Initial time window", self.initial_window_input)
         self.fit_limit_input = self._seconds_input(fit_limit)
         self._row(graph_form, 1, "Fit shows at most", self.fit_limit_input)
+        self.stat_digits_input = self._combo(*((str(count), str(count)) for count in STAT_DIGITS), current=str(stat))
+        self._row(graph_form, 2, "Mean and Std decimals", self.stat_digits_input)
         graph_hint = binder.widget(QLabel, "A log opens on its last seconds; Fit and zooming out stop at the limit, "
                                            "so a long log never draws all at once.")
         graph_hint.setObjectName("hintLabel")
         graph_hint.setWordWrap(True)
-        graph_form.addWidget(graph_hint, 2, 0, 1, 3)
+        graph_form.addWidget(graph_hint, 3, 0, 1, 3)
         layout.addWidget(graph_card)
-
-        trace_card, trace_form = section(binder, "Trace")
-        self.time_digits_input = self._combo(*((tr_digits(count), str(count)) for count in TIME_DIGITS),
-                                             current=str(digits))
-        self._row(trace_form, 0, "Timestamp decimals", self.time_digits_input)
-        layout.addWidget(trace_card)
 
         matlab_card, matlab_form = section(binder, "MATLAB")
         self.matlab_input = QLineEdit(matlab)
@@ -278,12 +282,11 @@ class SettingsDialog(QDialog):
             "gui_language": str(self.gui_input.currentData()),
             "report_language": str(self.report_input.currentData()),
             "theme": str(self.theme_input.currentData()),
-            "line_width": str(self.line_width_input.currentData()),
             "cursor_width": str(self.cursor_width_input.currentData()),
             "matlab": self.matlab_input.text().strip(),
             "initial_window": str(self.initial_window_input.value()),
             "fit_limit": str(self.fit_limit_input.value()),
-            "time_digits": str(self.time_digits_input.currentData()),
+            "stat_digits": str(self.stat_digits_input.currentData()),
         }
 
     # -- MATLAB --------------------------------------------------------------------
@@ -352,9 +355,9 @@ def open_settings(
     dialog = SettingsDialog(
         parent, binder, gui_language=gui_language, report_language=report_language,
         mode=theme_mode(settings), matlab=matlab_executable(settings),
-        width=line_width(settings), cursor=cursor_width(settings),
+        cursor=cursor_width(settings),
         initial_window=initial_window_s(settings), fit_limit=fit_limit_s(settings),
-        digits=time_digits(settings),
+        stat=stat_digits(settings),
     )
     try:
         if dialog.exec() != QDialog.DialogCode.Accepted:
@@ -364,11 +367,10 @@ def open_settings(
         dialog.deleteLater()
     settings.setValue(MATLAB_KEY, values["matlab"])
     settings.setValue(THEME_KEY, values["theme"])
-    settings.setValue(LINE_WIDTH_KEY, int(values["line_width"]))
     settings.setValue(CURSOR_WIDTH_KEY, int(values["cursor_width"]))
     settings.setValue(INITIAL_WINDOW_KEY, int(values["initial_window"]))
     settings.setValue(FIT_LIMIT_KEY, int(values["fit_limit"]))
-    settings.setValue(TIME_DIGITS_KEY, int(values["time_digits"]))
+    settings.setValue(STAT_DIGITS_KEY, int(values["stat_digits"]))
     application = QApplication.instance()
     if application is not None:
         app_theme.configure_appearance(application, values["theme"])

@@ -319,15 +319,16 @@ QTabBar::tab:selected {
 }
 QTabBar::tab:hover:!selected { background: $hover; }
 QTabBar::tab:selected:focus { border-bottom-width: 3px; }
-QToolButton#graphAddButton {
+QToolButton#graphAddButton, QToolButton#detailButton {
     background: transparent;
     border: 1px solid transparent;
     border-radius: 6px;
     padding: 0;
 }
-QToolButton#graphAddButton:hover { background: $hover; }
-QToolButton#graphAddButton:pressed { background: $pressed; }
-QToolButton#graphAddButton:focus { border-color: $accent; }
+QToolButton#graphAddButton:hover, QToolButton#detailButton:hover { background: $hover; }
+QToolButton#graphAddButton:pressed, QToolButton#detailButton:pressed,
+QToolButton#detailButton:checked { background: $pressed; }
+QToolButton#graphAddButton:focus, QToolButton#detailButton:focus { border-color: $accent; }
 QToolButton#filterMenuButton { padding: 0 20px 0 8px; }
 QPushButton#compactButton {
     padding: 4px 0;
@@ -511,20 +512,6 @@ QToolBar QToolButton::menu-button {
     width: 12px;
 }
 QToolBar QToolButton::menu-indicator { right: 2px; }
-/* The main action of an online measurement: Start, or Stop while one runs. */
-QToolBar QToolButton#measureButton {
-    background: $accent;
-    border: 1px solid $accent;
-    color: $accent_text;
-    font-weight: 600;
-    padding: 4px 16px;
-}
-QToolBar QToolButton#measureButton:hover { background: $accent_hover; border-color: $accent_hover; }
-QToolBar QToolButton#measureButton:pressed { background: $accent_pressed; border-color: $accent_pressed; }
-QToolBar QToolButton#measureButton[measuring="true"] { background: $error; border-color: $error; color: $error_text; }
-QToolBar QToolButton#measureButton[measuring="true"]:hover { background: $error_hover; border-color: $error_hover; }
-QToolBar QToolButton#measureButton:focus { border-color: $text; }
-QToolBar QToolButton#measureButton:disabled { background: $disabled_bg; border-color: $disabled_bg; color: $disabled_text; }
 QDockWidget {
     titlebar-close-icon: none;
     titlebar-normal-icon: none;
@@ -620,6 +607,18 @@ QDialog#commandPalette {
 }
 QListWidget#paletteResults {
     border: none;
+}
+QLineEdit#commandSearchField {
+    background: $surface;
+    border: 1px solid $border_soft;
+    border-radius: 6px;
+    color: $subtle;
+    padding: 0 8px;
+}
+QLineEdit#commandSearchField:hover { border: 1px solid $control_border; }
+/* The popup's field is laid over the search field and is as low as it: no vertical padding, or the text is cut. */
+QLineEdit#paletteField {
+    padding: 0 8px;
 }
 QToolTip {
     background: $surface;

@@ -103,8 +103,7 @@ class SourceController:
         self.window.worker.succeeded.connect(partial(self.on_loaded, read))
         self.window.worker.failed.connect(partial(self.on_failed, read))
         self.window.worker.finished.connect(partial(self.on_worker_finished, self.window.worker))
-        self.window.progress.setValue(0)
-        self.window.progress.show()
+        self.window.start_progress(known=not read.rebuild)
         self.window.cancel_button.show()
         self.window._set_status(status, name=Path(key).name)
         self.window.worker.start()
@@ -255,8 +254,7 @@ class SourceController:
         self.window.worker.succeeded.connect(lambda view: self.on_built(generation, view))
         self.window.worker.failed.connect(self.on_build_failed)
         self.window.worker.finished.connect(partial(self.on_worker_finished, self.window.worker))
-        self.window.progress.setValue(0)
-        self.window.progress.show()
+        self.window.start_progress(known=False)  # merging cannot say how far it is
         self.window.cancel_button.show()
         self.window._set_status("Merging {count} logs…", count=len(self.window.logs.enabled_entries()))
         self.building = True
@@ -284,8 +282,6 @@ class SourceController:
         if self.batch_status is not None:
             status, self.batch_status = self.batch_status, None
             self.window._set_status(status[0], **status[1])
-        if view.log.warnings or view.log.issues:
-            self.window._show_log_notes()
 
     def on_build_failed(self, message: str) -> None:
         opening = self.window.workspace_control.deferred is not None
@@ -442,8 +438,7 @@ class SourceController:
             self.queue_build()
         if not self.reads.queue:
             self.window.workspace_control.finish_pending()
-        if view.log.warnings or view.database.errors:
-            self.window._show_log_notes()
+        self.window.show_log_info()
 
     def relocated(self, missing: MissingSource, path: str) -> None:
         """A missing log was read from ``path``: it is no longer missing, and pins and the reference follow it."""

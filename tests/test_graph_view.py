@@ -179,26 +179,24 @@ def test_the_scroll_bar_moves_the_view_along_the_log(window):
     assert graph.x_range() == pytest.approx((600.0, 650.0))
 
 
-def test_shortcuts_switch_between_one_two_and_no_cursor(window):
+def test_the_two_cursor_buttons_exclude_each_other_and_none_is_allowed(window):
     graph = window.graph
-    assert window.cursor_mode_one_action.shortcut().toString() == "Ctrl+."
-    assert window.cursor_mode_two_action.shortcut().toString() == "Ctrl+,"
-    assert graph.cursor_mode() == "one"
-    window.cursor_mode_two_action.trigger()
-    assert graph.cursor_mode() == "two" and window.cursor2_action.isChecked() and graph.measuring
-    window.cursor_mode_one_action.trigger()
-    assert graph.cursor_mode() == "one" and not window.cursor2_action.isChecked()
-    window.cursor_mode_one_action.trigger()
-    assert graph.cursor_mode() == "none"
-    assert not window.cursor1_action.isChecked() and not window.cursor2_action.isChecked()
-    window.cursor_mode_two_action.trigger()
-    window.cursor_mode_two_action.trigger()
-    assert graph.cursor_mode() == "none"
-    # Cursor 2 alone is no shortcut mode: Ctrl+, brings both, it does not hide them.
-    window.cursor2_action.setChecked(True)
-    assert graph.cursor_mode() == "second"
-    window.cursor_mode_two_action.trigger()
-    assert graph.cursor_mode() == "two" and window.cursor1_action.isChecked()
+    _plot(window, RPM)  # a lane gives the cursors their lines
+    one, two = window.cursor_action, window.cursors_action
+    assert one.shortcut().toString() == "Ctrl+." and two.shortcut().toString() == "Ctrl+,"
+    assert (one.text(), two.text()) == ("Cursor", "2 Cursors")
+    assert graph.cursor_mode() == "one" and one.isChecked() and not two.isChecked()
+    two.trigger()  # 2 Cursors on: both lines show and Cursor is unticked
+    assert graph.cursor_mode() == "two" and two.isChecked() and not one.isChecked() and graph.measuring
+    one.trigger()  # and back: t2 goes
+    assert graph.cursor_mode() == "one" and one.isChecked() and not two.isChecked()
+    one.trigger()  # the ticked one switched off: no cursor
+    assert graph.cursor_mode() == "none" and not one.isChecked() and not two.isChecked()
+    two.trigger()
+    two.trigger()
+    assert graph.cursor_mode() == "none" and not one.isChecked() and not two.isChecked()
+    two.trigger()  # from no cursor straight to two: both lines
+    assert graph.cursor_mode() == "two" and graph._cursors[0][0].isVisible() and graph._cursors[1][0].isVisible()
 
 
 def test_graph_settings_change_the_initial_window_and_fit_limit(window, settings, long_log):
@@ -410,22 +408,22 @@ def test_the_toolbar_reads_t1_t2_and_delta_for_the_cursors_that_are_shown(window
     _plot(window, RPM)  # a lane gives the cursors their lines to drag
     graph.set_cursor(12.5)
     assert graph.cursor_mode() == "one"
-    assert graph.delta_label.text() == "t1 = 12.500000 s"
-    window.cursor_mode_two_action.trigger()
+    assert graph.delta_label.text() == "t1 = 12.500 s"
+    window.cursors_action.trigger()
     first, second = graph.cursor_time
-    assert graph.delta_label.text() == f"t1 = {first:.6f} s   t2 = {second:.6f} s   Δt = {second - first:.6f} s"
+    assert graph.delta_label.text() == f"t1 = {first:.3f} s   t2 = {second:.3f} s   Δt = {second - first:.3f} s"
     graph.set_cursor(20.0)  # the keys, the buttons and Go to Time all end here
-    assert graph.delta_label.text().startswith("t1 = 20.000000 s   t2 = ")
-    assert f"Δt = {second - 20.0:.6f} s" in graph.delta_label.text()
+    assert graph.delta_label.text().startswith("t1 = 20.000 s   t2 = ")
+    assert f"Δt = {second - 20.0:.3f} s" in graph.delta_label.text()
     graph._cursors[1][0].setValue(30.0)  # a drag of cursor 2
-    assert graph.delta_label.text() == "t1 = 20.000000 s   t2 = 30.000000 s   Δt = 10.000000 s"
-    window.cursor_mode_one_action.trigger()
-    assert graph.delta_label.text() == "t1 = 20.000000 s"
-    window.cursor_mode_one_action.trigger()
+    assert graph.delta_label.text() == "t1 = 20.000 s   t2 = 30.000 s   Δt = 10.000 s"
+    window.cursor_action.trigger()
+    assert graph.delta_label.text() == "t1 = 20.000 s"
+    window.cursor_action.trigger()
     assert graph.cursor_mode() == "none" and graph.delta_label.text() == ""
-    window.cursor2_action.setChecked(True)
+    window.cursors_action.trigger()
     # Switching a cursor on brings it to the middle of the view.
-    assert graph.cursor_mode() == "second" and graph.delta_label.text() == f"t2 = {graph.cursor_time[1]:.6f} s"
+    assert graph.cursor_mode() == "two" and graph.delta_label.text().startswith("t1 = ")
 
 
 # -- cursor value label ---------------------------------------------------------------------
@@ -577,7 +575,7 @@ def test_resting_near_cursor_2_shows_its_value_and_a_hidden_cursor_shows_none(wi
     first = int(low) + 5.0
     second = int(low) + 40.8  # held sample at x.5 below it: an odd index
     graph.set_cursor(first)
-    graph.set_measuring(True)
+    graph.set_cursor_mode("two")
     graph._cursors[1][0].setValue(second)
     view = graph._order[0]
     _rest(graph, _cursor_pos(view, second, 3))
@@ -585,15 +583,15 @@ def test_resting_near_cursor_2_shows_its_value_and_a_hidden_cursor_shows_none(wi
     assert graph.cursor_label.isVisible()
     assert graph.cursor_label_text().splitlines()[1] == f"{1984 + (index % 256) / 4:g} rpm"
     # Near the right edge the label flips to the left of the line, so it stays on screen.
-    graph.set_measuring(False)
-    graph.set_measuring(True)
+    graph.set_cursor_mode("one")
+    graph.set_cursor_mode("two")
     edge = view.plot.vb.mapSceneToView(QPointF(view.plot.vb.sceneBoundingRect().right() - 10, 0)).x()
     graph._cursors[1][0].setValue(edge)
     _rest(graph, _cursor_pos(view, edge, -3))
     rect, line_x = graph.cursor_label.sceneBoundingRect(), _cursor_pos(view, edge).x()
     assert graph.cursor_label.isVisible() and rect.right() <= line_x + 1
 
-    graph.set_measuring(False)
+    graph.set_cursor_mode("one")
     _rest(graph, _cursor_pos(view, second, 3))
     assert not graph.cursor_label.isVisible()
 
@@ -612,7 +610,7 @@ def test_go_to_centres_the_view_on_the_time_and_keeps_its_width(window):
     new_low, new_high = graph.x_range()
     assert (new_low + new_high) / 2 == pytest.approx(700.0) and new_high - new_low == pytest.approx(width)
     assert graph.cursor_time[0] == 700.0 and moved == [700.0]
-    assert graph.delta_label.text() == "t1 = 700.000000 s"
+    assert graph.delta_label.text() == "t1 = 700.000 s"
     assert graph.time_scrollbar.value() == round(new_low * 1000)
 
     # Near either end the view stays inside the log, so the cursor sits off-centre.
@@ -629,11 +627,11 @@ def test_go_to_centres_the_view_on_the_time_and_keeps_its_width(window):
 def test_go_to_shows_cursor_1_when_it_was_hidden(window):
     graph = window.graph
     _plot(window, RPM)
-    window.cursor_mode_one_action.trigger()
+    window.cursor_action.trigger()
     assert graph.cursor_mode() == "none"
     graph.go_to(300.0)
     assert graph.cursor_mode() == "one" and graph._cursors[0][0].isVisible()
-    assert graph.cursor_time[0] == 300.0 and graph.delta_label.text() == "t1 = 300.000000 s"
+    assert graph.cursor_time[0] == 300.0 and graph.delta_label.text() == "t1 = 300.000 s"
 
 
 def test_go_to_works_before_any_signal_is_plotted(window):
@@ -1067,7 +1065,7 @@ def test_a_narrow_graph_keeps_the_cursor_times_and_shows_what_its_toolbar_hides(
         window.statistics_dock.show()
         window.resize(1280, 720)
         _plot(window, RPM)
-        graph.set_cursor_visible(1, True)
+        graph.set_cursor_mode("two")
         graph.setMaximumWidth(300)  # as narrow as the docks leave it on a small screen
         app.processEvents()
         label = graph.delta_label
@@ -1094,3 +1092,166 @@ def test_a_narrow_graph_keeps_the_cursor_times_and_shows_what_its_toolbar_hides(
     finally:
         app_theme.configure_appearance(app, "light")
 
+
+
+def test_the_graph_buttons_hide_behind_the_overflow_button_before_the_readout_drops_below_them(window, app):
+    from can_toolbox.ui.graphics import TOOLBAR_MIN_WIDTH
+
+    graph = window.graph
+    window.resize(2600, 800)
+    _plot(window, RPM)
+    graph.set_cursor_mode("two")
+    app.processEvents()
+    full = graph.toolbar.sizeHint().width()
+    reserved = graph._readout_width()
+    # Too narrow for every button beside the readout, wide enough for the first few: the buttons give way.
+    graph.setMaximumWidth(reserved + max(TOOLBAR_MIN_WIDTH, full - 60))
+    app.processEvents()
+    assert graph.width() >= reserved + TOOLBAR_MIN_WIDTH, "the window is meant to leave the graph this much room"
+    more = graph.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
+    assert not graph._readout_below, "the readout went under the buttons while they could still shrink"
+    assert more.isVisible() and graph.toolbar.width() < full
+    # Too narrow even for that: the readout moves under the buttons.
+    graph.setMaximumWidth(reserved + TOOLBAR_MIN_WIDTH - 40)
+    app.processEvents()
+    assert graph._readout_below
+    graph.setMaximumWidth(16_777_215)
+
+
+def test_the_cursor_readout_uses_the_timestamp_decimals(window):
+    graph = window.graph
+    _plot(window, RPM)
+    graph.set_cursor(1.5)
+    assert graph.time_digits() == 3 and graph.delta_label.text() == "t1 = 1.500 s"
+    graph.set_time_digits(9)
+    assert graph.delta_label.text() == "t1 = 1.500000000 s"
+
+
+@pytest.mark.parametrize("width", [560, 760, 1100])
+def test_moving_a_cursor_never_moves_the_canvas_or_wraps_the_readout(window, width):
+    graph = window.graph
+    _plot(window, RPM)
+    window.cursors_action.trigger()
+    window.setMinimumWidth(0)
+    window.resize(width, 800)
+    QApplication.processEvents()
+    line = graph._cursors[0][0]
+    label = graph.delta_label
+    needed = graph._readout_width()
+    assert label.wordWrap() == (needed > graph.width())  # one line whenever the panel has room for it
+    wrapped = label.wordWrap()
+    canvas, below, height, label_width = graph.canvas.geometry(), graph._readout_below, label.height(), label.width()
+    for seconds in (1.5, 12.25, 123.125, 999.0, 1499.5, 3.0):
+        line.setValue(seconds)
+        graph._cursor_dragged(0, line)
+        QApplication.processEvents()
+        assert graph.canvas.geometry() == canvas
+        assert graph._readout_below == below
+        assert label.height() == height and label.width() == label_width and label.wordWrap() == wrapped
+        if not wrapped:
+            text_width = label.fontMetrics().horizontalAdvance(label.text())
+            assert text_width + label.contentsMargins().left() + label.contentsMargins().right() <= label.width()
+
+
+def test_a_saved_image_carries_the_cursor_times(window):
+    graph = window.graph
+    _plot(window, RPM)
+    graph.set_cursor(1.5)
+    plots = graph.canvas.grab().toImage()
+    ratio = plots.devicePixelRatio()
+    assert graph.image_caption() == "t1 = 1.500 s"
+    image = graph.image()
+    assert image.width() == plots.width() and image.height() > plots.height()
+    background = QColor(graph._theme.plot_bg)
+    band = image.copy(0, 0, image.width(), image.height() - plots.height())
+    assert any(band.pixelColor(x, y) != background for x in range(band.width()) for y in range(band.height()))
+    window.cursors_action.trigger()
+    first, second = graph.cursor_time
+    caption = graph.image_caption()
+    assert caption == f"t1 = {first:.3f} s   t2 = {second:.3f} s   Δt = {second - first:.3f} s"
+    graph.set_time_digits(6)
+    assert graph.image_caption().startswith(f"t1 = {first:.6f} s")
+    window.cursors_action.trigger()  # no cursor: the picture is the canvas as before
+    assert graph.image_caption() == ""
+    assert graph.image().size() == plots.size() and ratio >= 1
+
+
+# -- hovering a marker ----------------------------------------------------------------------
+
+
+def test_marker_value_text_names_the_marker_then_every_signal():
+    from can_toolbox.ui.graphics import marker_value_text
+
+    rpm = _series([0.0, 1.0], [10.0, 20.0], unit="rpm")
+    gear = SignalSeries(GEAR, np.array([0.5]), np.array([1.0]), choices={0: "Park", 1: "Drive"})
+    title = "Rpm (Engine, CAN 1) [rpm]"
+    assert marker_value_text("Start", [rpm], 0.5, _tr).splitlines() == ["Start", f"{title}: 10 rpm"]
+    assert marker_value_text("", [rpm, gear], 0.25, _tr).splitlines() == [
+        f"{title}: 10 rpm", "Gear (Engine, CAN 1): no sample"]
+    assert marker_value_text("Stop", [], 1.0, _tr) == "Stop"
+
+
+def _mark(seconds, name="Start", tooltip="Start\nat 1 s"):
+    from can_toolbox.ui.graph_markers import MarkerMark
+
+    return MarkerMark(7, seconds, name, None, False, tooltip)
+
+
+def test_the_marker_flag_tooltip_adds_the_values_of_the_plotted_signals(window):
+    _plot(window, RPM, GEAR)
+    graph = window.graph
+    low, high = graph.x_range()
+    seconds = int((low + high) / 2) + 0.7
+    graph.set_markers([_mark(seconds)])
+    bar_pos = graph._bar.mapToScene(QPointF(graph._bar._x_of(seconds), graph._bar.boundingRect().height() / 2))
+    tip = graph._marker_tip_at(bar_pos)
+    assert tip is not None and tip.startswith("Start\nat 1 s")
+    assert "Rpm (Engine, CAN 1) [rpm]: " in tip and "Gear (Engine, CAN 1): " in tip
+
+
+def test_resting_near_a_marker_line_shows_its_name_and_the_lane_values(window):
+    _plot(window, RPM, GEAR)
+    graph = window.graph
+    low, high = graph.x_range()
+    seconds = int((low + high) / 2) + 0.7
+    graph.set_cursor(low + 2.0)  # out of the way: t1 starts at the end of the log
+    graph.set_markers([_mark(seconds, "Start")])
+    rpm_view, gear_view = graph._order
+    _rest(graph, _cursor_pos(rpm_view, seconds, 3))
+    index = int(round((seconds - 0.2) / 0.5))
+    assert graph.cursor_label.isVisible()
+    assert graph.cursor_label_text().splitlines() == ["Start", f"Rpm (Engine, CAN 1) [rpm]: {1984 + (index % 256) / 4:g} rpm"]
+    _rest(graph, _cursor_pos(gear_view, seconds, -3))
+    assert graph.cursor_label_text().splitlines()[0] == "Start"
+    assert graph.cursor_label_text().splitlines()[1].startswith("Gear (Engine, CAN 1): ")
+    _rest(graph, _cursor_pos(rpm_view, seconds, 60))  # away from the line
+    assert not graph.cursor_label.isVisible()
+    # a cursor on the same spot wins: its label has no marker name
+    graph.set_cursor(seconds)
+    _rest(graph, _cursor_pos(rpm_view, seconds, 2))
+    assert graph.cursor_label_text().splitlines()[0] == "Rpm (Engine, CAN 1) [rpm]"
+
+
+def test_2_cursors_works_after_go_to_switched_cursor_back_on(window):
+    _plot(window, RPM)
+    graph = window.graph
+    window.cursor_action.trigger()  # Cursor off: no cursor
+    assert graph.cursor_mode() == "none"
+    graph.go_to(300.0)  # a trace double-click, a marker or Go to Time brings t1 back
+    assert graph.cursor_mode() == "one" and window.cursor_action.isChecked()
+    window.cursors_action.trigger()
+    assert graph.cursor_mode() == "two"
+    assert window.cursors_action.isChecked() and not window.cursor_action.isChecked()
+    window.cursor_action.trigger()
+    assert graph.cursor_mode() == "one" and not window.cursors_action.isChecked()
+
+
+def test_the_readout_has_room_for_a_cursor_in_the_padding_past_the_log(window):
+    _plot(window, RPM)
+    graph = window.graph
+    graph.set_x_range(-5.0, 99999.0)  # a wide view: times of five digits
+    narrow = graph._readout_width()
+    graph.set_time_bounds(10.0)
+    graph.set_cursor(10.05)
+    assert graph._readout_width() >= narrow - 40  # sized from the view as well as the log
+    assert graph.delta_label.fontMetrics().horizontalAdvance(graph.delta_label.text()) <= graph.delta_label.width()

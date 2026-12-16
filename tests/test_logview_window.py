@@ -133,7 +133,7 @@ def test_trace_shows_one_row_per_message_at_cursor_1(window, log_files):
     # A new log opens with cursor 1 on its last frame: every row shows its final frame.
     assert window.graph.cursor_time[0] == pytest.approx(1.0)
     assert [_cell(window, 0, c) for c in range(8)] == [
-        "0.390000", "1", "100", "Engine", "Rx", "CAN", "8", "40 1F 01 00 00 00 00 00",
+        "0.390", "1", "100", "Engine", "Rx", "CAN", "8", "40 1F 01 00 00 00 00 00",
     ]
     assert _cell(window, 2, 2) == "18FF0001x" and _cell(window, 2, 4) == "Tx" and _cell(window, 2, 1) == "2"
     assert _cell(window, 1, 3) == "Error Frame"
@@ -141,7 +141,7 @@ def test_trace_shows_one_row_per_message_at_cursor_1(window, log_files):
     assert "drive.blf" in window.file_label.text() and "1 DBC" in window.file_label.text()
 
     _move_cursor(window, 0.0)
-    assert _cell(window, 0, 0) == "0.000000" and _cell(window, 0, 7).startswith("40 1F 00")
+    assert _cell(window, 0, 0) == "0.000" and _cell(window, 0, 7).startswith("40 1F 00")
     # A message that has not appeared yet keeps its row, empty and greyed.
     assert _cell(window, 2, 2) == "18FF0001x" and _cell(window, 2, 0) == "" and _cell(window, 2, 7) == ""
     assert window.model.data(window.model.index(2, 2), Qt.ItemDataRole.ForegroundRole) is not None
@@ -246,17 +246,17 @@ def test_bad_file_reports_error_and_vietnamese_labels(window, tmp_path):
     window._set_languages("vi", "gui")
     assert window.open_action.text() == "Mở log…"
     assert window.file_menu.title() == "File" and window.view_menu.title() == "Hiển thị"
-    assert window.trace_window.windowTitle() == "Trace"
+    assert window.trace_dock.windowTitle() == "Trace"
     assert "Không mở được log" in window.status_label.text()
     assert window.model.headerData(3, Qt.Orientation.Horizontal) == "Tên"
 
 
 def test_export_lives_in_tools_menu_after_the_viewer_entries(window):
     assert window.export_action not in window.file_menu.actions()
-    assert window.export_selection_action not in window.file_menu.actions()
     entries = window.tools_menu.actions()
-    assert entries[:2] == [window.export_action, window.export_selection_action]
-    assert entries[2].isSeparator() and entries[3] is window.compare_action
+    # One Export: the selection is exported from the trace's right-click menu, through the same window.
+    assert entries[0] is window.export_action
+    assert entries[1].isSeparator() and entries[2] is window.compare_action
     assert window.export_action.shortcut().toString() == "Ctrl+E"
 
 
@@ -280,19 +280,19 @@ def test_graph_plots_signals_and_syncs_cursor_with_trace(window, log_files):
     # Cursor 1 drives the trace and the panel's sample-and-hold values.
     panel = window.signal_panel
     window.graph._cursors[0][0].setValue(0.01)
-    assert _cell(window, 0, 0) == "0.010000"
+    assert _cell(window, 0, 0) == "0.010"
     assert _value(panel, 0, 1) == "2000 rpm"
     assert _value(panel, 1, 1) == "Drive"
     assert _value(panel, 1, 2) == "1"  # y carries the number behind the named value
 
     window.graph._cursors[0][0].setValue(0.0251)
-    assert _cell(window, 0, 0) == "0.020000"
+    assert _cell(window, 0, 0) == "0.020"
     assert _value(panel, 1, 1) == "Park"
 
-    window.cursor2_action.setChecked(True)
+    window.cursors_action.setChecked(True)
     assert window.graph.measuring
     window.graph._cursors[1][0].setValue(0.1)
-    assert window.graph.delta_label.text() == "t1 = 0.025100 s   t2 = 0.100000 s   Δt = 0.074900 s"
+    assert window.graph.delta_label.text() == "t1 = 0.025 s   t2 = 0.100 s   Δt = 0.075 s"
     assert _value(panel, 0, 6) == "0"
     assert not panel.view.isColumnHidden(3) and not panel.view.isColumnHidden(6)
 
@@ -469,7 +469,7 @@ def test_workspace_restores_log_dbcs_trace_settings_and_plots(app, window, legac
         assert [series.ref.signal for series in other.graph.series] == ["Gear"]
         assert [entry.ref.signal for entry in other.signals.entries()] == ["Gear"]
         assert other.graph.cursor_time == [0.05, 0.2] and other.graph.measuring
-        assert other.cursor2_action.isChecked()
+        assert other.cursors_action.isChecked()
 
         missing = tmp_path / "missing.cantoolbox.json"
         missing.write_text(saved.read_text(encoding="utf-8").replace("drive.blf", "gone.blf"), encoding="utf-8")
@@ -492,25 +492,25 @@ def test_default_screen_is_graphics_and_trace(window):
     assert window.graph_tabs.currentWidget() is window.graph_splitter
     assert window.graph_splitter.widget(0) is window.signal_panel
     assert window.graph_splitter.widget(1) is window.graph
-    assert not window.browser_window.isVisible()
-    assert window.trace_window.isVisible() and not window.graph.toolbar.isHidden()
-    # The trace is a window of its own, with its filter bar, not a dock of the main window
-    assert window.trace_window.isWindow() and window.trace_window.widget is window.trace_panel
+    assert not window.browser_dock.isVisible()
+    assert window.trace_dock.isVisible() and not window.graph.toolbar.isHidden()
+    # The trace is a dock of the main window, with its filter bar
+    assert not window.trace_dock.isFloating() and window.trace_dock.widget() is window.trace_panel
     assert window.filters.isAncestorOf(window.filters.search_input)
     assert window.trace_panel.isAncestorOf(window.filters)
-    assert window.trace_window.isAncestorOf(window.trace)
+    assert window.trace_dock.isAncestorOf(window.trace)
     hidden = {"Statistics": window.statistics_dock, "Log Info": window.info_dock}
     menu = {action.text(): action for action in window.view_menu.actions() if action.text()}
     assert {"Trace", *hidden} <= set(menu)
     assert menu["Trace"].isCheckable() and menu["Trace"].isChecked()
     menu["Trace"].trigger()
-    assert not window.trace_window.isVisible() and not menu["Trace"].isChecked()
+    assert not window.trace_dock.isVisible() and not menu["Trace"].isChecked()
     menu["Trace"].trigger()
-    assert window.trace_window.isVisible() and menu["Trace"].isChecked()
-    window.trace_window.close()  # its own close button: the View action follows
+    assert window.trace_dock.isVisible() and menu["Trace"].isChecked()
+    window.trace_dock.close()  # its own close button: the View action follows
     assert not menu["Trace"].isChecked()
     window.find_action.trigger()  # Find in Trace brings the trace back
-    assert window.trace_window.isVisible() and menu["Trace"].isChecked()
+    assert window.trace_dock.isVisible() and menu["Trace"].isChecked()
     for title, dock in hidden.items():
         assert dock.isHidden(), f"{title} should start hidden"
         menu[title].trigger()
@@ -525,11 +525,11 @@ def test_panels_open_in_place_from_the_trace(window, log_files):
     window.show()
     panel = window.open_panel(window.statistics_dock)
     assert panel is window.statistics_dock
-    assert not panel.isHidden() and not panel.isFloating()
+    assert not panel.isHidden() and panel.isFloating()  # a panel opens as a window of its own
 
     window.signal_search_action.trigger()
-    assert window.browser_window.isVisible() and window.browser_window.widget is window.signal_browser
-    window.browser_window.close()
+    assert window.browser_dock.isVisible() and window.browser_dock.widget() is window.signal_browser
+    window.browser_dock.close()
     window.hide()
 
 
@@ -557,9 +557,9 @@ def test_fit_x_covers_the_log_and_fit_y_follows_the_visible_window(window, log_f
     window.zoom_out_action.trigger()
     assert (window.graph.x_range()[1] - window.graph.x_range()[0]) == pytest.approx(high - low, rel=0.01)
 
-    window.cursor1_action.setChecked(False)
+    window.cursor_action.setChecked(False)
     assert not window.graph._cursors[0][0].isVisible()
-    window.cursor1_action.setChecked(True)
+    window.cursor_action.setChecked(True)
     assert window.graph._cursors[0][0].isVisible()
     window.hide()
 
@@ -574,13 +574,13 @@ def test_switching_a_cursor_on_brings_it_to_the_middle_of_the_view(window, log_f
     low, high = window.graph.x_range()
     centre = (low + high) / 2
 
-    window.cursor1_action.setChecked(False)
-    window.cursor1_action.setChecked(True)
+    window.cursor_action.setChecked(False)
+    window.cursor_action.setChecked(True)
     assert window.graph.cursor_time[0] == pytest.approx(centre)
     # The trace follows the cursor the way it follows a drag.
-    assert _cell(window, 0, 0) == "0.390000"
+    assert _cell(window, 0, 0) == "0.390"
 
-    window.cursor2_action.setChecked(True)
+    window.cursors_action.setChecked(True)
     assert window.graph.cursor_time[1] == pytest.approx(centre + (high - low) / 10)
     assert window.graph.cursor_time[1] != window.graph.cursor_time[0]
     window.hide()
@@ -681,6 +681,7 @@ def test_a_docked_panel_stays_docked_when_it_is_reopened(window):
     """Opening a panel never floats it."""
     window.show()
     panel = window.open_panel(window.statistics_dock)
+    panel.setFloating(False)  # docked by the user: panels open floating at first
     assert not panel.isFloating()
     panel.hide()
     window.open_panel(window.statistics_dock)
@@ -1139,7 +1140,7 @@ def test_dragged_cursor_snaps_to_samples_unless_shift_is_held(window, log_files,
     line.moving = True  # what a mouse drag sets
     line.setValue(0.0251)
     assert graph.cursor_time[0] == pytest.approx(0.03) and line.value() == pytest.approx(0.03)
-    assert _cell(window, 0, 0) == "0.030000"  # the trace shows the Engine frame at 0.03 s
+    assert _cell(window, 0, 0) == "0.030"  # the trace shows the Engine frame at 0.03 s
 
     monkeypatch.setattr(graphics.QApplication, "keyboardModifiers",
                         staticmethod(lambda: Qt.KeyboardModifier.ShiftModifier))
@@ -1159,7 +1160,7 @@ def test_dragged_cursor_snaps_to_samples_unless_shift_is_held(window, log_files,
     assert graph.cursor_time[0] == pytest.approx(0.02)
     graph.next_sample_action.trigger()
     assert graph.cursor_time[0] == pytest.approx(0.03)
-    assert _cell(window, 0, 0) == "0.030000"
+    assert _cell(window, 0, 0) == "0.030"
     graph.prev_sample_action.trigger()
     assert graph.cursor_time[0] == pytest.approx(0.02)
 
@@ -1172,7 +1173,6 @@ def test_dragged_cursor_snaps_to_samples_unless_shift_is_held(window, log_files,
 
 
 def test_snapping_never_pulls_a_cursor_off_screen_or_onto_the_other(window, log_files):
-    from PySide6.QtTest import QTest
 
     window.show()
     _load(window, log_files[0])
@@ -1192,22 +1192,24 @@ def test_snapping_never_pulls_a_cursor_off_screen_or_onto_the_other(window, log_
     # Cursor 2 lands beside cursor 1, never on the same sample.
     graph._plots[0].setXRange(0.0, 0.01, padding=0)
     graph.set_cursor(0.0)
-    window.cursor2_action.setChecked(True)
+    window.cursors_action.setChecked(True)
     assert graph.cursor_time[1] != graph.cursor_time[0]
-    window.cursor2_action.setChecked(False)
+    window.cursor_action.setChecked(True)  # 2 Cursors off by choosing Cursor again
 
     # Real arrow keys on the plot step cursor 1; a hidden cursor stays put.
     graph._plots[0].setXRange(0.0, 0.4, padding=0)
     graph.set_cursor(0.1)
     graph.set_focus_ref(graph.series[0].ref)
-    window.activateWindow()
-    graph.canvas.setFocus()
-    QTest.keyClick(graph.canvas, Qt.Key.Key_Right)
+    # The arrow keys are the sample actions' shortcuts; Log Info comes up after the load and an offscreen window
+    # cannot be made the active one again, so the actions are run instead of key presses.
+    assert graph.next_sample_action.shortcut().toString() == "Right"
+    assert graph.prev_sample_action.shortcut().toString() == "Left"
+    graph.next_sample_action.trigger()
     assert graph.cursor_time[0] == pytest.approx(0.11)
-    QTest.keyClick(graph.canvas, Qt.Key.Key_Left)
-    QTest.keyClick(graph.canvas, Qt.Key.Key_Left)
+    graph.prev_sample_action.trigger()
+    graph.prev_sample_action.trigger()
     assert graph.cursor_time[0] == pytest.approx(0.09)
-    window.cursor1_action.setChecked(False)
+    window.cursor_action.setChecked(False)
     assert not graph.step_sample(forward=True) and graph.cursor_time[0] == pytest.approx(0.09)
 
 
@@ -1459,8 +1461,8 @@ def test_the_trace_switches_between_chronological_and_fixed_position(window, log
     assert window._fixed is None
     assert window.model.top_count() == window.model.rowCount() == 81
     assert "81 shown" in window.status_label.text()
-    assert [_cell(window, 0, c) for c in (0, 2, 3)] == ["0.000000", "100", "Engine"]
-    assert [_cell(window, 1, c) for c in (0, 2, 3)] == ["0.005000", "18FF0001x", ""]
+    assert [_cell(window, 0, c) for c in (0, 2, 3)] == ["0.000", "100", "Engine"]
+    assert [_cell(window, 1, c) for c in (0, 2, 3)] == ["0.005", "18FF0001x", ""]
     assert _cell(window, 80, 3) == "Error Frame"
     # Cursor 1 starts on the last frame, and the trace selects it.
     assert _selected(window) == (80, -1)
@@ -1757,8 +1759,8 @@ def test_go_to_time_moves_cursor_1_and_the_fixed_position_trace(window, log_file
     _answer_go_to(monkeypatch, "0.0251")
     window.go_to_time_action.trigger()
     assert window.graph.cursor_time[0] == pytest.approx(0.0251)
-    assert _cell(window, 0, 0) == "0.020000"  # every row shows its newest frame at or before the cursor
-    assert window.graph.delta_label.text() == "t1 = 0.025100 s"
+    assert _cell(window, 0, 0) == "0.020"  # every row shows its newest frame at or before the cursor
+    assert window.graph.delta_label.text() == "t1 = 0.025 s"
 
 
 def test_go_to_time_selects_the_frame_at_or_before_the_time_in_chronological_mode(window, log_files, monkeypatch):
@@ -1777,11 +1779,11 @@ def test_go_to_time_shows_cursor_1_again_and_updates_the_signal_values(window, l
 
     _load(window, log_files[0])
     window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
-    window.cursor_mode_one_action.trigger()  # hides cursor 1
-    assert not window.cursor1_action.isChecked()
+    window.cursor_action.trigger()  # switches Cursor off
+    assert not window.cursor_action.isChecked()
     _answer_go_to(monkeypatch, "0.0251")
     window.go_to_time_action.trigger()
-    assert window.cursor1_action.isChecked() and window.graph.cursor_mode() == "one"
+    assert window.cursor_action.isChecked() and window.graph.cursor_mode() == "one"
     assert _value(window.signal_panel, 0, 1) == "Park"  # frame 2 at 20 ms: Gear = 0
     _answer_go_to(monkeypatch, "0.035")
     window.go_to_time_action.trigger()
@@ -2018,26 +2020,52 @@ def test_new_workspace_restores_the_default_display(window, log_files):
     assert window.model.display == TraceDisplay() and window._display_actions[("data_hex", True)].isChecked()
 
 
-def test_the_timestamp_decimals_come_from_settings(app, settings, legacy, log_files):
+def test_the_timestamp_decimals_default_to_three_and_come_from_settings(app, settings, legacy, log_files):
     from can_toolbox.ui.settings_dialog import TIME_DIGITS_KEY
 
-    settings.setValue(TIME_DIGITS_KEY, 3)
+    viewer = MainWindow(settings, legacy=legacy)
+    try:
+        assert viewer.model.time_digits == 3 and viewer._time_digits_actions[3].isChecked()
+    finally:
+        viewer.close()
+        viewer.deleteLater()
+    settings.setValue(TIME_DIGITS_KEY, 9)
     viewer = MainWindow(settings, legacy=legacy)
     try:
         _load(viewer, log_files[0])
-        assert viewer.model.time_digits == 3
-        assert len(viewer.model.index(0, 0).data().split(".")[1]) == 3
-        settings.setValue(TIME_DIGITS_KEY, 9)
-        viewer.apply_graph_settings()
+        assert viewer.model.time_digits == 9
         assert len(viewer.model.index(0, 0).data().split(".")[1]) == 9
         settings.setValue(TIME_DIGITS_KEY, 5)  # not a choice: the default applies
-        viewer.apply_graph_settings()
-        assert viewer.model.time_digits == 6
+        fresh = MainWindow(settings, legacy=legacy)
+        assert fresh.model.time_digits == 3
+        fresh.close()
+        fresh.deleteLater()
     finally:
         viewer.wait_for_workers()
         viewer.close()
         viewer.deleteLater()
         app.processEvents()
+
+
+def test_the_view_menu_sets_decimals_and_line_width_for_the_trace_and_every_page(window, log_files):
+    from can_toolbox.ui.settings_dialog import LINE_WIDTH_KEY, TIME_DIGITS_KEY
+
+    _load(window, log_files[0])
+    window.new_graphics_action.trigger()
+    assert len(window.pages.pages) == 2
+    titles = {action.menu().title(): action.menu() for action in window.view_menu.actions() if action.menu()}
+    assert {"Line Width", "Timestamp Decimals"} <= set(titles)
+    digits = {action.text(): action for action in titles["Timestamp Decimals"].actions()}
+    widths = {action.text(): action for action in titles["Line Width"].actions()}
+    digits[next(text for text in digits if text.startswith("9"))].trigger()
+    widths["3 px"].trigger()
+    assert window.model.time_digits == 9 and window.pinned_panel.model.time_digits == 9
+    assert [page.graph.time_digits() for page in window.pages.pages] == [9, 9]
+    assert [page.graph.line_width() for page in window.pages.pages] == [3, 3]
+    assert window._settings.value(TIME_DIGITS_KEY, type=int) == 9
+    assert window._settings.value(LINE_WIDTH_KEY, type=int) == 3
+    assert window._time_digits_actions[9].isChecked() and window._line_width_actions[3].isChecked()
+    assert not window._time_digits_actions[3].isChecked()
 
 
 # -- copy and export selection ------------------------------------------------------
@@ -2065,7 +2093,7 @@ def test_ctrl_c_copies_the_selected_rows_with_a_header(window, log_files):
     QTest.keyClick(window.trace, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
     lines = QApplication.clipboard().text().split("\n")
     assert lines[0] == "Time\tChn\tID\tName\tDir\tType\tDLC\tData"
-    assert lines[1].split("\t")[:4] == ["0.000000", "1", "100", "Engine"]
+    assert lines[1].split("\t")[:4] == ["0.000", "1", "100", "Engine"]
     assert lines[2].split("\t")[3] == "Rpm" and lines[3].split("\t")[3] == "Gear"  # signal rows are copied too
     assert lines[4].split("\t")[2] == "18FF0001x" and len(lines) == 5
     assert "Copied 4 rows" in window.status_label.text()
