@@ -41,6 +41,7 @@ from can_toolbox.ui.logview.command_palette import (
     signal_items,
 )
 from can_toolbox.ui.logview.condition_control import ConditionController
+from can_toolbox.ui.logview.dbc_lookup_panel import DbcLookupPanel
 from can_toolbox.ui.logview.dbc_panel import DbcPanel
 from can_toolbox.ui.logview.dbc_set import DbcSet
 from can_toolbox.ui.logview.detail_panel import DetailPanel
@@ -83,6 +84,7 @@ from can_toolbox.ui.logview.trace_layout import MARKER_ROW
 from can_toolbox.ui.logview.workspace_control import WorkspaceController
 from can_toolbox.ui.theme import icon as themed_icon
 from can_toolbox.ui.theme import manager as theme_manager
+from can_toolbox.ui.tool_windows import ToolWindow
 from can_toolbox.ui.widgets import TextBinder, add_menu_heading
 
 _LOADING_DBC = "Loading the DBC files…"
@@ -210,6 +212,11 @@ class LogViewerWindow(QMainWindow):
         self.logs_panel = LogsPanel(self.logs, self._binder)
         self.dbc_panel = DbcPanel(self.dbcs, self.logs, self._binder)
         self.dbc_panel.open_channels = lambda: {channel for entry in self.logs for channel in entry.channels()}
+        self.dbc_lookup = DbcLookupPanel(self.dbcs, self._binder)
+        self.dbc_lookup.plot_blocker = self._lookup_plot_blocker
+        # Not a dock: a window of its own that opens full screen, for searching big DBC files at a glance.
+        # No parent: an owned window would stay above the viewer, hide it once maximized and have no taskbar button.
+        self.lookup_window = ToolWindow(None, self.dbc_lookup, self._binder, settings=self._settings, key="dbc_lookup")
         self.markers_panel = MarkersPanel(self._binder)
         self.pins: list[EventKey] = []
         self.reference: EventKey | None = None
@@ -270,6 +277,7 @@ class LogViewerWindow(QMainWindow):
         self._recent_workspaces = RecentFiles(self._settings, SETTINGS_PREFIX + "recent_workspaces", RECENT_LOGS)
         self.dbc_action = self._action("DBC Files…", icon="dbc")
         self.export_action = self._action("Export…", "Ctrl+E", icon="export")
+        self.dbc_lookup_action = self._action("DBC Lookup…")
         self.new_workspace_action = self._action("New Workspace", "Ctrl+N")
         self.open_workspace_action = self._action("Open Workspace…")
         self.save_workspace_action = self._action("Save Workspace…", "Ctrl+S")
@@ -792,6 +800,7 @@ class LogViewerWindow(QMainWindow):
         self.tools_menu = self.menuBar().addMenu("")
         self._binder.bind(self.tools_menu.setTitle, "Tools")
         self.tools_menu.addAction(self.export_action)
+        self.tools_menu.addAction(self.dbc_lookup_action)
 
     def _build_display_menu(self) -> None:
         """Hex or decimal IDs and data bytes, symbolic or numeric signal values: one choice each."""
@@ -921,6 +930,11 @@ class LogViewerWindow(QMainWindow):
         self.channel_statistics.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.channel_statistics.customContextMenuRequested.connect(self._show_channel_menu)
         self.signal_browser.plot_requested.connect(self.plot_signal)
+        self.dbc_lookup_action.triggered.connect(self.show_dbc_lookup)
+        self.dbc_lookup.plot_requested.connect(self.plot_signal)
+        self.dbc_lookup.add_requested.connect(lambda: self._add_dbc_dialog(0))
+        self.dbc_lookup.files_dropped.connect(self.add_dbcs)
+        self.lookup_window.visibility_changed.connect(lambda shown: shown and self.dbc_lookup.activate())
         self.signal_browser.add_selected.connect(self._plot_selected)
         # Ticking the panel also brings it to the front, as the search buttons do.
         self.signal_browser_action.triggered.connect(lambda shown: shown and self._open_signal_browser())
@@ -1173,6 +1187,7 @@ class LogViewerWindow(QMainWindow):
         self.signal_browser.update_language()
         self.markers_panel.update_language()
         self.dbc_panel.update_language()
+        self.dbc_lookup.update_language()
         self.marker_control.set_markers(self.marker_control.markers)
         key, parameters = self._status
         self._set_status(key, **parameters)
@@ -1258,7 +1273,7 @@ class LogViewerWindow(QMainWindow):
             self._online.stop(open_log=False)
         for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
                        self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker, self.dbc_worker,
-                       *self._retired):
+                       *self.dbc_lookup.workers(), *self._retired):
             if worker and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait(5000)
@@ -1266,7 +1281,7 @@ class LogViewerWindow(QMainWindow):
     def wait_for_workers(self, timeout_ms: int = 5000) -> None:
         for worker in (self.worker, self.stats_worker, self.channel_worker, self.warm_worker, self.cleanup_worker,
                        self.decode_worker, self.expand_worker, self.condition.worker, self.sort_control.worker, self.dbc_worker,
-                       *self._retired):
+                       *self.dbc_lookup.workers(), *self._retired):
             if worker:
                 worker.wait(timeout_ms)
 
@@ -2309,6 +2324,23 @@ class LogViewerWindow(QMainWindow):
         self.dbc_dock.raise_()
         self.dbc_panel.tree.setFocus()
 
+    def show_dbc_lookup(self) -> None:
+        """Open DBC Lookup full screen with the cursor in its find bar, the text of the last search selected."""
+        self.lookup_window.showMaximized()
+        self.lookup_window.raise_()
+        self.lookup_window.activateWindow()
+        self.dbc_lookup.activate()
+        self.dbc_lookup.field.setFocus()
+        self.dbc_lookup.field.selectAll()
+
+    def _lookup_plot_blocker(self, ref) -> str | None:
+        """Why DBC Lookup cannot draw ``ref`` now (a translation key), or None when it can."""
+        if self.view is None:
+            return "No log is open."
+        if not self._in_log(ref):
+            return "This message is not in the open log."
+        return None
+
     def _dbc_start_dir(self) -> str:
         return str(Path(self.dbcs.assignments[-1][0]).parent) if self.dbcs.assignments else ""
 
@@ -3135,6 +3167,7 @@ class LogViewerWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._save_window_state()
+        self.lookup_window.close()  # it has no parent: it would keep the application alive and not save its size
         self._closing = True
         self._decode_queue.clear()
         self._cancel_dbc_load()
@@ -3143,7 +3176,7 @@ class LogViewerWindow(QMainWindow):
         # The condition's evaluation and the ones it retired are not "busy" work, but a QThread
         # destroyed while it runs aborts the process too.
         for worker in (self.decode_worker, self.stats_worker, self.channel_worker, self.expand_worker,
-                       self.condition.worker, self.dbc_worker, *self._retired):
+                       self.condition.worker, self.dbc_worker, *self.dbc_lookup.workers(), *self._retired):
             if worker is not None and worker.isRunning():
                 worker.cancelled.set()
                 worker.wait()
