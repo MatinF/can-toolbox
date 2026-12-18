@@ -678,9 +678,9 @@ class LogViewerWindow(QMainWindow):
 
         self._search_frames(" ".join(format_key(key) for key in self._undescribed))
 
-    def _search_frames(self, text: str) -> None:
+    def _search_frames(self, text: str, keep_options: bool = False) -> None:
         """Filter the trace by the frame query ``text``."""
-        self.filters.set_query(text)
+        self.filters.set_query(text, keep_options)
 
     def _filter_message(self, index, hide: bool) -> None:
         """Show only, or hide, the message of the frame under ``index``."""
@@ -696,7 +696,7 @@ class LogViewerWindow(QMainWindow):
         term = format_key(key)
         if hide:
             applied = "" if self.filters.filter_regex() else self.filters.frame_text().strip()
-            self._search_frames(f"{applied} !{term}".strip())
+            self._search_frames(f"{applied} !{term}".strip(), keep_options=True)
         else:
             self._search_frames(term)
 
@@ -2692,7 +2692,8 @@ class LogViewerWindow(QMainWindow):
             return
         text = self.filters.search()
         try:
-            search = parse_search(text, regex=self.filters.filter_regex())
+            search = parse_search(text, regex=self.filters.filter_regex(), match_case=self.filters.filter_case(),
+                                  whole_word=self.filters.filter_word())
             mask = self.condition.find_mask(search.condition) if search.kind == "condition" else None
         except ValueError as error:  # QueryError and ConditionError
             self._set_status("Cannot search: {error}", error=error)
