@@ -10,11 +10,13 @@ import pytest
 pytest.importorskip("PySide6.QtWidgets")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 import numpy as np  # noqa: E402
-from PySide6.QtCore import QModelIndex, QSettings, Qt  # noqa: E402
+from PySide6.QtCore import QEvent, QModelIndex, QSettings, Qt  # noqa: E402
+from PySide6.QtGui import QFontMetrics  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from can_toolbox.canlog.refs import SignalRef  # noqa: E402
 from can_toolbox.canlog.signals import SignalSeries  # noqa: E402
+from can_toolbox.ui import theme as app_theme  # noqa: E402
 from can_toolbox.ui.graphics import refs_from_mime, refs_to_mime  # noqa: E402
 from can_toolbox.ui.logview.signal_panel import SignalPanel  # noqa: E402
 from can_toolbox.ui.logview.signal_set import SignalSet  # noqa: E402
@@ -308,14 +310,31 @@ def test_mean_and_std_follow_the_range_and_are_hidden_until_enabled(panel, signa
     assert panel.view.isColumnHidden(7) and panel.view.isColumnHidden(8)  # off by default
     index = panel.model.index_of(entry)
     mean, std = (panel.model.data(index.siblingAtColumn(column)) for column in (7, 8))
-    assert mean == "16.25" and std == "9.60143"  # population std of 10, 20, 5, 30
+    assert mean == "16.250" and std == "9.601"  # population std of 10, 20, 5, 30, to 3 decimals
     panel.view.setColumnHidden(7, False)
     assert not panel.view.isColumnHidden(7)
     # Measuring narrows the statistics to the span between the cursors, as it does Min and Max.
     panel.set_cursors(1.0, 2.5, True)
-    assert panel.model.data(index.siblingAtColumn(7)) == "12.5"  # 20 and 5
-    assert panel.model.data(index.siblingAtColumn(8)) == "7.5"
+    assert panel.model.data(index.siblingAtColumn(7)) == "12.500"  # 20 and 5
+    assert panel.model.data(index.siblingAtColumn(8)) == "7.500"
     assert [panel.model.headerData(column, Qt.Orientation.Horizontal) for column in (7, 8)] == ["Mean", "Std"]
+
+
+def test_mean_and_std_are_rounded_to_the_decimals_of_the_setting(panel, signals):
+    from can_toolbox.ui.settings_dialog import STAT_DIGITS_KEY, stat_digits
+
+    entry = signals.add(RPM)
+    series = _series(RPM, [0.0, 1.0, 2.0, 3.0], [10.0, 20.0, 5.0, 30.0], unit="rpm")
+    panel.set_series_lookup(lambda ref: series if ref == RPM else None)
+    panel.set_range(0.0, 3.0)
+    index = panel.model.index_of(entry)
+    for digits, mean, std in ((0, "16", "10"), (1, "16.2", "9.6"), (5, "16.25000", "9.60143")):
+        panel._settings.setValue(STAT_DIGITS_KEY, digits)
+        assert stat_digits(panel._settings) == digits
+        panel.refresh_values()
+        assert (panel.model.data(index.siblingAtColumn(7)), panel.model.data(index.siblingAtColumn(8))) == (mean, std)
+    panel._settings.setValue(STAT_DIGITS_KEY, 42)  # out of range: back to the default
+    assert stat_digits(panel._settings) == 3
 
 
 def test_a_signal_without_samples_leaves_mean_and_std_empty(panel, signals):
@@ -545,3 +564,286 @@ def test_the_layout_menu_switches_the_selected_groups_and_a_one_lane_group_is_ma
     assert group.layout == LAYOUT_ONE_LANE
     index = panel.model.index_of(group)
     assert panel.model.data(index).endswith("≡") and panel.model.data(index, Qt.ItemDataRole.ToolTipRole)
+
+
+# -- copy --------------------------------------------------------------------------------
+
+
+def _select(panel, *items):
+    from PySide6.QtCore import QItemSelectionModel
+
+    flags = QItemSelectionModel.SelectionFlag.Select | QItemSelectionModel.SelectionFlag.Rows
+    for item in items:
+        panel.view.selectionModel().select(panel.model.index_of(item), flags)
+
+
+def _engine_and_code(signals):
+    group = signals.new_group("Engine")
+    rpm, gear = signals.add(RPM, group), signals.add(GEAR, group)
+    code = signals.add(CODE)
+    return group, rpm, gear, code
+
+
+def test_ctrl_c_copies_the_selected_signal_and_group_names_in_list_order(panel, signals):
+    from PySide6.QtTest import QTest
+
+    group, _rpm, gear, code = _engine_and_code(signals)
+    _select(panel, code, gear, group)
+    QApplication.clipboard().clear()
+    QTest.keyClick(panel.view, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
+    assert QApplication.clipboard().text() == "Engine\nGear\nCode"
+
+
+def test_the_panel_menu_copies_names_or_whole_rows(panel, signals):
+    group, rpm, _gear, code = _engine_and_code(signals)
+    _select(panel, rpm, code)
+    panel._exec_menu = lambda menu, _point: next(action for action in menu.actions() if action.text() == "Copy Name")
+    panel._show_menu(panel.view.rect().center())
+    assert QApplication.clipboard().text() == "Rpm\nCode"
+
+    panel._exec_menu = lambda menu, _point: next(action for action in menu.actions() if action.text() == "Copy")
+    panel._show_menu(panel.view.rect().center())
+    shown = [column for column in range(panel.model.columnCount()) if not panel.view.isColumnHidden(column)]
+    rows = [line.split("\t") for line in QApplication.clipboard().text().splitlines()]
+    assert [row[0] for row in rows] == ["Rpm", "Code"] and all(len(row) == len(shown) for row in rows)
+    assert rows[0][1:] == [panel.model.data(panel.model.index_of(rpm).siblingAtColumn(column)) or ""
+                           for column in shown[1:]]
+
+
+# -- column widths -------------------------------------------------------------------
+
+
+def _shown_panel(app, panel, signals, width: int):
+    ref = SignalRef(1, 0x100, "Engine", "A_very_long_signal_name_that_never_fits_in_the_column")
+    signals.add(ref)
+    signals.add(RPM)
+    series = {ref: _series(ref, [0.0, 1.0], [123456.0, 654321.0]), RPM: _series(RPM, [0.0, 1.0], [800.0, 900.0])}
+    panel.resize(width, 300)
+    panel.show()
+    panel.set_view_state(series.get, None, (0.0, 1.0), True, (0.0, 1.0))
+    app.processEvents()
+    return ref
+
+
+def _right_edge(panel, column: int) -> int:
+    header = panel.view.header()
+    return header.sectionViewportPosition(column) + header.sectionSize(column)
+
+
+def test_value_columns_stay_in_view_at_the_minimum_width(app, panel, signals):
+    _shown_panel(app, panel, signals, 260)
+    viewport = panel.view.viewport().width()
+    assert not panel.view.horizontalScrollBar().isVisible()
+    assert panel.view.header().length() <= viewport
+    for column in (1, 3):  # Value and Value2
+        assert 0 < panel.view.header().sectionSize(column) and _right_edge(panel, column) <= viewport
+        assert panel.view.header().sectionSize(column) >= 40
+
+
+def test_the_name_takes_the_free_width(app, panel, signals):
+    _shown_panel(app, panel, signals, 700)
+    header = panel.view.header()
+    assert header.length() == panel.view.viewport().width()
+    assert header.sectionSize(0) > 200
+    panel.resize(500, 300)
+    app.processEvents()
+    assert header.length() == panel.view.viewport().width()
+
+
+def test_a_name_width_the_user_dragged_wins_and_is_saved(app, signals, tmp_path):
+    settings = QSettings(str(tmp_path / "widths.ini"), QSettings.Format.IniFormat)
+    first = SignalPanel(signals, TextBinder("en"), settings)
+    _shown_panel(app, first, signals, 600)
+    first.view.header().resizeSection(0, 150)  # as a drag does
+    first.resize(640, 300)
+    first.refresh_values()
+    app.processEvents()
+    assert first.view.header().sectionSize(0) == 150
+    second = SignalPanel(SignalSet(), TextBinder("en"), settings)
+    second.resize(700, 300)
+    second.show()
+    app.processEvents()
+    assert second.view.header().sectionSize(0) == 150
+    for widget in (first, second):
+        widget.deleteLater()
+    app.processEvents()
+
+
+def test_a_value_is_in_the_tooltip_and_numbers_sit_right_in_the_mono_font(app, panel, signals):
+    ref = _shown_panel(app, panel, signals, 260)
+    index = panel.model.index_of(signals.entry_for(ref)).siblingAtColumn(1)
+    tip = panel.model.data(index, Qt.ItemDataRole.ToolTipRole)
+    assert "123456" in tip and ref.signal in tip
+    name_tip = panel.model.data(index.siblingAtColumn(0), Qt.ItemDataRole.ToolTipRole)
+    assert ref.signal in name_tip
+    assert Qt.AlignmentFlag(panel.model.data(index, Qt.ItemDataRole.TextAlignmentRole)) & Qt.AlignmentFlag.AlignRight
+    assert panel.model.data(index, Qt.ItemDataRole.FontRole).family() == app_theme.mono_font().family()
+
+
+def test_long_values_leave_the_name_readable(app, panel, signals):
+    signals.add(RPM)
+    panel.resize(260, 300)
+    panel.show()
+    series = {RPM: _series(RPM, [0.0, 1.0], [876.75, 3427.5], "rpm")}
+    panel.set_view_state(series.get, None, (0.0, 1.0), False, (0.0, 1.0))
+    app.processEvents()
+    header = panel.view.header()
+    assert header.sectionSize(0) >= 90  # the indentation and the check box take a third of it
+    assert header.length() <= panel.view.viewport().width()
+
+
+def _cut_numbers(panel) -> list[tuple[str, str]]:
+    """The shown value cells whose number does not fit its column."""
+    metrics = QFontMetrics(panel.model.mono)
+    header = panel.view.header()
+    cut = []
+    for values in panel.model.values.values():
+        for column in range(1, panel.model.columnCount()):
+            text = values[column - 1]
+            if text and not panel.view.isColumnHidden(column) \
+                    and header.sectionSize(column) < metrics.horizontalAdvance(text):
+                cut.append((panel.model.headers[column], text))
+    return cut
+
+
+@pytest.fixture
+def themed(app):
+    """The app's own fonts and style, which the widths are measured with."""
+    style, palette, sheet, font = app.style().objectName(), app.palette(), app.styleSheet(), app.font()
+    app_theme.configure_appearance(app, "light")
+    yield
+    app.setStyle(style)
+    app.setPalette(palette)
+    app.setStyleSheet(sheet)
+    app.setFont(font)
+
+
+@pytest.mark.parametrize("width", [260, 300, 340])
+def test_min_and_max_give_way_before_the_name_and_no_number_is_cut(app, themed, panel, signals, width):
+    ref = SignalRef(1, 0x100, "Engine", "BrakePressure")
+    signals.add(ref)
+    panel.resize(width, 300)
+    panel.show()
+    series = {ref: _series(ref, [0.0, 1.0], [876.75, 3427.25], "rpm")}
+    panel.set_view_state(series.get, None, (0.0, 1.0), False, (0.0, 1.0))
+    app.processEvents()
+    header = panel.view.header()
+    room = header.sectionSize(0) - panel.view.indentation() - 24  # the check box
+    wanted = QFontMetrics(panel.view.font()).horizontalAdvance("BrakePressur")
+    # The name has its twelve characters, or nothing is left that could give way to it.
+    assert room >= wanted or (panel.view.isColumnHidden(4) and panel.view.isColumnHidden(5))
+    assert not panel.view.isColumnHidden(1) and not _cut_numbers(panel)
+    assert header.length() <= panel.view.viewport().width()
+
+
+def test_a_column_that_gave_way_comes_back_and_the_saved_choice_is_untouched(app, themed, signals, tmp_path):
+    settings = QSettings(str(tmp_path / "squeeze.ini"), QSettings.Format.IniFormat)
+    ref = SignalRef(1, 0x100, "Engine", "BrakePressure")
+    signals.add(ref)
+    series = {ref: _series(ref, [0.0, 1.0], [876.75, 3427.25], "rpm")}
+    first = SignalPanel(signals, TextBinder("en"), settings)
+    first.resize(260, 300)
+    first.show()
+    first.set_view_state(series.get, None, (0.0, 1.0), False, (0.0, 1.0))
+    app.processEvents()
+    assert first.view.isColumnHidden(4) and first.view.isColumnHidden(5)
+    first.select_entries([signals.entry_for(ref)])
+    assert len(first.selected_rows()[0]) == 4  # copying still gives Signal, Value, Min and Max
+    first.view.header().moveSection(4, 5)  # any change of layout saves it, squeezed columns and all
+    second = SignalPanel(signals, TextBinder("en"), settings)
+    second.resize(700, 300)
+    second.show()
+    second.set_view_state(series.get, None, (0.0, 1.0), False, (0.0, 1.0))
+    app.processEvents()
+    assert not second.view.isColumnHidden(4) and not second.view.isColumnHidden(5)
+    first.resize(700, 300)
+    app.processEvents()
+    assert not first.view.isColumnHidden(4) and not first.view.isColumnHidden(5) and not _cut_numbers(first)
+    for widget in (first, second):
+        widget.deleteLater()
+    app.processEvents()
+
+
+def test_a_squeezed_column_stays_hidden_until_the_panel_grows(app, themed, signals, tmp_path):
+    """Its header is as wide hidden as shown: it does not come back at the same width and leave again."""
+    ref = SignalRef(1, 0x100, "Engine", "BrakePressure")
+    signals.add(ref)
+    series = {ref: _series(ref, [0.0, 1.0], [1.0, 2.0])}  # numbers narrower than any header
+    panel = SignalPanel(signals, TextBinder("en"), QSettings(str(tmp_path / "s.ini"), QSettings.Format.IniFormat))
+    for column in (7, 8):
+        panel.view.setColumnHidden(column, False)
+    panel.show()
+    panel.set_view_state(series.get, None, (0.0, 1.0), False, (0.0, 1.0))
+    for width in range(260, 560, 4):
+        panel.resize(width, 300)
+        app.processEvents()
+        states = []
+        for _ in range(3):
+            panel.refresh_values()
+            states.append([panel.view.isColumnHidden(column) for column in (4, 5, 7, 8)])
+        assert states[0] == states[1] == states[2], width
+    panel.deleteLater()
+    app.processEvents()
+
+
+def test_saving_the_header_does_not_refit_in_the_middle(app, themed, panel, signals, monkeypatch):
+    ref = SignalRef(1, 0x100, "Engine", "BrakePressure")
+    signals.add(ref)
+    panel.resize(260, 300)
+    panel.show()
+    series = {ref: _series(ref, [0.0, 1.0], [876.75, 3427.25], "rpm")}
+    panel.set_view_state(series.get, None, (0.0, 1.0), False, (0.0, 1.0))
+    app.processEvents()
+    squeezed = sorted(panel._squeezed)
+    header = panel.view.header()
+    save_state = header.saveState
+
+    hidden_when_saved = []
+
+    def save_while_the_view_resizes():
+        panel.eventFilter(panel.view.viewport(), QEvent(QEvent.Type.Resize))  # a scroll bar coming or going
+        hidden_when_saved.extend(column for column in squeezed if panel.view.isColumnHidden(column))
+        return save_state()
+
+    monkeypatch.setattr(header, "saveState", save_while_the_view_resizes)
+    panel._save_header()
+    assert hidden_when_saved == []  # the saved layout is the user's choice
+    assert squeezed and sorted(panel._squeezed) == squeezed
+    assert all(panel.view.isColumnHidden(column) for column in squeezed)
+
+
+
+def _group_rows_open(panel, signals):
+    return [panel.view.isExpanded(panel.model.index(row, 0)) for row in range(len(signals.groups))]
+
+
+def test_moving_a_signal_keeps_every_group_open_or_closed_as_it_was(panel, signals):
+
+    panel.resize(400, 400)
+    panel.show()
+    first, second = signals.new_group("Engine"), signals.new_group("Body")
+    signals.add(RPM, first)
+    signals.add(GEAR, first)
+    signals.add(CODE, second)
+    QApplication.processEvents()
+    assert _group_rows_open(panel, signals) == [True, True]
+
+    # A drop inside the list resets the model; no group may fold up because of it.
+    target = panel.model.index(1, 0)  # "Body"
+    assert panel.model.dropMimeData(refs_to_mime([GEAR]), Qt.DropAction.MoveAction, -1, 0, target)
+    QApplication.processEvents()
+    assert _group_rows_open(panel, signals) == [True, True]
+    assert [entry.ref for entry in second.entries] == [CODE, GEAR]
+
+    # A group the user closed stays closed through the next move, and comes back open when they open it.
+    panel.view.collapse(panel.model.index(0, 0))
+    assert first.expanded is False
+    assert panel.model.dropMimeData(refs_to_mime([CODE]), Qt.DropAction.MoveAction, -1, 0, panel.model.index(0, 0))
+    QApplication.processEvents()
+    assert CODE in [entry.ref for entry in first.entries]  # moved into the closed group
+    assert _group_rows_open(panel, signals) == [False, True]
+    signals.add(SignalRef(1, 0x300, "Misc", "Temp"), second)
+    QApplication.processEvents()
+    assert _group_rows_open(panel, signals) == [False, True]
+    panel.view.expand(panel.model.index(0, 0))
+    assert first.expanded is True

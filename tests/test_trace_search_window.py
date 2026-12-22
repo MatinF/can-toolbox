@@ -95,15 +95,15 @@ def test_filter_off_steps_through_matches_for_both_kinds(window, log_files):
 def test_the_filters_menu_sets_and_counts_the_filters(window, log_files):
     _load(window, log_files[0])
     bar = window.filters
-    assert bar.filters_button.text() == "Filters" and not bar.filters_button.property("active")
+    assert bar.filters_button.text() == "Show" and not bar.filters_button.property("active")
     bar.set_direction("rx")
     bar.set_errors(False)
-    assert bar.filters_button.text() == "Filters (2)" and bar.filters_button.property("active")
+    assert bar.filters_button.text() == "Show (2)" and bar.filters_button.property("active")
     assert bar.current_filter().direction == "rx" and not bar.current_filter().include_errors
     bar.errors_action.setChecked(True)
-    assert bar.errors() and bar.filters_button.text() == "Filters (1)"
+    assert bar.errors() and bar.filters_button.text() == "Show (1)"
     bar.set_direction("all")
-    assert bar.filters_button.text() == "Filters"
+    assert bar.filters_button.text() == "Show"
 
 
 def test_the_search_and_filters_round_trip_through_a_workspace(window, log_files, tmp_path):
@@ -126,17 +126,27 @@ def test_a_workspace_with_both_a_filter_and_a_condition_keeps_the_condition(wind
 
     _load(window, log_files[0])
     both = dataclasses.replace(window.current_workspace(), filter="100", condition="Rpm > 1")
-    window._restore_view_settings(both)
+    window.workspace_control.restore_view_settings(both)
     assert window.filters.search() == "Rpm > 1" and window.filters.kind() == "condition"
     assert any('Workspace trace filter "100" not applied' in note for note in window._session_notes)
 
 
-def test_find_actions_and_shortcuts(window):
+def test_find_actions_and_shortcuts(app, window, log_files):
+    _load(window, log_files[0])  # the search field takes the focus once a log enables it
     assert window.find_action.shortcut().toString() == "Ctrl+F"
     assert window.find_next_action.shortcut().toString() == "F3"
     assert window.find_previous_action.shortcut().toString() == "Shift+F3"
+    window.trace_dock.close()
     window.find_action.trigger()
-    assert window.filters.search_input.hasFocus() or window.filters.search_input.isVisible() is False
+    app.processEvents()
+    # Find shows the Trace panel and puts the search field in focus.
+    assert not window.trace_dock.isHidden()
+    assert window.trace_dock.focusWidget() is window.filters.search_input
+    # The menus' keys work in a floating Trace panel too.
+    assert window.find_action in window.trace_dock.actions()
+    assert window.find_next_action in window.trace_dock.actions()
+    window.trace_dock.setFloating(True)
+    window.find_next_action.trigger()  # the same actions: nothing is ambiguous
 
 
 def test_a_typed_but_not_entered_text_does_not_join_the_applied_condition(window, log_files):
@@ -159,7 +169,7 @@ def test_an_old_workspace_with_a_condition_and_the_regex_toggle_still_applies_th
 
     _load(window, log_files[0])
     old = dataclasses.replace(window.current_workspace(), filter="", condition="Rpm >= 0", filter_regex=True)
-    window._restore_view_settings(old)
+    window.workspace_control.restore_view_settings(old)
     _settle(window)
     assert window.filters.kind() == "condition" and not window.filters.regex_button.isChecked()
     assert window.condition.text == "Rpm >= 0" and not window.filters.current_filter().query

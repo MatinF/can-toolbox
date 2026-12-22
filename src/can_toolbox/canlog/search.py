@@ -58,8 +58,11 @@ def classify(text: str, *, regex: bool = False) -> SearchKind:
     return "frames"
 
 
-def parse_search(text: str, *, regex: bool = False) -> TraceSearch:
-    """Parse the search text; raises ``QueryError`` (bad regex) or ``ConditionError`` (bad condition)."""
+def parse_search(text: str, *, regex: bool = False, match_case: bool = False,
+                 whole_word: bool = False) -> TraceSearch:
+    """Parse the search text; raises ``QueryError`` (bad regex) or ``ConditionError`` (bad condition).
+
+    ``match_case`` and ``whole_word`` shape how a frame query reads names; a condition ignores them."""
     from can_toolbox.canlog.condition import parse_condition
     from can_toolbox.canlog.view import FrameQuery
 
@@ -68,4 +71,14 @@ def parse_search(text: str, *, regex: bool = False) -> TraceSearch:
         return TraceSearch(text, "none")
     if kind == "condition":
         return TraceSearch(text, "condition", condition=parse_condition(text))
-    return TraceSearch(text, "frames", query=FrameQuery.parse(text, regex=regex))
+    return TraceSearch(text, "frames", query=FrameQuery.parse(text, regex=regex, match_case=match_case,
+                                                              whole_word=whole_word))
+
+
+def search_words(database) -> list[str]:
+    """The message and signal names of ``database``, unique and sorted: what the search field suggests."""
+    words: set[str] = set()
+    for _channel, message in database.messages():
+        words.add(message.name)
+        words.update(signal.name for signal in message.signals)
+    return sorted(words, key=lambda word: (word.casefold(), word))

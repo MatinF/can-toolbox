@@ -1,6 +1,6 @@
 """Files a workspace names that are no longer there: find them, and swap or drop them (Qt-free).
 
-A workspace stores the DBC files and logs of a measurement by path. When it is opened on another
+A workspace stores the DBC files, logs and signal definitions of a measurement by path. When it is opened on another
 machine, or after files moved, some paths lead nowhere. :func:`find_missing` lists them,
 :func:`match_by_name` proposes replacements from a folder the user picked, and
 :func:`apply_replacements` returns the workspace with the chosen files in place of the missing ones.
@@ -15,14 +15,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from can_toolbox.canlog.paths import path_key
 from can_toolbox.canlog.workspace import SourceEntry, Workspace
 
-Kind = Literal["dbc", "log"]
+Kind = Literal["dbc", "log", "definitions"]
 
 
 @dataclass(frozen=True)
 class MissingFile:
-    """A DBC or a log of a workspace whose file is not there. ``channel`` is a DBC's scope (0: every channel)."""
+    """A DBC, a log or the definitions file of a workspace whose file is not there. ``channel`` is a DBC's scope (0: every channel)."""
 
     kind: Kind
     path: str
@@ -42,9 +43,12 @@ class Replacement:
 
 
 def find_missing(workspace: Workspace) -> tuple[MissingFile, ...]:
-    """The DBCs, then the logs, of ``workspace`` that are not files, each in workspace order."""
+    """The DBCs, the logs, then the definitions file (while it is used) of ``workspace`` that are not files."""
     items = [MissingFile("dbc", path, int(channel)) for path, channel in workspace.dbcs if not Path(path).is_file()]
     items += [MissingFile("log", source.path) for source in workspace.sources if not Path(source.path).is_file()]
+    definitions = workspace.export_definitions
+    if definitions and workspace.export_use_definitions is not False and not Path(definitions).is_file():
+        items.append(MissingFile("definitions", definitions))
     return tuple(items)
 
 
@@ -69,7 +73,10 @@ def apply_replacements(workspace: Workspace, replacements: Iterable[Replacement]
 
     A replaced DBC keeps its channel; a replaced log keeps its offset and enabled state, and
     the pins and the reference that point at it follow. A dropped log takes its pins with it. Entries the
-    replacements do not name stay exactly as they are, whether or not their files exist.
+    replacements do not name stay exactly as they are, whether or not their files exist. A replacement path is
+    stored as ``str(Path(...))``, the way the window opens the file, in the source and in the pins that follow it, so
+    ``find_event`` still names the same source (a file dialog may return forward slashes, the window opens the
+    file with backslashes).
     """
     chosen = {(r.item.kind, r.item.path, r.item.channel): r.path for r in replacements}
     dbcs = []
@@ -86,11 +93,17 @@ def apply_replacements(workspace: Workspace, replacements: Iterable[Replacement]
         if key not in chosen:
             sources.append(source)
             continue
-        moved[str(Path(source.path))] = chosen[key]
-        if chosen[key] is not None:
-            sources.append(dataclasses.replace(source, path=chosen[key]))
+        target = None if chosen[key] is None else str(Path(chosen[key]))
+        moved[path_key(source.path)] = target
+        if target is not None:
+            sources.append(dataclasses.replace(source, path=target))
+    definitions = workspace.export_definitions
+    key = ("definitions", definitions, 0)
+    if key in chosen:
+        definitions = "" if chosen[key] is None else str(Path(chosen[key]))
     return dataclasses.replace(
         workspace,
+        export_definitions=definitions,
         dbcs=tuple(dbcs),
         sources=tuple(sources),
         pins=tuple(_follow(pin, moved) for pin in workspace.pins if not _dropped(pin, moved)),
@@ -99,11 +112,11 @@ def apply_replacements(workspace: Workspace, replacements: Iterable[Replacement]
 
 
 def _dropped(key, moved: dict[str, str | None]) -> bool:
-    return key is not None and moved.get(str(Path(key.source)), "") is None
+    return key is not None and moved.get(path_key(key.source), "") is None
 
 
 def _follow(key, moved: dict[str, str | None]):
     if key is None:
         return None
-    target = moved.get(str(Path(key.source)))
+    target = moved.get(path_key(key.source))
     return dataclasses.replace(key, source=target) if target else key

@@ -72,6 +72,8 @@ class LiveView(LogView):
         self._latest: dict[int, int] = {}
         self._latest_time: dict[int, int] = {}
         self.channel_bits: dict[int, tuple[int, int]] = {}
+        # channel -> bits of its newest frame (a tie goes to the later arrival): the average load leaves it out
+        self.channel_last_bits: dict[int, tuple[int, int]] = {}
         # channel -> [frames, errors, remote, fd, brs, first_ns, last_ns], counted as the frames arrive
         self.channel_counts: dict[int, list[int]] = {}
 
@@ -105,7 +107,7 @@ class LiveView(LogView):
             self.rows = self.order
             self.row_times = frames.time_ns
         else:
-            kept = new_rows[self.filter.mask(frames, new_rows, self._names)]
+            kept = new_rows[self.filter.mask(frames, new_rows, self._names, None, self._signal_names)]
             self._rows_buffer.append(kept)
             self._times_buffer.append(frames.time_ns[kept])
             self.rows = self._rows_buffer.view
@@ -133,6 +135,7 @@ class LiveView(LogView):
                 name = database.message_name(key, channel) if database else ""
                 if name:
                     self._names[(channel, key)] = name
+                    self._signal_names[(channel, key)] = database.signal_names(key, channel)
         codes = np.searchsorted(self.pair_values, new_pairs).astype(self._codes_buffer.view.dtype)
         self._codes_buffer.append(codes)
         self.pair_codes = self._codes_buffer.view
@@ -149,6 +152,9 @@ class LiveView(LogView):
             flags = frames.flags[start:end][here]
             times = frames.time_ns[start:end][here]
             counts = self.channel_counts.setdefault(channel, [0, 0, 0, 0, 0, int(times.min()), int(times.max())])
+            newest = len(times) - 1 - int(np.argmax(times[::-1]))
+            if int(times[newest]) >= counts[6]:
+                self.channel_last_bits[channel] = (int(nominal[here][newest]), int(fast[here][newest]))
             counts[0] += len(flags)
             counts[1] += int(np.count_nonzero(flags & FLAG_ERROR))
             counts[2] += int(np.count_nonzero(flags & FLAG_REMOTE))
@@ -189,24 +195,39 @@ class LiveView(LogView):
         times = frames.time_ns[data]
         order = np.lexsort((times, pairs))
         data, pairs, times = data[order], pairs[order], times[order]
-        bounds = np.flatnonzero(np.diff(pairs)) + 1
-        for first, last in zip(np.concatenate(([0], bounds)).tolist(), np.concatenate((bounds, [len(pairs)])).tolist()):
-            pair = int(pairs[first])
-            span = times[first:last]
-            row = int(data[last - 1])  # the group is sorted by time, ties in arrival order
-            entry = self._stats.get(pair)
+        # One pass over the new frames for all messages; only filling the entries goes message by message.
+        starts = np.concatenate(([0], np.flatnonzero(np.diff(pairs)) + 1))
+        ends = np.append(starts[1:], len(pairs))
+        found = [self._stats.get(pair) for pair in pairs[starts].tolist()]
+        new = np.fromiter((entry is None for entry in found), np.bool_, len(found))
+        gaps = np.empty(len(times), np.int64)  # to the frame before of the same message
+        gaps[1:] = times[1:] - times[:-1]
+        gaps[starts] = times[starts] - np.fromiter(
+            (0 if entry is None else entry[2] for entry in found), np.int64, len(found))
+        first = starts[new]  # a message's first frame ever has no gap: keep it out of the three results
+        gaps[first] = np.iinfo(np.int64).max
+        lows = np.minimum.reduceat(gaps, starts)
+        gaps[first] = -1
+        highs = np.maximum.reduceat(gaps, starts)
+        gaps[first] = 0
+        sums = np.add.reduceat(gaps, starts)
+        for entry, start, end, low, high, total in zip(found, starts.tolist(), ends.tolist(), lows.tolist(),
+                                                       highs.tolist(), sums.tolist()):
+            pair = int(pairs[start])
+            count = end - start
+            row = int(data[end - 1])  # the group is sorted by time, ties in arrival order
             if entry is None:
-                self._stats[pair] = self._entry(span, row)
-            elif int(span[0]) < entry[2]:
+                self._stats[pair] = [count, int(times[start]), int(times[end - 1]), low if count > 1 else -1, high,
+                                     total, row]
+            elif int(times[start]) < entry[2]:
                 # A late frame: its gaps cannot be added to the running ones. Rare, so measure the message again.
                 self._stats[pair] = self._measure(pair)
             else:
-                gaps = np.diff(np.concatenate(([entry[2]], span)))
-                entry[3] = int(gaps.min()) if entry[3] < 0 else min(entry[3], int(gaps.min()))
-                entry[4] = max(entry[4], int(gaps.max()))
-                entry[0] += len(span)
-                entry[2] = int(span[-1])
-                entry[5] += int(gaps.sum())
+                entry[3] = low if entry[3] < 0 else min(entry[3], low)
+                entry[4] = max(entry[4], high)
+                entry[0] += count
+                entry[2] = int(times[end - 1])
+                entry[5] += total
                 entry[6] = row
 
     def _measure(self, pair: int) -> list[int]:
@@ -238,7 +259,7 @@ class LiveView(LogView):
             self.row_times = self.frames.time_ns
             kept = self.order
         else:
-            kept = self.order[frame_filter.mask(self.frames, self.order, self._names)]
+            kept = self.order[frame_filter.mask(self.frames, self.order, self._names, None, self._signal_names)]
             self._rows_buffer = _Growing(np.int64, max(len(kept), 1024))
             self._rows_buffer.append(kept)
             self._times_buffer = _Growing(np.int64, max(len(kept), 1024))

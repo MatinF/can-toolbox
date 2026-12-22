@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QEvent, QMimeData, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QImage, QKeySequence
+from PySide6.QtCore import QEvent, QMimeData, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QFontMetrics, QImage, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QGridLayout,
     QLabel,
     QMenu,
     QPushButton,
-    QScrollArea,
     QScrollBar,
     QSizePolicy,
     QToolBar,
@@ -37,29 +38,38 @@ from can_toolbox.ui.graph_markers import (
     MarkerLines,
     MarkerMark,
 )
+from can_toolbox.ui.logview.signal_set import MAX_SIGNALS
 from can_toolbox.ui.widgets import TextBinder
 
 SIGNAL_MIME = "application/x-can-toolbox-signal"
 MESSAGE_MIME = "application/x-can-toolbox-message"
-MAX_PLOTS = 16
+# One lane per signal at most: a page holds MAX_SIGNALS signals.
+MAX_PLOTS = MAX_SIGNALS
 NOTICE_MS = 3000
+READOUT_MARGINS = (8, 2, 8, 2)  # the cursor readout's contents margins: left, top, right, bottom
+TOOLBAR_MIN_WIDTH = 220  # pixels the graph buttons keep beside the readout before the readout moves under them
 # A one-lane group draws at most this many signals over each other; the rest stay in the list.
 MAX_CURVES_PER_LANE = 16
 # A press on a marker flag becomes a drag after the mouse moved this many pixels.
 DRAG_START_PX = 3
-# One lane: tall enough to read the curve, short enough to stack a few on screen.
-PLOT_HEIGHT = 80
 # Every lane's axis is as wide as the widest one needs (so the time axes line up), between these.
 AXIS_MIN_WIDTH = 90
 AXIS_MAX_WIDTH = 220
+# The empty graph's hint and button for each next step.
+NEXT_STEPS = {
+    "open_log": ("Open a BLF, ASC or MF4 log to begin.", "Open Log…"),
+    "add_dbc": ("Add a DBC file to decode signals.", "Add DBC…"),
+    "add_signals": ("Double-click or drag signals from the list to plot them.", "Add Signals…"),
+}
 LINE_WIDTHS = (1, 2, 3, 4)
 DEFAULT_LINE_WIDTH = 2
+DEFAULT_TIME_DIGITS = 3  # decimals of the cursor times; the window passes the View menu's choice
 # The cursor lines keep their own width: a curve and a measurement line are read differently.
 CURSOR_WIDTHS = (1, 2, 3, 4)
 DEFAULT_CURSOR_WIDTH = 2
-# Sample markers show only while neighbours sit at least this far apart on screen:
-# denser, they merge into a bar that hides the curve and costs a lot to draw.
-MIN_SAMPLE_SPACING_PX = 4
+# Sample markers show only while the median gap between neighbours on screen is at least this many marker
+# sizes: denser, they merge into a bar that hides the curve and costs a lot to draw.
+SAMPLE_GAP_FACTOR = 2
 
 
 # CANoe-style time axis: a new log opens on its last INITIAL_WINDOW_S seconds, and
@@ -83,8 +93,14 @@ MIN_DASH_PX = 6
 # The backdrop of a marker label: the plot background, this opaque out of 255, so a curve behind it still
 # shows through but the text stays readable.
 LABEL_BACKDROP_ALPHA = 200
-# Mouse-move events handled per second for the hover tooltip.
+# Mouse-move events handled per second (the marker strip's tooltip, the cursor value label).
 HOVER_RATE_HZ = 30
+# The value label of a measurement cursor shows once the mouse rested this long within CURSOR_LABEL_PX
+# screen pixels of the cursor line.
+CURSOR_LABEL_DELAY_MS = 400
+CURSOR_LABEL_PX = 8
+# Room between a cursor line and its value label.
+CURSOR_LABEL_GAP_PX = 4
 
 
 def visible_gaps(times: np.ndarray, gaps: np.ndarray, low: float, high: float, min_width: float) -> np.ndarray:
@@ -234,41 +250,67 @@ def _table_covers(series) -> bool:
 
 
 def lane_title(series) -> str:
-    """The full name of a lane's signal with its unit: what the axis tooltip and the hover show first."""
+    """The full name of a lane's signal with its unit: what the axis tooltip and the cursor label show first."""
     return f"{series.label} [{series.unit}]" if series.unit else series.label
 
 
-def hover_text(series, seconds: float, tr) -> str:
-    """What the tooltip over a lane shows at ``seconds``: name, time, then the held value.
+def _value_text(series, seconds: float, tr) -> str:
+    return tr("no sample") if series.value_at(seconds) is None else series.text_at(seconds)
 
-    ``tr`` translates a key with its parameters (``TextBinder.tr``). Before the first sample
-    (or for an empty signal) the value line reads "no sample"; a signal with a value table also
-    shows the plain number behind the named value, as the signal panel's y column does.
+
+def cursor_readout_text(mode: str, first: float, second: float, digits: int, tr) -> str:
+    """The cursor times as the toolbar and a saved image show them: t1, t2 and Δt of the shown cursors.
+
+    ``mode`` is the graph's cursor mode: ``"one"`` reads t1, ``"two"`` reads t1, t2 and Δt, ``"none"`` nothing.
     """
-    lines = [lane_title(series), tr("t = {t} s", t=f"{seconds:.6f}")]
+    if mode == "one":
+        return tr("t1 = {t1} s", t1=f"{first:.{digits}f}")
+    if mode == "two":
+        return "   ".join((tr("t1 = {t1} s", t1=f"{first:.{digits}f}"), tr("t2 = {t2} s", t2=f"{second:.{digits}f}"),
+                           tr("Δt = {delta} s", delta=f"{second - first:.{digits}f}")))
+    return ""
+
+
+def marker_value_text(name: str, series_list, seconds: float, tr) -> str:
+    """The marker's name, then ``signal [unit]: value`` for every signal shown, at the marker's time."""
+    lines = [name] if name else []
+    lines += [f"{lane_title(series)}: {_value_text(series, seconds, tr)}" for series in series_list]
+    return "\n".join(lines)
+
+
+def cursor_value_text(series_list, seconds: float, tr) -> str:
+    """What the value label of a cursor at ``seconds`` shows for a lane drawing ``series_list``.
+
+    ``tr`` translates a key with its parameters (``TextBinder.tr``). One signal: its name, then the value held
+    at ``seconds`` ("no sample" before the first sample or for an empty signal); a signal with a value table
+    also shows the plain number behind the named value, as the signal panel's y column does. Several signals
+    (a one-lane group): one ``name: value`` line each.
+    """
+    if len(series_list) != 1:
+        return "\n".join(f"{lane_title(series)}: {_value_text(series, seconds, tr)}" for series in series_list)
+    series = series_list[0]
+    lines = [lane_title(series), _value_text(series, seconds, tr)]
     value = series.value_at(seconds)
-    if value is None:
-        lines.append(tr("no sample"))
-    else:
-        lines.append(series.text_at(seconds))
-        if series.choices:
-            lines.append(tr("y = {y}", y=f"{value:.6g}"))
+    if value is not None and series.choices:
+        lines.append(tr("y = {y}", y=f"{value:.6g}"))
     return "\n".join(lines)
 
 
-def lane_hover_text(series_list, seconds: float, tr) -> str:
-    """The tooltip of a lane that draws several signals: the time, then one line per signal."""
-    lines = [tr("t = {t} s", t=f"{seconds:.6f}")]
-    for series in series_list:
-        value = series.value_at(seconds)
-        lines.append(f"{lane_title(series)}: " + (tr("no sample") if value is None else series.text_at(seconds)))
-    return "\n".join(lines)
+def _axes_height(plot) -> float:
+    """The height a lane's top and bottom axes take from its plot."""
+    height = 0.0
+    for name in ("top", "bottom"):
+        axis = plot.getAxis(name)
+        if axis.isVisible():
+            height += axis.effectiveSizeHint(Qt.SizeHint.PreferredSize).height()
+    return height
 
 
 class _DropArea(pg.GraphicsLayoutWidget):
     dropped = Signal(list)
     messages_dropped = Signal(list)
     left = Signal()
+    resized = Signal()
 
     def __init__(self) -> None:
         super().__init__()
@@ -277,6 +319,10 @@ class _DropArea(pg.GraphicsLayoutWidget):
     def leaveEvent(self, event) -> None:
         super().leaveEvent(event)
         self.left.emit()
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self.resized.emit()
 
     def dragEnterEvent(self, event) -> None:
         if event.mimeData().hasFormat(SIGNAL_MIME) or event.mimeData().hasFormat(MESSAGE_MIME):
@@ -296,6 +342,20 @@ class _DropArea(pg.GraphicsLayoutWidget):
             self.dropped.emit(refs)
         if refs or drops:
             event.acceptProposedAction()
+
+
+def samples_fit(times, start: int, stop: int, low: float, high: float, width_px: float, symbol_px: float) -> bool:
+    """Whether the markers of ``times[start:stop]`` stay apart on a plot ``width_px`` wide showing low..high.
+
+    The median gap decides, so a few outliers (a burst, a hole) do not.
+    """
+    count = stop - start
+    if count < 1 or high <= low or count > width_px:
+        return False
+    if count == 1:
+        return True  # alone in view: the marker is what shows where it is
+    gap = float(np.median(np.diff(times[start:stop])))
+    return gap * width_px / (high - low) >= SAMPLE_GAP_FACTOR * symbol_px
 
 
 class _LaneViewBox(pg.ViewBox):
@@ -329,6 +389,7 @@ class _Curve:
     curve: pg.PlotDataItem
     dashed: pg.PlotDataItem | None
     markers: pg.PlotDataItem
+    marked: bool = False  # the markers item holds points
 
 
 @dataclass(eq=False)
@@ -344,6 +405,8 @@ class _LaneView:
     markers: MarkerLines | None = None
     # The Y range the lane was last given (Auto or Fixed); applied again only when it changes.
     y_range: YRange | None = None
+    # What the axis was last told to show; it is told again only when that changes.
+    label: tuple | None = None
 
     @property
     def entry(self):
@@ -362,7 +425,7 @@ class GraphPanel(QWidget):
     cursor_moved = Signal(float)
     signal_dropped = Signal(list)
     messages_dropped = Signal(list)
-    measuring_changed = Signal(bool)
+    cursor_mode_changed = Signal(str)  # "none", "one" or "two"
     remove_requested = Signal()
     clear_requested = Signal()
     range_changed = Signal(float, float)
@@ -371,7 +434,7 @@ class GraphPanel(QWidget):
     # The marker strip: a double-click asks for a marker at a time, a drag ends on a time, a right-click
     # asks for a menu (marker id or None, global position, time under the mouse), a locked marker was grabbed.
     marker_add_requested = Signal(float)
-    add_signals_requested = Signal()
+    next_step_requested = Signal(str)  # "open_log", "add_dbc" or "add_signals"
     notice = Signal(str)    # a short hint shown in the toolbar for a few seconds
     marker_moved = Signal(int, float)
     marker_menu_requested = Signal(object, object, float)
@@ -387,9 +450,9 @@ class GraphPanel(QWidget):
         self._cursors: list[list[pg.InfiniteLine]] = [[], []]
         self.cursor_time = [0.0, 0.0]
         self._syncing = False
-        self._measuring = False
         self._visible_cursors = [True, False]
         self._line_width = DEFAULT_LINE_WIDTH
+        self._time_digits = DEFAULT_TIME_DIGITS
         self._cursor_width = DEFAULT_CURSOR_WIDTH
         self.plotted: list = []  # (Entry, SignalSeries) pairs in display order, lane by lane
         self._plans: list[LanePlan] = []
@@ -407,6 +470,10 @@ class GraphPanel(QWidget):
         self._fit_limit = DEFAULT_FIT_LIMIT_S
         self._range_pending = False
         self._scroll_syncing = False
+        self._reported_cursors: tuple | None = None  # what cursors_changed last told
+        # While refreshes are deferred (see deferred_refresh), whether one was asked for.
+        self._deferred = 0
+        self._refresh_wanted = False
         self._theme = app_theme.current_theme()
         app_theme.manager.changed.connect(self.apply_theme)
         self._marks: tuple[MarkerMark, ...] = ()
@@ -422,16 +489,33 @@ class GraphPanel(QWidget):
         self.canvas.dropped.connect(self.signal_dropped)
         self.canvas.messages_dropped.connect(self.messages_dropped)
         self.canvas.viewport().installEventFilter(self)
-        self.canvas.left.connect(QToolTip.hideText)
-        # The hover tooltip: the scene reports every mouse move; handle a bounded number per second.
+        self.canvas.left.connect(self._mouse_left)
+        self.canvas.resized.connect(self._fit_rows)
+        # The scene reports every mouse move; handle a bounded number per second.
         self._hover_proxy = pg.SignalProxy(self.canvas.scene().sigMouseMoved, rateLimit=HOVER_RATE_HZ,
                                            slot=self._hover_moved)
         self.canvas.ci.setSpacing(0)
+        self._marker_tip_shown = False
+        # The value label of a measurement cursor: a scene item that never takes the mouse, so it never stands
+        # in the way of a cursor drag. It shows once the mouse rested near a cursor line (see _hover).
+        self.cursor_label = pg.TextItem(anchor=(0, 0.5))
+        self.cursor_label.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.cursor_label.setAcceptHoverEvents(False)
+        self.cursor_label.setZValue(1000)
+        self.cursor_label.hide()
+        self.canvas.scene().addItem(self.cursor_label)
+        self._style_cursor_label()
+        # (cursor, lane view) the mouse rests near, and where the mouse is.
+        # What the value label is for: ("cursor", 0 or 1) or ("marker", marker id), and the lane it is in.
+        self._label_target: tuple[tuple[str, int], _LaneView] | None = None
+        self._label_mouse = None
+        self._cursor_label_timer = QTimer(self)
+        self._cursor_label_timer.setSingleShot(True)
+        self._cursor_label_timer.setInterval(CURSOR_LABEL_DELAY_MS)
+        self._cursor_label_timer.timeout.connect(self._show_cursor_label)
         self.placeholder = QLabel()
         self.placeholder.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.placeholder.setObjectName("hintLabel")
-        binder.bind(self.placeholder.setText,
-                    "Double-click or drag signals from the list to plot them.")
 
         self.delta_label = QLabel()
         self.delta_label.setObjectName("hintLabel")
@@ -439,17 +523,12 @@ class GraphPanel(QWidget):
         self._notice_timer.setSingleShot(True)
         self._notice_timer.setInterval(NOTICE_MS)
         self._notice_timer.timeout.connect(self._refresh_delta_text)
-        self.add_signals_button = QPushButton()
-        self.add_signals_button.setObjectName("primaryButton")
-        binder.bind(self.add_signals_button.setText, "Add Signals…")
-        self.add_signals_button.clicked.connect(self.add_signals_requested)
+        self.next_button = QPushButton()
+        self.next_button.setObjectName("primaryButton")
+        self.next_button.clicked.connect(lambda: self.next_step_requested.emit(self._next_step))
+        self._next_step = "add_signals"
         self.toolbar = self._build_toolbar(actions)
 
-        # Each plot keeps a readable height; many signals scroll instead of shrinking.
-        self.scroll = QScrollArea()
-        self.scroll.setWidgetResizable(True)
-        self.scroll.setFrameShape(QScrollArea.Shape.NoFrame)
-        self.scroll.setWidget(self.canvas)
         # The view shows a window of a long log; the bar moves it along the log.
         self.time_scrollbar = QScrollBar(Qt.Orientation.Horizontal)
         self.time_scrollbar.setObjectName("timeScrollBar")
@@ -458,16 +537,17 @@ class GraphPanel(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        layout.addWidget(self.toolbar)
+        self._toolbar_row = self._build_toolbar_row()
+        layout.addLayout(self._toolbar_row)
         # The hint and its button sit together in the middle of the empty panel.
         self.empty_area = QWidget()
         empty_layout = QVBoxLayout(self.empty_area)
         empty_layout.addStretch(1)
         empty_layout.addWidget(self.placeholder)
-        empty_layout.addWidget(self.add_signals_button, 0, Qt.AlignmentFlag.AlignHCenter)
+        empty_layout.addWidget(self.next_button, 0, Qt.AlignmentFlag.AlignHCenter)
         empty_layout.addStretch(1)
         layout.addWidget(self.empty_area, 1)
-        layout.addWidget(self.scroll, 1)
+        layout.addWidget(self.canvas, 1)
         layout.addWidget(self.time_scrollbar)
 
         self._update_language()
@@ -524,9 +604,9 @@ class GraphPanel(QWidget):
         toolbar.addAction(self.samples_action)
         toolbar.addSeparator()
         self.remove_action = self._action("Remove Plot", "remove-plot", self.remove_selected)
+        # In the right-click menus only: on the toolbar it looked like Remove Plot.
         self.clear_action = self._action("Clear Graph", "clear-graph", self.clear)
         toolbar.addAction(self.remove_action)
-        toolbar.addAction(self.clear_action)
         toolbar.addSeparator()
 
         self.save_image_action = self._action("Save Image…", "image", self.save_image)
@@ -540,17 +620,86 @@ class GraphPanel(QWidget):
         self.image_button.setMenu(image_menu)
         toolbar.addWidget(self.image_button)
 
-        spacer = QWidget(toolbar)
-        spacer.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        toolbar.addWidget(spacer)
-        toolbar.addWidget(self.delta_label)
         return toolbar
+
+    def _mark_overflow(self) -> None:
+        """The style's own arrow on the toolbar's overflow button is a faint dot: draw ours."""
+        more = self.toolbar.findChild(QToolButton, "qt_toolbar_ext_button")
+        if more is not None:
+            more.setIcon(app_theme.icon("overflow"))
+
+    def _build_toolbar_row(self) -> QGridLayout:
+        """The buttons with the cursor times beside them, or under them when the panel is too narrow for both."""
+        row = QGridLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.setColumnStretch(0, 1)
+        self.toolbar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)  # may shrink to its »
+        row.addWidget(self.toolbar, 0, 0)
+        self.delta_label.setContentsMargins(*READOUT_MARGINS)
+        # One line whose width is reserved from the widest text it can show (see _update_readout_geometry), so a
+        # time changing while a cursor is dragged never moves the row, resizes the canvas or shifts the time axis.
+        self.delta_label.setWordWrap(False)
+        self.delta_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        self.delta_label.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
+        self._readout_below = False
+        row.addWidget(self.delta_label, 0, 1)
+        return row
+
+    def _readout_width(self) -> int:
+        """Pixels the readout needs for the widest text of the shown cursors, at the decimals and log length set."""
+        digits = self._time_digits
+        # A cursor may sit in the padding past either end of the log.
+        low, high = self.x_range()
+        whole = max(len(str(int(max(self._duration, abs(low), abs(high))))), 1)
+        widest = float("-" + "8" * whole + "." + "8" * digits)
+        mode = self.cursor_mode()
+        template = cursor_readout_text(mode if mode != "none" else "one", widest, widest, digits, self._binder.tr)
+        margins = READOUT_MARGINS[0] + READOUT_MARGINS[2]
+        return self.delta_label.fontMetrics().horizontalAdvance(template) + margins + 4
+
+    def _update_readout_geometry(self) -> None:
+        """Reserve the readout's width and pick its row: beside the buttons, or under them when too narrow.
+
+        Runs when the panel is resized or a setting changes (cursor mode, decimals, language, log length), never
+        while a cursor moves.
+        """
+        label = self.delta_label
+        reserved = self._readout_width()
+        # The buttons give way first: the readout stays beside them while they keep room for their first few, the rest
+        # going behind the » button. Only a panel too narrow even for that puts the readout under the buttons.
+        below = self.width() - reserved < min(self.toolbar.sizeHint().width(), TOOLBAR_MIN_WIDTH)
+        if below != self._readout_below:
+            self._readout_below = below
+            self._toolbar_row.removeWidget(label)
+            self._toolbar_row.addWidget(label, *((1, 0, 1, 2) if below else (0, 1)))
+        unlimited = 16_777_215
+        # Only a panel too narrow for even one line gets a second one, and then at a height fixed by the widest text.
+        lines = 1 if not below or reserved <= self.width() else -(-reserved // max(self.width(), 1))
+        label.setWordWrap(lines > 1)
+        if below:
+            label.setMinimumWidth(0)
+            label.setMaximumWidth(unlimited)
+        else:
+            label.setFixedWidth(reserved)
+        line = label.fontMetrics().lineSpacing()
+        if lines > 1:
+            label.setFixedHeight(lines * line + READOUT_MARGINS[1] + READOUT_MARGINS[3])
+        else:
+            label.setMinimumHeight(0)
+            label.setMaximumHeight(unlimited)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._update_readout_geometry()
+        self._mark_overflow()
 
     def _update_icons(self) -> None:
         for action in self.findChildren(QAction):
             name = action.property("iconName")
             if name:
                 action.setIcon(app_theme.icon(str(name)))
+        self._mark_overflow()
 
     # -- public API ----------------------------------------------------------------
 
@@ -580,54 +729,53 @@ class GraphPanel(QWidget):
 
     @property
     def measuring(self) -> bool:
-        """Whether the second cursor is shown, which is what measuring means here."""
-        return self._measuring
-
-    def set_measuring(self, enabled: bool) -> None:
-        if enabled == self._measuring:
-            return
-        self._measuring = enabled
-        self._visible_cursors[1] = enabled
-        if enabled:
-            # Switching a cursor on brings it to where the user is looking, not to t = 0.
-            # Cursor 2 lands beside the middle so the two lines never hide each other.
-            centre = self._view_centre()
-            if centre is not None:
-                low, high = self.x_range()
-                beside = centre + (high - low) / 10
-                snapped = self._snap(beside)
-                # Both on one sample would hide one line behind the other.
-                self.cursor_time[1] = beside if snapped == self.cursor_time[0] else snapped
-        for line in self._cursors[1]:
-            line.setValue(self.cursor_time[1])
-            line.setVisible(enabled)
-        self._update_delta()
-        self.measuring_changed.emit(enabled)
-
-    def set_cursor_visible(self, cursor: int, visible: bool) -> None:
-        """Show or hide a cursor line; showing it brings it to the middle of the view."""
-        if cursor == 1:
-            self.set_measuring(visible)
-            return
-        self._visible_cursors[cursor] = visible
-        if visible:
-            centre = self._view_centre()
-            if centre is not None:
-                centre = self._snap(centre)
-                self.set_cursor(centre)
-                self.cursor_moved.emit(centre)
-        for line in self._cursors[cursor]:
-            line.setVisible(visible)
-        self._update_delta()
+        """Whether both cursors are shown (``"two"``): that is what measuring means here."""
+        return self._visible_cursors[1]
 
     def cursor_mode(self) -> str:
-        """``"one"`` (cursor 1 only), ``"two"`` (both), ``"none"``, or ``"second"`` (cursor 2 alone)."""
+        """``"none"`` (no cursor), ``"one"`` (t1) or ``"two"`` (t1, t2 and Δt)."""
         first, second = self._visible_cursors
-        if first and second:
-            return "two"
-        if second:
-            return "second"  # no shortcut mode: either shortcut switches to its own
-        return "one" if first else "none"
+        return "two" if first and second else "one" if first else "none"
+
+    def set_cursor_mode(self, mode: str, *, place: bool = True) -> None:
+        """Show no cursor, t1, or t1 and t2; the modes exclude each other.
+
+        With ``place`` a cursor that appears comes to where the user is looking, not to t = 0: t1 to the
+        middle of the view (the trace follows through :attr:`cursor_moved`), t2 beside it so the two lines
+        never hide each other. ``place=False`` only shows or hides, e.g. when a page hands its cursors on.
+        """
+        if mode not in ("none", "one", "two"):
+            raise ValueError(f"unknown cursor mode {mode!r}")
+        old_first, old_second = self._visible_cursors
+        first, second = mode in ("one", "two"), mode == "two"
+        if (first, second) == (old_first, old_second):
+            return
+        self._visible_cursors = [first, second]
+        if place:
+            if first and not old_first:
+                centre = self._view_centre()
+                if centre is not None:
+                    centre = self._snap(centre)
+                    self.set_cursor(centre)
+                    self.cursor_moved.emit(centre)
+            if second and not old_second:
+                centre = self._view_centre()
+                if centre is not None:
+                    low, high = self.x_range()
+                    beside = centre + (high - low) / 10
+                    snapped = self._snap(beside)
+                    # Both on one sample would hide one line behind the other.
+                    self.cursor_time[1] = beside if snapped == self.cursor_time[0] else snapped
+        was_syncing, self._syncing = self._syncing, True
+        try:
+            for cursor, shown in enumerate((first, second)):
+                for line in self._cursors[cursor]:
+                    line.setValue(self.cursor_time[cursor])
+                    line.setVisible(shown)
+        finally:
+            self._syncing = was_syncing
+        self._update_delta()
+        self.cursor_mode_changed.emit(mode)
 
     def _view_centre(self) -> float | None:
         """Middle of the time axis on screen, or ``None`` when nothing is plotted."""
@@ -658,9 +806,10 @@ class GraphPanel(QWidget):
         for view in self._order:
             self._apply_limits(view.plot)
         low, high = self._x
-        if high > low:
+        if high > low and self._clamped(low, high) != (low, high):  # setting the same range still costs every lane
             self.set_x_range(low, high)
         self._update_scrollbar()
+        self._update_readout_geometry()  # a longer log needs wider times
 
     def _padding(self) -> float:
         return EDGE_PADDING * min(self._duration, self._fit_limit)
@@ -835,10 +984,8 @@ class GraphPanel(QWidget):
         either end the cursor sits off-centre. The trace follows through :attr:`cursor_moved`.
         """
         seconds = float(seconds)
-        if not self._visible_cursors[0]:
-            self._visible_cursors[0] = True
-            for line in self._cursors[0]:
-                line.setVisible(True)
+        if self.cursor_mode() == "none":
+            self.set_cursor_mode("one", place=False)
         low, high = self.x_range()
         if high > low:
             half = (high - low) / 2
@@ -847,15 +994,26 @@ class GraphPanel(QWidget):
         self.cursor_moved.emit(seconds)
 
     def restore_cursors(self, first: float, second: float, measure: bool) -> None:
-        """Put both cursors and the measure mode back, e.g. from a workspace."""
-        self._measuring = measure
-        self._visible_cursors[1] = measure
+        """Put both cursors and the measure mode back, e.g. from a workspace.
+
+        ``measure`` shows t2 as well; without it t2 is hidden and t1 keeps being shown or hidden.
+        """
         self.cursor_time[1] = second
         for line in self._cursors[1]:
             line.setValue(second)
-            line.setVisible(measure)
+        if measure:
+            self.set_cursor_mode("two", place=False)
+        elif self.cursor_mode() == "two":
+            self.set_cursor_mode("one", place=False)
         self.set_cursor(first)
-        self.measuring_changed.emit(measure)
+
+    def restore_cursor_state(self, first: float, second: float, mode: str) -> None:
+        """Take over the cursors of another page: both times and the mode, nothing centred or announced."""
+        self.cursor_time[1] = second
+        for line in self._cursors[1]:
+            line.setValue(second)
+        self.set_cursor_mode(mode, place=False)
+        self.set_cursor(first)
 
     def selected_series(self):
         """The series the change-jump buttons act on, set by the signal panel."""
@@ -871,11 +1029,11 @@ class GraphPanel(QWidget):
         """Move cursor 1 to the next or previous value change of the chosen signal."""
         series = self.selected_series()
         if series is None:
-            self._show_notice("Select one signal in the list to step through its changes.")
+            self.show_notice("Select one signal in the list to step through its changes.")
             return False
         target = series.next_change(self.cursor_time[0], forward=forward)
         if target is None:
-            self._show_notice("No later change." if forward else "No earlier change.")
+            self.show_notice("No later change." if forward else "No earlier change.")
             return False
         self.set_cursor(target)
         self.cursor_moved.emit(target)
@@ -885,14 +1043,14 @@ class GraphPanel(QWidget):
         """Move cursor 1 to the next or previous sample of the signal being looked at."""
         series = self._stepping_series()
         if series is None:
-            self._show_notice("Select one signal in the list to step through its samples.")
+            self.show_notice("Select one signal in the list to step through its samples.")
             return False
         if not self._visible_cursors[0]:
-            self._show_notice("Show cursor 1 first.")
+            self.show_notice("Turn on Cursor first.")
             return False
         target = series.step_sample(self.cursor_time[0], forward=forward)
         if target is None:
-            self._show_notice("No later sample." if forward else "No earlier sample.")
+            self.show_notice("No later sample." if forward else "No earlier sample.")
             return False
         low, high = self.x_range()
         if high > low and not low <= target <= high:
@@ -914,12 +1072,36 @@ class GraphPanel(QWidget):
         if shown == self._show_samples:
             return
         self._show_samples = shown
-        self._refresh_lanes()
+        self._request_refresh()
         self.samples_toggled.emit(shown)
 
+    def image_caption(self) -> str:
+        """What a saved image says about the cursors: their times, empty when no cursor is shown."""
+        return cursor_readout_text(self.cursor_mode(), *self.cursor_time, self._time_digits, self._binder.tr)
+
     def image(self) -> QImage:
-        """The plots as they are on screen, at the canvas' own size."""
-        return self.canvas.grab().toImage()
+        """The plots as they are on screen, at the canvas' own size, under a line with the cursor times if shown."""
+        plots = self.canvas.grab().toImage()
+        caption = self.image_caption()
+        if not caption:
+            return plots
+        theme = self._theme
+        font = self.delta_label.font()
+        scale = plots.devicePixelRatio()
+        band = round((QFontMetrics(font).height() + 12) * scale)
+        image = QImage(plots.width(), plots.height() + band, QImage.Format.Format_ARGB32)
+        image.setDevicePixelRatio(scale)
+        image.fill(QColor(theme.plot_bg))
+        painter = QPainter(image)
+        try:
+            painter.setFont(font)
+            painter.setPen(QColor(theme.text))
+            painter.drawText(QRectF(8, 0, plots.width() / scale - 16, band / scale),
+                             int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter), caption)
+            painter.drawImage(0, band / scale, plots)
+        finally:
+            painter.end()
+        return image
 
     def copy_image(self) -> None:
         if self.series:
@@ -944,6 +1126,16 @@ class GraphPanel(QWidget):
         self._line_width = width
         self._rebuild_all()
 
+    def time_digits(self) -> int:
+        return self._time_digits
+
+    def set_time_digits(self, digits: int) -> None:
+        """Decimals of the cursor times (the Timestamp Decimals choice of the View menu)."""
+        if digits == self._time_digits:
+            return
+        self._time_digits = digits
+        self._update_delta()
+
     def cursor_width(self) -> int:
         return self._cursor_width
 
@@ -961,21 +1153,33 @@ class GraphPanel(QWidget):
         self.canvas.setBackground(theme.plot_bg)
         self._update_icons()
         self._bar.configure(self._display_marks(), *self._marker_colors())
+        self._style_cursor_label()
         self._rebuild_all()
+        self._update_readout_geometry()
 
     def set_languages(self) -> None:
         self._update_language()
 
     # -- internals -----------------------------------------------------------------
 
+    def set_next_step(self, step: str) -> None:
+        """What the empty graph asks for: ``open_log``, ``add_dbc`` or ``add_signals``."""
+        self._next_step = step
+        self._update_next_step_text()
+
+    def _update_next_step_text(self) -> None:
+        hint, button = NEXT_STEPS[self._next_step]
+        self.placeholder.setText(self._binder.tr(hint))
+        self.next_button.setText(self._binder.tr(button))
+
     def _update_language(self) -> None:
+        self._update_next_step_text()
         self._update_delta()
 
     def _show_canvas(self) -> None:
         empty = not self._order
         self.empty_area.setVisible(empty)
-        self.scroll.setVisible(not empty)
-        self.canvas.setMinimumHeight(PLOT_HEIGHT * len(self._order) + 30 + (0 if empty else MARKER_BAR_HEIGHT))
+        self.canvas.setVisible(not empty)
         for action in (self.clear_action, self.remove_action, self.prev_change_action,
                        self.next_change_action, self.prev_sample_action, self.next_sample_action,
                        self.save_image_action, self.copy_image_action):
@@ -994,7 +1198,8 @@ class GraphPanel(QWidget):
 
         A lane whose owner (a signal, or a one-lane group) is still planned keeps its plot and cursor
         lines; only new owners get a plot, dropped ones lose theirs, and a reorder moves plots between
-        rows. A lane whose signals or samples changed swaps its curves only. The time range never moves.
+        rows. A lane whose signals only got new samples gives its items the new data;
+        other signals swap the curves only. The time range never moves.
         """
         current = {id(view.owner): view for view in self._order}
         order: list[_LaneView] = []
@@ -1004,7 +1209,7 @@ class GraphPanel(QWidget):
                 view = self._create_lane(plan)
             elif [(id(entry), id(series)) for entry, series in view.members] != \
                     [(id(entry), id(series)) for entry, series in plan.members]:
-                self._replace_curves(view, plan)
+                self._update_curves(view, plan)
             if view.y_range != plan.y_range:
                 self._apply_y_range(view, plan.y_range)
             order.append(view)
@@ -1018,7 +1223,8 @@ class GraphPanel(QWidget):
         self._cursors = [[view.cursors[0] for view in order], [view.cursors[1] for view in order]]
         self._update_delta()
         self._show_canvas()
-        self._refresh_lanes()
+        self._fit_rows()
+        self._request_refresh()
         self._update_scrollbar()
 
     def _lay_out(self, order: list[_LaneView]) -> None:
@@ -1060,14 +1266,33 @@ class GraphPanel(QWidget):
             if row:
                 # A rule between lanes: stacked plots otherwise read as one grid.
                 top = plot.getAxis("top")
-                top.setPen(pg.mkPen(theme.grid_line, width=1))
+                top.setPen(pg.mkPen(theme.border, width=1))
+                top.setTickPen(pg.mkPen(theme.grid_line))
                 top.setStyle(showValues=False, tickLength=0)
                 plot.showAxis("top")
             else:
                 plot.hideAxis("top")
             bottom = plot.getAxis("bottom")
             bottom.setStyle(showValues=row == last)
+            # Between lanes one line is enough: the next lane's top one.
+            bottom.setPen(pg.mkPen(theme.border) if row == last else pg.mkPen(None))
             plot.setLabel("bottom", self._binder.tr("Time (s)") if row == last else None)
+            bottom.setTextPen(theme.plot_fg)  # setPen recolours the label with the quiet line's colour
+
+    def _fit_rows(self) -> None:
+        """Give every lane the same plot height: what the canvas has left after the marker strip and each lane's
+        axes (the last one carries the time axis), shared out evenly and fixed per row. The grid's own stretch
+        hands the spare height to its rows unevenly."""
+        if not self._order:
+            return
+        top, bottom = self.canvas.ci.layout.getContentsMargins()[1::2]
+        # The view's height, not the layout's: the rows' fixed heights hold the layout at its old size.
+        available = float(self.canvas.viewport().height()) - top - bottom - MARKER_BAR_HEIGHT
+        chrome = [_axes_height(view.plot) for view in self._order]
+        share = max((available - sum(chrome)) / len(self._order), 0.0)
+        for view, extra in zip(self._order, chrome):
+            view.plot.setMinimumHeight(share + extra)
+            view.plot.setMaximumHeight(share + extra)
 
     def _create_lane(self, plan: LanePlan) -> _LaneView:
         theme = self._theme
@@ -1075,6 +1300,10 @@ class GraphPanel(QWidget):
         plot = pg.PlotItem(viewBox=box, axisItems={"left": SignalAxis()})
         box.menu_requested.connect(lambda point, owner=plan.owner: self.lane_menu_requested.emit(owner, point))
         plot.showGrid(x=True, y=True, alpha=theme.grid_alpha)
+        # An axis paints its grid lines, and pyqtgraph puts the axes above the view box: behind it instead, so the
+        # opaque grid never hides a curve, a cursor or a marker.
+        for side in ("left", "bottom", "top", "right"):
+            plot.getAxis(side).setZValue(plot.vb.zValue() - 1)
         plot.setMenuEnabled(False)
         plot.hideButtons()
         # The time axis is set by code and the user only: auto-ranging it on every
@@ -1086,7 +1315,7 @@ class GraphPanel(QWidget):
         plot.getAxis("left").setWidth(AXIS_MIN_WIDTH)
         bottom = plot.getAxis("bottom")
         bottom.setTextPen(theme.plot_fg)
-        bottom.setPen(theme.plot_fg)
+        bottom.setTickPen(pg.mkPen(theme.grid_line))
         self._apply_limits(plot)
         curves = self._add_curves(plot, plan.members)
         lines = []
@@ -1108,8 +1337,28 @@ class GraphPanel(QWidget):
         self._label_lane(view)
         return view
 
+    def _update_curves(self, view: _LaneView, plan: LanePlan) -> None:
+        """Same lane, a new decode: the signals that already have items keep them; a first gap adds the dashed item.
+        Other signals (or first samples) swap the curves."""
+        drawn = [(entry, series) for entry, series in plan.members if len(series.time)]
+        if [id(curve.entry) for curve in view.curves] != [id(entry) for entry, _series in drawn]:
+            self._replace_curves(view, plan)
+            return
+        view.members = plan.members
+        for curve, (_entry, series) in zip(view.curves, drawn):
+            curve.series, curve.gaps = series, series.gaps()
+            if len(curve.gaps) and curve.dashed is None:
+                curve.dashed = self._dashed_item(view.plot, self._curve_color(curve.entry))
+                curve.dashed.stackBefore(curve.markers)  # where a lane drawn with the gap has it
+        self._label_lane(view)
+
+    def _dashed_item(self, plot, color: str) -> pg.PlotDataItem:
+        dashed = pg.PlotDataItem(pen=pg.mkPen(color, width=self._line_width, style=Qt.PenStyle.DashLine))
+        plot.addItem(dashed)
+        return dashed
+
     def _replace_curves(self, view: _LaneView, plan: LanePlan) -> None:
-        """Same lane, other signals or new samples (another log or a new decode): swap the curves only."""
+        """Same lane, other signals: swap the curves only."""
         for curve in view.curves:
             for item in (curve.curve, curve.dashed, curve.markers):
                 if item is not None:
@@ -1131,8 +1380,9 @@ class GraphPanel(QWidget):
         if plot is not self._master:
             return
         self._x = (float(bounds[0]), float(bounds[1]))
+        self.hide_cursor_label()
         self._sync_bar()
-        self._refresh_lanes()
+        self._request_refresh()
         self._update_scrollbar()
         # Panning fires this for every mouse move; the signal panel recomputes once per batch.
         if not self._range_pending:
@@ -1189,21 +1439,38 @@ class GraphPanel(QWidget):
             gaps = series.gaps()
             curve = pg.PlotDataItem(stepMode="right", pen=pg.mkPen(color, width=self._line_width))
             plot.addItem(curve)
-            dashed = None
-            if len(gaps):
-                dashed = pg.PlotDataItem(pen=pg.mkPen(color, width=self._line_width, style=Qt.PenStyle.DashLine))
-                plot.addItem(dashed)
-            markers = pg.PlotDataItem(pen=None, symbol="s", symbolSize=3 + 2 * self._line_width,
+            dashed = self._dashed_item(plot, color) if len(gaps) else None
+            markers = pg.PlotDataItem(pen=None, symbol="s", symbolSize=self._symbol_size(),
                                       symbolPen=None, symbolBrush=color)
             plot.addItem(markers)
             made.append(_Curve(entry, series, gaps, curve, dashed, markers))
         return made
 
-    def _refresh_lanes(self, *_args) -> None:
+    def _symbol_size(self) -> int:
+        return 3 + 2 * self._line_width
+
+    @contextmanager
+    def deferred_refresh(self) -> Iterator[None]:
+        """Draw the lanes once, at the end, for changes that each ask for it (a new range, then new samples)."""
+        self._deferred += 1
+        try:
+            yield
+        finally:
+            self._deferred -= 1
+            if not self._deferred and self._refresh_wanted:
+                self._refresh_wanted = False
+                self._refresh_lanes()
+
+    def _request_refresh(self) -> None:
+        if self._deferred:
+            self._refresh_wanted = True
+        else:
+            self._refresh_lanes()
+
+    def _refresh_lanes(self) -> None:
         """Hand every lane the part of its series that is on screen.
 
-        Markers come only while samples sit at least :data:`MIN_SAMPLE_SPACING_PX`
-        apart: denser, they merge into a bar and cost a lot to draw.
+        Markers come only while :func:`samples_fit` says they stay apart.
         """
         if not self._plots:
             return
@@ -1223,10 +1490,12 @@ class GraphPanel(QWidget):
                     lane.dashed.setData(*gap_path(times, values, gaps))
                 start = int(np.searchsorted(times, low, side="left"))
                 stop = int(np.searchsorted(times, high, side="right"))
-                if self._show_samples and stop > start and (stop - start) * MIN_SAMPLE_SPACING_PX <= width:
+                if self._show_samples and samples_fit(times, start, stop, low, high, width, self._symbol_size()):
                     lane.markers.setData(times[start:stop], values[start:stop])
-                else:
+                    lane.marked = True
+                elif lane.marked:  # filling an empty scatter item again still costs its whole set-up
                     lane.markers.setData([], [])
+                    lane.marked = False
 
     def _label_lane(self, view: _LaneView) -> None:
         """Name the lane on its axis, as CANoe does: the signal name and unit run up the left edge in the signal's
@@ -1241,17 +1510,20 @@ class GraphPanel(QWidget):
         units = list(dict.fromkeys(series.unit for series in series_list if series.unit))
         if len(units) > 1:
             tip += "\n" + self._binder.tr("Different units in one lane: {units}", units=", ".join(units))
-        axis.setToolTip(tip)
         if len(view.members) == 1:
             entry, series = view.members[0]
             color = self._curve_color(entry)
-            name = f"{series.ref.signal} [{series.unit}]" if series.unit else series.ref.signal
             enum = (series.choices, series.scale, series.offset) if _table_covers(series) else None
-            axis.configure([(name, color)], color, color, enum, self._theme.plot_fg, _extremes(series))
+            shown = ([(series.ref.signal, color)], color, color, enum, self._theme.grid_line, _extremes(series),
+                     series.unit)
         else:
             parts = [(series.ref.signal, self._curve_color(entry)) for entry, series in view.members]
             extremes = [value for _entry, series in view.members for value in _extremes(series)]
-            axis.configure(parts, self._theme.plot_fg, self._theme.plot_fg, None, extremes=extremes)
+            shown = (parts, self._theme.plot_fg, self._theme.plot_fg, None, self._theme.grid_line, extremes, "")
+        if view.label != (tip, shown):
+            view.label = (tip, shown)
+            axis.setToolTip(tip)
+            axis.configure(*shown)
 
     def _equalize_axes(self) -> None:
         """Give every lane's axis the same width, the widest any needs: the lanes' time axes then line up."""
@@ -1312,8 +1584,9 @@ class GraphPanel(QWidget):
         return True
 
     def _resized(self) -> None:
+        self.hide_cursor_label()
         self._sync_bar()
-        self._refresh_lanes()
+        self._request_refresh()
 
     def _sync_bar(self) -> None:
         """The strip shows the lanes' time range over the lanes' plot area (see :class:`MarkerBar`)."""
@@ -1406,33 +1679,157 @@ class GraphPanel(QWidget):
 
     def _hover_moved(self, event) -> None:
         """The mouse moved over the canvas (``event`` is the proxy's ``(scene position,)``)."""
-        self._show_hover(event[0])
+        self._hover(event[0])
 
     def _lane_at(self, scene_pos):
         """The lane view whose plot area contains ``scene_pos``, or ``None``."""
         return next((view for view in self._order if view.plot.vb.sceneBoundingRect().contains(scene_pos)), None)
 
-    def hover_at(self, scene_pos) -> str | None:
-        """The tooltip text for a mouse at ``scene_pos``, or ``None`` outside every lane."""
-        if self._order and self._bar.sceneBoundingRect().contains(scene_pos):
-            mark = self.mark_near(self._bar.seconds_at(self._bar.mapFromScene(scene_pos).x()))
-            return None if mark is None else mark.tooltip
+    def _marker_tip_at(self, scene_pos) -> str | None:
+        """The tooltip of the marker flag under ``scene_pos`` on the strip, or ``None``."""
+        if not self._order or not self._bar.sceneBoundingRect().contains(scene_pos):
+            return None
+        mark = self.mark_near(self._bar.seconds_at(self._bar.mapFromScene(scene_pos).x()))
+        if mark is None:
+            return None
+        shown = [series for view in self._order for _entry, series in view.members]  # the lanes on screen
+        values = marker_value_text("", shown, mark.seconds, self._binder.tr) if shown else ""
+        return f"{mark.tooltip}\n\n{values}" if values else mark.tooltip
+
+    def cursor_near(self, scene_pos) -> tuple[int, _LaneView] | None:
+        """``(cursor, lane view)`` when ``scene_pos`` is in a lane within :data:`CURSOR_LABEL_PX` of a shown
+        cursor line, the closer cursor first; ``None`` otherwise."""
         view = self._lane_at(scene_pos)
         if view is None:
             return None
-        seconds = float(view.plot.vb.mapSceneToView(scene_pos).x())
-        if len(view.members) == 1:
-            return hover_text(view.series, seconds, self._binder.tr)
-        return lane_hover_text([series for _entry, series in view.members], seconds, self._binder.tr)
+        near = []
+        for cursor in (0, 1):
+            if not self._visible_cursors[cursor]:
+                continue
+            line_x = view.plot.vb.mapViewToScene(QPointF(self.cursor_time[cursor], 0.0)).x()
+            distance = abs(scene_pos.x() - line_x)
+            if distance <= CURSOR_LABEL_PX:
+                near.append((distance, cursor))
+        return (min(near)[1], view) if near else None
 
-    def _show_hover(self, scene_pos) -> None:
-        # A pressed button means a drag (a cursor, the view): the tooltip would only trail it.
-        text = None if QApplication.mouseButtons() != Qt.MouseButton.NoButton else self.hover_at(scene_pos)
-        if text is None:
-            QToolTip.hideText()
+    def marker_near(self, scene_pos) -> tuple[MarkerMark, _LaneView] | None:
+        """``(marker, lane view)`` when ``scene_pos`` is in a lane within :data:`CURSOR_LABEL_PX` of a marker's
+        line, the closest marker first; ``None`` otherwise."""
+        view = self._lane_at(scene_pos)
+        if view is None:
+            return None
+        near = []
+        for mark in self._display_marks():
+            distance = abs(scene_pos.x() - view.plot.vb.mapViewToScene(QPointF(mark.seconds, 0.0)).x())
+            if distance <= CURSOR_LABEL_PX:
+                near.append((distance, mark.id, mark))
+        return (min(near)[2], view) if near else None
+
+    def _label_near(self, scene_pos):
+        """What the value label would be for: a cursor line wins over a marker line within reach."""
+        cursor = self.cursor_near(scene_pos)
+        if cursor is not None:
+            return ("cursor", cursor[0]), cursor[1]
+        marker = self.marker_near(scene_pos)
+        return (("marker", marker[0].id), marker[1]) if marker is not None else None
+
+    def _label_seconds(self, key: tuple[str, int]) -> float:
+        """The time of the cursor or marker the label belongs to."""
+        kind, number = key
+        if kind == "cursor":
+            return self.cursor_time[number]
+        return next((mark.seconds for mark in self._display_marks() if mark.id == number), 0.0)
+
+    def _hover(self, scene_pos) -> None:
+        # A pressed button means a drag (a cursor, the view): a label would only trail it.
+        if QApplication.mouseButtons() != Qt.MouseButton.NoButton:
+            self._hide_marker_tip()
+            self.hide_cursor_label()
             return
-        viewport = self.canvas.viewport()
-        QToolTip.showText(viewport.mapToGlobal(self.canvas.mapFromScene(scene_pos)), text, viewport)
+        tip = self._marker_tip_at(scene_pos)
+        if tip is None:
+            self._hide_marker_tip()
+        else:
+            viewport = self.canvas.viewport()
+            QToolTip.showText(viewport.mapToGlobal(self.canvas.mapFromScene(scene_pos)), tip, viewport)
+            self._marker_tip_shown = True
+        target = self._label_near(scene_pos)
+        if target is None:
+            self.hide_cursor_label()
+            return
+        self._label_mouse = scene_pos
+        if self.cursor_label.isVisible() and self._same_target(target):
+            self._place_cursor_label()  # the label follows the mouse up and down the line
+            return
+        self.cursor_label.hide()
+        self._label_target = target
+        self._cursor_label_timer.start()  # restarted on every move: the label waits until the mouse rests
+
+    def _same_target(self, target) -> bool:
+        return self._label_target is not None and self._label_target[0] == target[0] \
+            and self._label_target[1] is target[1]
+
+    def _show_cursor_label(self) -> None:
+        """The mouse rested near a cursor: show the value of its lane at the cursor's time."""
+        if self._label_mouse is None or self._label_target is None:
+            return
+        target = self._label_near(self._label_mouse)
+        if target is None or not self._same_target(target):
+            self.hide_cursor_label()
+            return
+        key, view = target
+        series_list = [series for _entry, series in view.members]
+        seconds = self._label_seconds(key)
+        if key[0] == "cursor":
+            text = cursor_value_text(series_list, seconds, self._binder.tr)
+        else:
+            name = next((mark.name for mark in self._display_marks() if mark.id == key[1]), "")
+            text = marker_value_text(name, series_list, seconds, self._binder.tr)
+        self.cursor_label.setText(text)
+        self.cursor_label.show()
+        self._place_cursor_label()
+
+    def _place_cursor_label(self) -> None:
+        """Beside the cursor line (right of it, left near the lane's right edge), at the mouse's height kept
+        inside the lane."""
+        key, view = self._label_target
+        area = view.plot.vb.sceneBoundingRect()
+        line_x = view.plot.vb.mapViewToScene(QPointF(self._label_seconds(key), 0.0)).x()
+        size = self.cursor_label.boundingRect()
+        right = line_x + CURSOR_LABEL_GAP_PX + size.width() <= area.right()
+        self.cursor_label.setAnchor((0, 0.5) if right else (1, 0.5))
+        half = size.height() / 2
+        y = self._label_mouse.y()
+        y = area.center().y() if area.height() <= 2 * half else min(max(y, area.top() + half), area.bottom() - half)
+        x = line_x + CURSOR_LABEL_GAP_PX if right else line_x - CURSOR_LABEL_GAP_PX
+        self.cursor_label.setPos(x, y)
+
+    def hide_cursor_label(self) -> None:
+        """Stop waiting for the mouse to rest and hide the cursor value label."""
+        self._cursor_label_timer.stop()
+        self._label_target = None
+        self.cursor_label.hide()
+
+    def cursor_label_text(self) -> str | None:
+        """The text of the cursor value label while it shows."""
+        return self.cursor_label.toPlainText() if self.cursor_label.isVisible() else None
+
+    def _hide_marker_tip(self) -> None:
+        if self._marker_tip_shown:
+            self._marker_tip_shown = False
+            QToolTip.hideText()
+
+    def _mouse_left(self) -> None:
+        self._hide_marker_tip()
+        self.hide_cursor_label()
+
+    def _style_cursor_label(self) -> None:
+        theme = self._theme
+        label = self.cursor_label
+        label.setColor(QColor(theme.text))
+        label.fill = pg.mkBrush(QColor(theme.surface))
+        label.border = pg.mkPen(QColor(theme.border))
+        label.update()
 
     def _cursor_dragged(self, cursor: int, line) -> None:
         if self._syncing:
@@ -1491,25 +1888,28 @@ class GraphPanel(QWidget):
         """
         first, second = self.cursor_time
         shown_first, shown_second = self._visible_cursors
-        tr = self._binder.tr
-        parts = []
-        if shown_first:
-            parts.append(tr("t1 = {t1} s", t1=f"{first:.6f}"))
-        if shown_second:
-            parts.append(tr("t2 = {t2} s", t2=f"{second:.6f}"))
-        if shown_first and shown_second:
-            parts.append(tr("Δt = {delta} s", delta=f"{second - first:.6f}"))
-        self._delta_text = "   ".join(parts)
-        self._notice_timer.stop()
-        self.delta_label.setText(self._delta_text)
-        self.cursors_changed.emit()
+        self._delta_text = cursor_readout_text(
+            self.cursor_mode(), first, second, self._time_digits, self._binder.tr)
+        self.hide_cursor_label()
+        cursors = (first, second, shown_first, shown_second)
+        # A redraw of the same cursors (a decode that arrived, a live tick) leaves a notice up for its time.
+        if not (self._notice_timer.isActive() and cursors == self._reported_cursors):
+            self._notice_timer.stop()
+            self.delta_label.setText(self._delta_text)
+            self.delta_label.setToolTip("")
+        self._update_readout_geometry()
+        if cursors != self._reported_cursors:  # new lanes are no news about the cursors
+            self._reported_cursors = cursors
+            self.cursors_changed.emit()
 
-    def _show_notice(self, key: str) -> None:
+    def show_notice(self, key: str, **parameters: object) -> None:
         """Say why a step did nothing: in place of the t1/t2 text for a few seconds, never a dialog."""
-        text = self._binder.tr(key)
+        text = self._binder.tr(key, **parameters)
         self.delta_label.setText(text)
+        self.delta_label.setToolTip(text)  # the label keeps its width: a long notice is cut, the tooltip has it all
         self._notice_timer.start()
         self.notice.emit(text)
 
     def _refresh_delta_text(self) -> None:
         self.delta_label.setText(getattr(self, "_delta_text", ""))
+        self.delta_label.setToolTip("")

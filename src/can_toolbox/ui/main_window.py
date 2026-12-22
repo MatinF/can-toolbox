@@ -125,9 +125,7 @@ class MainWindow(LogViewerWindow):
             )
         )
         release_note_action.triggered.connect(self._show_release_note)
-        about_action.triggered.connect(lambda: self._show_help_document(
-            "About", "help/about_vi.md" if self.gui_language == "vi" else "help/about.md",
-        ))
+        about_action.triggered.connect(self._show_about)
         self.busy_changed.connect(self._on_viewer_busy)
 
     def _update_extra_language(self) -> None:
@@ -184,7 +182,7 @@ class MainWindow(LogViewerWindow):
         self.settings_action.setEnabled(idle)
 
     def busy_widgets(self) -> list[QWidget]:
-        running: list[QWidget] = [self] if self.is_busy() else []
+        running: list[QWidget] = [self] if self.has_running_task() else []
         running += [widget for widget in self.open_tools() if widget.is_busy()]
         return running
 
@@ -197,12 +195,13 @@ class MainWindow(LogViewerWindow):
         self.set_gui_language(gui_language)
 
     def _show_settings(self) -> None:
-        saved = open_settings(
+        display = open_settings(
             self, self._binder, self._settings,
             gui_language=self.gui_language, report_language=self._report_language,
-            apply=self._set_languages,
+            display=self.model.display, apply=self._set_languages,
         )
-        if saved:
+        if display is not None:
+            self._set_display(display)
             self.apply_graph_settings()
 
     # -- shutdown ------------------------------------------------------------------
@@ -240,6 +239,22 @@ class MainWindow(LogViewerWindow):
             return
         self._show_markdown(title, content)
 
+    def _show_about(self) -> None:
+        from PySide6.QtGui import QIcon
+
+        from can_toolbox.ui.about_dialog import build_about_dialog
+
+        title = self._tr("About")
+        name = "help/about_vi.md" if self.gui_language == "vi" else "help/about.md"
+        try:
+            content = _read_resource_text(name)
+        except OSError as exc:
+            QMessageBox.critical(self, title, self._tr("Unable to open help file: {error}", error=exc))
+            return
+        dialog = build_about_dialog(self, self.markdown_viewer(content), self.gui_language,
+                                    QIcon(str(resource_path("app.ico"))))
+        dialog.exec()
+
     def _show_release_note(self) -> None:
         title = self._tr("Release note")
         try:
@@ -254,6 +269,7 @@ class MainWindow(LogViewerWindow):
         theme = current_theme()
         viewer = QTextBrowser()
         viewer.setOpenExternalLinks(True)
+        viewer.setSearchPaths([str(resource_path("help"))])  # the guide's pictures: images/<language>/...
         viewer.document().setDefaultStyleSheet(
             f"a {{ color: {theme.link}; }}"
             f"code, pre {{ background-color: {theme.code_bg}; color: {theme.text}; }}"
@@ -266,7 +282,7 @@ class MainWindow(LogViewerWindow):
     def _show_markdown(self, title: str, content: str) -> None:
         dialog = QDialog(self)
         dialog.setWindowTitle(title)
-        dialog.resize(720, 560)
+        dialog.resize(940, 720)
         layout = QVBoxLayout(dialog)
         viewer = self.markdown_viewer(content)
         buttons = dialog_buttons(self.gui_language, QDialogButtonBox.StandardButton.Close)

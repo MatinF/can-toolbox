@@ -12,11 +12,20 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QTableView,
     QVBoxLayout,
     QWidget,
 )
 
 from can_toolbox.i18n import translate
+from can_toolbox.ui import theme as app_theme
+
+
+def compact_rows(table: QTableView) -> None:
+    """Give a table the trace's row height, the one row height of every table and list."""
+    header = table.verticalHeader()
+    header.setMinimumSectionSize(1)
+    header.setDefaultSectionSize(app_theme.row_height())
 
 
 def regex_toggle(binder: "TextBinder") -> QPushButton:
@@ -129,6 +138,7 @@ def add_menu_heading(menu, text: str = ""):
         menu.addSeparator()
     action = menu.addAction(text)
     action.setEnabled(False)
+    action.setProperty("heading", True)  # the command palette puts it in the path instead of listing it
     return action
 
 

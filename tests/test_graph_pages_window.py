@@ -55,25 +55,39 @@ def test_a_hidden_page_neither_decodes_nor_draws(window, monkeypatch):
     assert drawn and not second.stale and len(second.graph._order) == 1
 
 
+def test_a_signal_queued_behind_a_finished_decode_still_gets_its_values(window):
+    first = window.pages.current
+    window.plot_signal(RPM)  # a decode starts
+    second = window.pages.add()
+    window.plot_signal(GEAR)  # waits behind it
+    # The thread is done and its results are not delivered yet: nothing below may run the event loop
+    # (set_current does not) until the tab change has asked for a decode again.
+    window.decode_worker.wait()
+    window.pages.set_current(first)  # changing tab asks for a decode again
+    wait_until(lambda: not window.is_decoding())
+    QApplication.processEvents()
+    window.pages.set_current(second)
+    values = window.signal_panel.model.values[id(second.signals.entries()[0])]
+    assert values[0] and values[3] and values[4]  # Value, Min and Max
+
+
 def test_a_tab_takes_over_the_time_range_and_cursors(window):
     first = window.pages.current
     _plot(window, RPM)
     first.graph.set_x_range(1000.0, 1100.0)
-    first.graph.set_measuring(True)
+    first.graph.set_cursor_mode("two")
     first.graph.set_cursor(1050.0)
     second = window.pages.add()
     assert second.graph.x_range() == pytest.approx(first.graph.x_range())
     assert second.graph.cursor_time[0] == pytest.approx(1050.0)
     assert second.graph.measuring
-    assert window.cursor2_action.isChecked()
+    assert window.cursors_action.isChecked() and not window.cursor_action.isChecked()
+    assert second.graph.cursor_mode() == "two"
 
 
 def test_settings_reach_every_page_and_the_last_page_stays(window):
-    from can_toolbox.ui.settings_dialog import LINE_WIDTH_KEY
-
     second = window.pages.add()
-    window._settings.setValue(LINE_WIDTH_KEY, 4)
-    window.apply_graph_settings()
+    window.set_line_width(4)  # View → Line Width
     assert [page.graph.line_width() for page in window.pages.pages] == [4, 4]
     assert window.pages.remove(second)
     assert window.pages.remove(window.pages.pages[0]) is False  # the last page cannot be closed
@@ -113,10 +127,10 @@ def test_opening_a_workspace_restores_the_tabs_and_new_workspace_leaves_one(wind
     _plot(window, GEAR)
     window.pages.add()
     workspace = window.current_workspace()
-    window._reset_workspace()
+    window.workspace_control.reset()
     assert len(window.pages.pages) == 1 and not window.signals.entries()
     assert window.pages.pages[0].name == ""
-    window._restore_view_settings(workspace)
+    window.workspace_control.restore_view_settings(workspace)
     assert [page.name for page in window.pages.pages] == ["", "Second", ""]
     assert [entry.ref for entry in window.pages.pages[0].signals.entries()] == [RPM.follow()]
     assert [entry.ref for entry in window.pages.pages[1].signals.entries()] == [GEAR.follow()]
@@ -124,10 +138,10 @@ def test_opening_a_workspace_restores_the_tabs_and_new_workspace_leaves_one(wind
 
 
 def test_changing_tabs_does_not_make_the_workspace_dirty_but_renaming_does(window):
-    window._mark_clean()
+    window.workspace_control.mark_clean()
     window.pages.add()
     assert window.is_dirty()  # a new tab is a change
-    window._mark_clean()
+    window.workspace_control.mark_clean()
     window.pages.set_current(window.pages.pages[0])
     assert not window.is_dirty()
     window.pages.rename(window.pages.pages[1], "Named")
@@ -148,7 +162,7 @@ def test_cursor_1_handed_to_a_tab_keeps_the_trace_on_it(window):
     _plot(window, RPM)
     second = window.pages.add()
     _plot(window, GEAR)
-    second.graph.set_cursor_visible(0, False)
+    second.graph.set_cursor_mode("none", place=False)
     window.pages.set_current(first)
     first.graph.set_cursor(1457.0)
     window.pages.set_current(second)
@@ -156,6 +170,9 @@ def test_cursor_1_handed_to_a_tab_keeps_the_trace_on_it(window):
 
 
 def test_the_add_button_follows_the_last_tab_and_adds_a_page(window):
+    window.resize(1600, 900)
+    window.show()
+    QApplication.processEvents()
     pages = window.pages
     button, bar = pages.add_button, pages.bar
 
@@ -190,10 +207,10 @@ def test_tabs_close_with_their_button_or_middle_click_but_never_the_last_one(win
 def test_an_empty_graph_offers_add_signals_and_hides_it_with_a_signal(window):
     graph = window.graph
     asked = []
-    graph.add_signals_requested.connect(lambda: asked.append(True))
+    graph.next_step_requested.connect(asked.append)
     assert not graph.empty_area.isHidden()
-    graph.add_signals_button.click()
-    assert asked == [True]
+    graph.next_button.click()
+    assert asked == ["add_signals"]
     _plot(window, RPM)
     assert graph.empty_area.isHidden()
 
@@ -217,5 +234,5 @@ def test_the_empty_graph_hint_and_its_button_sit_together(window):
     window.show()
     QApplication.processEvents()
     graph = window.graph
-    label, button = graph.placeholder.geometry(), graph.add_signals_button.geometry()
+    label, button = graph.placeholder.geometry(), graph.next_button.geometry()
     assert 0 <= button.top() - label.bottom() <= 40

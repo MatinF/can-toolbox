@@ -4,14 +4,26 @@ from __future__ import annotations
 
 import json
 import re
+from collections import OrderedDict
+from dataclasses import dataclass
 from functools import partial
 
 import numpy as np
-from PySide6.QtCore import QEvent, QPointF, QRect, QSettings, QSize, Qt, Signal
-from PySide6.QtGui import QActionGroup, QColor, QDrag, QKeySequence, QMouseEvent, QPainter, QPalette, QPolygonF
+from PySide6.QtCore import QEvent, QModelIndex, QPointF, QRect, QSettings, QSize, QStringListModel, Qt, Signal
+from PySide6.QtGui import (
+    QActionGroup,
+    QColor,
+    QDrag,
+    QFontMetrics,
+    QKeySequence,
+    QMouseEvent,
+    QPainter,
+    QPolygonF,
+)
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCompleter,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -20,9 +32,6 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
-    QStyle,
-    QStyledItemDelegate,
-    QStyleOptionViewItem,
     QTableView,
     QTableWidget,
     QTableWidgetItem,
@@ -32,18 +41,32 @@ from PySide6.QtWidgets import (
 )
 
 from can_toolbox.ui import theme as app_theme
+from can_toolbox.ui.logview.find_field import FindField
 from can_toolbox.ui.logview.signal_tree import SignalTree
 from can_toolbox.ui.logview.trace import (
     DATA_COLUMN,
-    DIFF_ROLE,
     EXPAND_ROLE,
     NAME_COLUMN,
-    REFERENCE_ROLE,
     SOURCE_COLUMN,
+    RowRecord,
+    column_alignment,
 )
-from can_toolbox.ui.widgets import NoWheelComboBox, TextBinder, add_menu_heading, mark_invalid, regex_toggle
+from can_toolbox.ui.widgets import (
+    NoWheelComboBox,
+    TextBinder,
+    add_menu_heading,
+    compact_rows,
+    mark_invalid,
+    regex_toggle,
+)
 
 TRACE_REGEX_KEY = "logview/trace/filter_regex"
+TRACE_CASE_KEY = "logview/trace/filter_case"
+TRACE_WORD_KEY = "logview/trace/filter_word"
+SEARCH_HISTORY_KEY = "logview/trace/search_history"
+SEARCH_HISTORY_LIMIT = 10
+# The last term of a search: what the suggestions complete.
+_LAST_TERM = re.compile(r"[^\s,;!()<>=]*$")
 TRACE_FILTER_KEY = "logview/trace/search_filters"
 TRACE_COLUMNS_KEY = "logview/trace/columns"
 BROWSER_REGEX_KEY = "logview/browser/search_regex"
@@ -65,92 +88,15 @@ CHANNEL_NOTES = ("no bitrate", "no data bitrate for CAN FD BRS frames")
 # Width of the arrow zone at the left of the Time column, and the indent of a signal row's name.
 ARROW_WIDTH = 20
 CHILD_INDENT = 16
+# The gap between a trace cell's text and its column's edges (the header pads its text the same).
+CELL_MARGIN = 8
 
 
-class TraceDelegate(QStyledItemDelegate):
-    """Draws the expand arrow of a frame row and indents the name of a signal row.
+class _ChoiceButton(QPushButton):
+    """One half of a two-way choice: a click on the chosen one keeps it."""
 
-    Colours come from the active theme, so the trace follows a theme change at the next paint.
-    """
-
-    def paint(self, painter, option, index) -> None:
-        model = index.model()
-        if index.column() == NAME_COLUMN and model.locate(index)[1] >= 0:
-            self._paint_signal_name(painter, option, index)
-            return
-        if index.column() == DATA_COLUMN and index.data(DIFF_ROLE):
-            self._paint_changed_bytes(painter, option, index, index.data(DIFF_ROLE))
-            return
-        super().paint(painter, option, index)
-        if index.column() == 0:
-            expanded = index.data(EXPAND_ROLE)
-            if expanded is not None:
-                self._paint_arrow(painter, option.rect, bool(expanded))
-            if index.data(REFERENCE_ROLE):
-                size = max(option.rect.height() - 6, 8)
-                top = option.rect.top() + (option.rect.height() - size) // 2
-                app_theme.icon("reference").paint(painter, QRect(option.rect.left() + ARROW_WIDTH, top, size, size))
-
-    def _paint_changed_bytes(self, painter, option, index, changed) -> None:
-        """The row as usual, then the data byte by byte, the ones that differ from the reference on a highlight."""
-        options = QStyleOptionViewItem(option)
-        self.initStyleOption(options, index)
-        text, options.text = options.text, ""
-        style = options.widget.style() if options.widget is not None else QApplication.style()
-        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, options, painter, options.widget)
-        theme = app_theme.current_theme()
-        metrics = options.fontMetrics
-        rect = options.rect.adjusted(4, 0, -4, 0)
-        gap = metrics.horizontalAdvance(" ")
-        x = rect.left()
-        painter.save()
-        painter.setFont(options.font)
-        painter.setClipRect(options.rect)
-        # The row's own text colour (Tx, error and selected rows differ); a highlighted byte is read on the highlight.
-        selected = bool(options.state & QStyle.StateFlag.State_Selected)
-        row_text = options.palette.color(QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text)
-        changed = set(changed)
-        for number, token in enumerate(text.split(" ")):
-            width = metrics.horizontalAdvance(token)
-            painter.setPen(QColor(theme.text) if number in changed else row_text)
-            if number in changed:
-                painter.fillRect(QRect(x - 1, rect.top() + 1, width + 2, rect.height() - 2), QColor(theme.diff_bg))
-            painter.drawText(QRect(x, rect.top(), width + 2, rect.height()),
-                             int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), token)
-            x += width + gap
-        painter.restore()
-
-    def _paint_arrow(self, painter, rect, expanded: bool) -> None:
-        centre_x = rect.left() + ARROW_WIDTH / 2
-        centre_y = rect.center().y() + 0.5
-        if expanded:
-            points = ((-4, -2), (4, -2), (0, 3))
-        else:
-            points = ((-2, -4), (3, 0), (-2, 4))
-        polygon = QPolygonF([QPointF(centre_x + x, centre_y + y) for x, y in points])
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(app_theme.current_theme().chevron))
-        painter.drawPolygon(polygon)
-        painter.restore()
-
-    def _paint_signal_name(self, painter, option, index) -> None:
-        """Row background and selection as usual, then the name pushed right under its frame."""
-        options = QStyleOptionViewItem(option)
-        self.initStyleOption(options, index)
-        text, options.text = options.text, ""
-        style = options.widget.style() if options.widget is not None else QApplication.style()
-        style.drawControl(QStyle.ControlElement.CE_ItemViewItem, options, painter, options.widget)
-        rect = options.rect.adjusted(CHILD_INDENT + 4, 0, -4, 0)
-        theme = app_theme.current_theme()
-        selected = bool(options.state & QStyle.StateFlag.State_Selected)
-        painter.save()
-        painter.setPen(QColor(theme.text if selected else theme.muted_strong))
-        painter.setFont(options.font)
-        painter.drawText(rect, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter),
-                         options.fontMetrics.elidedText(text, Qt.TextElideMode.ElideRight, rect.width()))
-        painter.restore()
+    def nextCheckState(self) -> None:
+        self.setChecked(True)
 
 
 class TraceView(QTableView):
@@ -160,10 +106,19 @@ class TraceView(QTableView):
     selection_is_automatic = False
     # Ctrl+C: the window owns the clipboard and the status line.
     copy_requested = Signal()
+    # A double-click on a signal row, where ``activates_signals`` is set; elsewhere it toggles the frame.
+    signal_activated = Signal(QModelIndex)
+    activates_signals = False
     # Esc: drop the reference frame.
     reference_clear_requested = Signal()
     # The press that may turn into a drag of the selection (see mousePressEvent).
     _drag_press = None
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        # The records of the rows drawn lately, at most two screens of them (row_record builds one).
+        self._records: OrderedDict[int, RowRecord] = OrderedDict()
+        app_theme.manager.changed.connect(self._drop_records)
 
     def selected_rows(self) -> np.ndarray:
         """Table rows of the selection, sorted, without building an index per row."""
@@ -182,8 +137,179 @@ class TraceView(QTableView):
         previous = self.model()
         if previous is not None:
             previous.children_removing.disconnect(self._select_frame_before_removal)
+            for signal in self._change_signals(previous):
+                signal.disconnect(self._drop_records)
         super().setModel(model)
+        self._records.clear()
         model.children_removing.connect(self._select_frame_before_removal)
+        for signal in self._change_signals(model):
+            signal.connect(self._drop_records)
+
+    @staticmethod
+    def _change_signals(model) -> tuple:
+        """The signals after which a row may say something else."""
+        return (model.modelReset, model.layoutChanged, model.dataChanged, model.rowsInserted, model.rowsRemoved,
+                model.rowsMoved)
+
+    # -- painting ------------------------------------------------------------------
+
+    def _drop_records(self, *_args) -> None:
+        self._records.clear()
+        self.viewport().update()
+
+    def changeEvent(self, event) -> None:
+        if event.type() in (QEvent.Type.FontChange, QEvent.Type.StyleChange, QEvent.Type.PaletteChange):
+            self._records.clear()
+        super().changeEvent(event)
+
+    def _record(self, row: int) -> RowRecord:
+        record = self._records.get(row)
+        if record is None:
+            record = self._records[row] = self.model().row_record(row)
+            screen = self.viewport().height() // max(self.verticalHeader().defaultSectionSize(), 1) + 2
+            while len(self._records) > 2 * screen:
+                self._records.popitem(last=False)
+        else:
+            self._records.move_to_end(row)
+        return record
+
+    def paintEvent(self, event) -> None:
+        """Draw the rows on screen from their records: asking the model cell by cell, as QTableView does, took three
+        times as long. Selection, hit testing, keyboard and the header stay QTableView's."""
+        model = self.model()
+        if model is None or not model.rowCount():
+            return
+        area = event.rect()
+        first = self.rowAt(area.top())
+        if first < 0:
+            return
+        last = self.rowAt(area.bottom())
+        last = model.rowCount() - 1 if last < 0 else last
+        header = self.horizontalHeader()
+        columns = []  # (logical column, x, width)
+        for visual in range(header.count()):
+            column = header.logicalIndex(visual)
+            if not self.isColumnHidden(column):
+                columns.append((column, self.columnViewportPosition(column), self.columnWidth(column)))
+        columns = [(column, x, width) for column, x, width in columns if x <= area.right() and x + width > area.left()]
+        theme = app_theme.current_theme()
+        plain, muted = QColor(theme.text), QColor(theme.muted_strong)
+        selected_back, alternate = QColor(theme.accent_soft), QColor(theme.alternate)
+        font, mono = self.font(), model.mono_font()
+        metrics, mono_metrics = QFontMetrics(font), QFontMetrics(mono)
+        selection = self.selectionModel()
+        left, total = -self.horizontalOffset(), header.length()
+        alternating = self.alternatingRowColors()
+        painter = QPainter(self.viewport())
+        for row in range(first, last + 1):
+            top, height = self.rowViewportPosition(row), self.rowHeight(row)
+            record = self._record(row)
+            selected = selection.isRowSelected(row, QModelIndex())
+            back = selected_back if selected else record.background
+            if back is None and alternating and row & 1:
+                back = alternate
+            if back is not None:
+                painter.fillRect(left, top, total, height, back)
+            # One baseline for both fonts, so a mono number sits level with the names beside it.
+            baseline = top + (height + metrics.ascent() - metrics.descent()) // 2
+            color = plain if selected or record.color is None else record.color
+            for column, x, width in columns:
+                text = record.texts[column]
+                if column == NAME_COLUMN and record.signal:
+                    painter.setFont(font)
+                    painter.setPen(plain if selected else muted)
+                    room = width - CHILD_INDENT - 2 * CELL_MARGIN
+                    painter.drawText(x + CHILD_INDENT + CELL_MARGIN, baseline,
+                                     metrics.elidedText(text, Qt.TextElideMode.ElideRight, room))
+                elif text:
+                    fixed = column in record.mono
+                    painter.setFont(mono if fixed else font)
+                    painter.setPen(color)
+                    if column == DATA_COLUMN and record.changed:
+                        self._paint_changed_bytes(painter, record, x, top, width, height, baseline, mono_metrics
+                                                  if fixed else metrics, theme)
+                    else:
+                        self._paint_text(painter, column, text, x, width, baseline,
+                                         mono_metrics if fixed else metrics)
+                if column == 0:
+                    if record.expanded is not None:
+                        self._paint_arrow(painter, x, top, height, record.expanded, theme)
+                    if record.reference:
+                        size = max(height - 6, 8)
+                        app_theme.icon("reference").paint(
+                            painter, QRect(x + ARROW_WIDTH, top + (height - size) // 2, size, size))
+        current = self.currentIndex()
+        if self.hasFocus() and current.isValid() and first <= current.row() <= last:
+            painter.setPen(QColor(theme.accent))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRect(left, self.rowViewportPosition(current.row()), total - 1,
+                             self.rowHeight(current.row()) - 1)
+        painter.end()
+
+    def currentChanged(self, current, previous) -> None:
+        super().currentChanged(current, previous)
+        # Qt repaints the two current cells only; the focus frame runs round the whole row.
+        for index in (previous, current):
+            if index.isValid():
+                row = index.row()
+                self.viewport().update(0, self.rowViewportPosition(row), self.viewport().width(), self.rowHeight(row))
+
+    def focusInEvent(self, event) -> None:
+        super().focusInEvent(event)
+        self.viewport().update()
+
+    def focusOutEvent(self, event) -> None:
+        super().focusOutEvent(event)
+        self.viewport().update()
+
+    @staticmethod
+    def _paint_text(painter, column: int, text: str, x: int, width: int, baseline: int, metrics) -> None:
+        room = width - 2 * CELL_MARGIN
+        advance = metrics.horizontalAdvance(text)
+        alignment = column_alignment(column)
+        if advance > room:
+            text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, room)
+            left = x + CELL_MARGIN
+        elif alignment & int(Qt.AlignmentFlag.AlignRight):
+            left = x + width - CELL_MARGIN - advance
+        elif alignment & int(Qt.AlignmentFlag.AlignHCenter):
+            left = x + (width - advance) // 2
+        else:
+            left = x + CELL_MARGIN
+        painter.drawText(left, baseline, text)
+
+    @staticmethod
+    def _paint_changed_bytes(painter, record: RowRecord, x: int, top: int, width: int, height: int,
+                             baseline: int, metrics, theme) -> None:
+        """The data byte by byte, the ones that differ from the reference frame's on a highlight."""
+        gap = metrics.horizontalAdvance(" ")
+        position = x + CELL_MARGIN
+        pen = painter.pen()
+        painter.save()
+        painter.setClipRect(x, top, width, height)
+        changed = set(record.changed)
+        for number, token in enumerate(record.texts[DATA_COLUMN].split(" ")):
+            advance = metrics.horizontalAdvance(token)
+            if number in changed:
+                painter.fillRect(position - 1, top + 2, advance + 2, height - 4, QColor(theme.diff_bg))
+                painter.setPen(QColor(theme.text))  # a highlighted byte is read on the highlight
+            else:
+                painter.setPen(pen)
+            painter.drawText(position, baseline, token)
+            position += advance + gap
+        painter.restore()
+
+    @staticmethod
+    def _paint_arrow(painter, x: int, top: int, height: int, expanded: bool, theme) -> None:
+        centre_x, centre_y = x + ARROW_WIDTH / 2, top + height / 2
+        points = ((-4, -2), (4, -2), (0, 3)) if expanded else ((-2, -4), (3, 0), (-2, 4))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(theme.chevron))
+        painter.drawPolygon(QPolygonF([QPointF(centre_x + dx, centre_y + dy) for dx, dy in points]))
+        painter.restore()
+
 
     def _arrow_hit(self, event) -> bool:
         index = self.indexAt(event.position().toPoint())
@@ -247,7 +373,11 @@ class TraceView(QTableView):
         if not self._arrow_hit(event):  # a click on the arrow was a toggle already
             index = self.indexAt(event.position().toPoint())
             if index.isValid() and self.model().marker_at(index) is None:
-                self.model().toggle(self.model().locate(index)[0])
+                position, child = self.model().locate(index)
+                if child >= 0 and self.activates_signals:
+                    self.signal_activated.emit(index)
+                else:
+                    self.model().toggle(position)
         event.accept()
 
     def event(self, event) -> bool:
@@ -328,13 +458,11 @@ def build_trace_view(model) -> TraceView:
     trace.setWordWrap(False)
     trace.setShowGrid(False)
     trace.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-    trace.setItemDelegateForColumn(0, TraceDelegate(trace))
-    trace.setItemDelegateForColumn(NAME_COLUMN, TraceDelegate(trace))
-    trace.setItemDelegateForColumn(DATA_COLUMN, TraceDelegate(trace))
     vertical = trace.verticalHeader()
     vertical.hide()
     vertical.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)  # millions of rows: never measure them
-    vertical.setDefaultSectionSize(trace.fontMetrics().height() + 6)
+    vertical.setMinimumSectionSize(1)
+    vertical.setDefaultSectionSize(app_theme.row_height())
     header = trace.horizontalHeader()
     # The data column takes the width that is left; the Source column, when shown, sits after it.
     header.setStretchLastSection(False)
@@ -349,6 +477,9 @@ def build_trace_view(model) -> TraceView:
 def build_statistics_table() -> QTableWidget:
     table = QTableWidget(0, len(STATISTICS_COLUMNS))
     table.verticalHeader().hide()
+    compact_rows(table)
+    table.setProperty("textColumns", [1, 2])  # ID and Name
+    table.setProperty("monoColumns", [1])
     table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
     table.setSortingEnabled(True)
     table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -373,6 +504,7 @@ class ChannelStatisticsPanel(QWidget):
         layout.addLayout(top)
         self.table = QTableWidget(0, len(CHANNEL_STATISTICS_COLUMNS))
         self.table.verticalHeader().hide()
+        compact_rows(self.table)
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.table.setSortingEnabled(True)
         self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -395,26 +527,124 @@ def format_bitrate(bitrate) -> str:
     return f"{bitrate.nominal / 1000:g}{data} kbit/s"
 
 
-def fill_channel_statistics(table: QTableWidget, rows, tr) -> None:
+@dataclass
+class _Filled:
+    """What :func:`_fill_table` last wrote into a table, kept on the table itself."""
+
+    keys: list  # one per row of data, in the order given (the table may be sorted differently)
+    cells: list[list[QTableWidgetItem]]
+    shown: list[list[tuple]]  # (type, value, tooltip) of each cell
+    widest: list[int]  # per column, the widest text the column was sized for
+
+
+def _shown(value, tip: str = "") -> tuple:
+    if isinstance(value, float):
+        value = round(value, 3)
+    elif not isinstance(value, int):
+        value = "" if value is None else str(value)
+    return type(value), value, tip
+
+
+def _style_columns(table: QTableWidget) -> None:
+    """Numbers to the right in the mono font, text to the left; the headers follow their column."""
+    text, mono = table.property("textColumns") or [], table.property("monoColumns") or []
+    font = app_theme.mono_font()
+    right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+    for column in range(table.columnCount()):
+        number = column not in text
+        header = table.horizontalHeaderItem(column)
+        if header is not None and number:
+            header.setTextAlignment(right)
+        for row in range(table.rowCount()):
+            cell = table.item(row, column)
+            if number:
+                cell.setTextAlignment(right)
+            if number or column in mono:
+                cell.setFont(font)
+
+
+def _write(cell: QTableWidgetItem, shown: tuple) -> None:
+    kind, value, tip = shown
+    if kind is str:
+        cell.setText(value)
+    else:
+        cell.setData(Qt.ItemDataRole.DisplayRole, value)
+    cell.setToolTip(tip)
+
+
+def _fill_table(table: QTableWidget, keys: list, rows: list[list[tuple]]) -> None:
+    """Show ``rows`` (of :func:`_shown` values, one list per key). The same keys as last time keep their cells and only
+    the values that changed are written, so the sort, the selection and the scroll position stay; other keys build the
+    table anew and size its columns."""
+    filled: _Filled | None = getattr(table, "_filled", None)
+    table._filled = None  # a fill that fails half way is done over
+    if filled is not None and filled.keys == keys and table.rowCount() == len(keys):
+        _update_table(table, filled, rows)
+    else:
+        filled = _build_table(table, keys, rows)
+    table._filled = filled
+
+
+def _text_width(metrics: QFontMetrics, shown: tuple) -> int:
+    return metrics.horizontalAdvance(str(shown[1]))
+
+
+def _build_table(table: QTableWidget, keys: list, rows: list[list[tuple]]) -> _Filled:
     table.setSortingEnabled(False)
     table.setRowCount(len(rows))
-    for row, item in enumerate(rows):
+    cells = []
+    for row, values in enumerate(rows):
+        cells.append([])
+        for column, shown in enumerate(values):
+            cell = QTableWidgetItem()
+            _write(cell, shown)
+            table.setItem(row, column, cell)
+            cells[row].append(cell)
+    _style_columns(table)  # before the sort moves the rows
+    table.setSortingEnabled(True)
+    table.resizeColumnsToContents()
+    metrics = table.fontMetrics()
+    widest = [max((_text_width(metrics, values[column]) for values in rows), default=0)
+              for column in range(table.columnCount())]
+    return _Filled(keys, cells, rows, widest)
+
+
+def _update_table(table: QTableWidget, filled: _Filled, rows: list[list[tuple]]) -> None:
+    changed = [(row, column) for row, values in enumerate(rows) for column, shown in enumerate(values)
+               if shown != filled.shown[row][column]]
+    if not changed:
+        return
+    metrics = table.fontMetrics()
+    outgrown = set()  # columns where a new value is wider than any the column was sized for
+    table.setSortingEnabled(False)
+    for row, column in changed:
+        _write(filled.cells[row][column], rows[row][column])
+        width = _text_width(metrics, rows[row][column])
+        if width > filled.widest[column]:
+            filled.widest[column] = width
+            outgrown.add(column)
+    table.setSortingEnabled(True)  # sorts again by the header's column
+    for column in sorted(outgrown):
+        table.resizeColumnToContents(column)
+    filled.shown = rows
+
+
+def fill_channel_statistics(table: QTableWidget, rows, tr) -> None:
+    cells = []
+    for item in rows:
         values = (item.channel, item.frames, item.rate_avg, item.rate_max, item.error_frames, item.remote_frames,
                   item.fd_frames, item.brs_frames, item.first_s, item.last_s, format_bitrate(item.bitrate),
                   item.load_avg, item.load_max)
+        row = []
         for column, value in enumerate(values):
-            cell = QTableWidgetItem()
-            if isinstance(value, (int, float)):
-                cell.setData(Qt.ItemDataRole.DisplayRole, round(value, 3) if isinstance(value, float) else value)
-            else:
-                cell.setText("" if value is None else str(value))
+            tip = ""
             if column in LOAD_COLUMNS and value is None and item.note:
-                cell.setToolTip(tr(item.note) if item.note in CHANNEL_NOTES else item.note)
+                tip = tr(item.note) if item.note in CHANNEL_NOTES else item.note
             if column == 10 and item.bitrate is not None:
-                cell.setToolTip(item.bitrate.origin)
-            table.setItem(row, column, cell)
-    table.setSortingEnabled(True)
-    table.resizeColumnsToContents()
+                tip = item.bitrate.origin
+            row.append(_shown(value, tip))
+        cells.append(row)
+    _fill_table(table, [item.channel for item in rows], cells)
 
 
 def build_info_view() -> QPlainTextEdit:
@@ -426,20 +656,9 @@ def build_info_view() -> QPlainTextEdit:
 def fill_statistics(table: QTableWidget, stats) -> None:
     from can_toolbox.canlog.view import format_key
 
-    table.setSortingEnabled(False)
-    table.setRowCount(len(stats))
-    for row, item in enumerate(stats):
-        values = (item.channel, format_key(item.key), item.name, item.count, item.first_s,
-                  item.cycle_min_ms, item.cycle_avg_ms, item.cycle_max_ms)
-        for column, value in enumerate(values):
-            cell = QTableWidgetItem()
-            if isinstance(value, (int, float)):
-                cell.setData(Qt.ItemDataRole.DisplayRole, round(value, 3) if isinstance(value, float) else value)
-            else:
-                cell.setText("" if value is None else str(value))
-            table.setItem(row, column, cell)
-    table.setSortingEnabled(True)
-    table.resizeColumnsToContents()
+    rows = [[_shown(value) for value in (item.channel, format_key(item.key), item.name, item.count, item.first_s,
+                                         item.cycle_min_ms, item.cycle_avg_ms, item.cycle_max_ms)] for item in stats]
+    _fill_table(table, [(item.channel, item.key) for item in stats], rows)
 
 
 def wrap_filter_bar(bar: QWidget) -> QScrollArea:
@@ -455,11 +674,23 @@ def wrap_filter_bar(bar: QWidget) -> QScrollArea:
     return area
 
 
-class FilterBar(QWidget):
-    """The trace's one search field, its Filters menu and the display modes; owns no log state.
+class TokenCompleter(QCompleter):
+    """Completes the last term of a search; what was typed before it stays."""
 
-    The field holds either a frame query or a signal condition (`canlog.search` decides). With **Filter**
-    on, Enter applies it to the trace; with it off, Enter and ◀ ▶ step through the matches instead.
+    def splitPath(self, path: str) -> list[str]:
+        return [_LAST_TERM.search(path).group(0)]
+
+    def pathFromIndex(self, index) -> str:
+        field = self.widget()
+        before = _LAST_TERM.sub("", field.text()) if isinstance(field, QLineEdit) else ""
+        return before + super().pathFromIndex(index)
+
+
+class FilterBar(QWidget):
+    """The trace's one search field, its Show menu and the display modes; owns no log state.
+
+    The field holds either a frame query or a signal condition (`canlog.search` decides). In **Filter**
+    mode Enter applies it to the trace; in **Find** mode Enter and ◀ ▶ step through the matches instead.
     """
 
     filter_changed = Signal()
@@ -476,6 +707,7 @@ class FilterBar(QWidget):
         self._settings = settings
         self._last_query = None  # the last frame query that parsed, kept while a new regex is invalid
         self._condition_error: str | None = None
+        self._enabled = True
         self._applied = ""  # the text last submitted: what filters the trace, whatever is typed since
         self._channels: list[int] = []
         self._sources: list[tuple[int, str]] = []
@@ -487,23 +719,45 @@ class FilterBar(QWidget):
 
         self.kind_label = QLabel()
         self.kind_label.setObjectName("hintLabel")
-        self.search_input = QLineEdit()
-        self.search_input.setClearButtonEnabled(True)
-        self.search_input.setMinimumWidth(260)
-        self.regex_button = regex_toggle(binder)
+        # One find bar like a code editor's: Match case, Whole word and Regular expression inside the field.
+        self.search_input = FindField(binder, clearable=True)
+        self.search_input.setMinimumWidth(240)
+        self.search_input.setMaximumWidth(420)
+        self.regex_button = self.search_input.regex_button
+        self.case_button = self.search_input.match_case_button
+        self.word_button = self.search_input.whole_word_button
         if settings is not None:
             self.regex_button.setChecked(settings.value(TRACE_REGEX_KEY, False, type=bool))
-        self.filter_button = QPushButton()
+            self.case_button.setChecked(settings.value(TRACE_CASE_KEY, False, type=bool))
+            self.word_button.setChecked(settings.value(TRACE_WORD_KEY, False, type=bool))
+        self.filter_button = _ChoiceButton()
         self.filter_button.setObjectName("compactButton")
         self.filter_button.setCheckable(True)
         self.filter_button.setMinimumWidth(58)
         self.filter_button.setChecked(True if settings is None else settings.value(TRACE_FILTER_KEY, True, type=bool))
+        self.find_button = _ChoiceButton()
+        self.find_button.setObjectName("compactButton")
+        self.find_button.setCheckable(True)
+        self.find_button.setMinimumWidth(48)
+        self.find_button.setChecked(not self.filter_button.isChecked())
+        self._words = QStringListModel(self)
+        self.completer = TokenCompleter(self._words, self)
+        self.completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.search_input.setCompleter(self.completer)
+        self._history = QStringListModel(self)
+        self.history_completer = QCompleter(self._history, self)
+        self.history_completer.setCompletionMode(QCompleter.CompletionMode.UnfilteredPopupCompletion)
+        self.history_completer.setWidget(self.search_input)
+        self.history_completer.activated[str].connect(self.search_input.setText)
+        self._history.setStringList(self.history())
+        self.search_input.installEventFilter(self)
         self.find_prev_button = QPushButton("◀")
         self.find_next_button = QPushButton("▶")
         for button in (self.find_prev_button, self.find_next_button):
             button.setObjectName("compactButton")
             button.setFixedWidth(30)
         self.filters_button = QToolButton()
+        self.filters_button.setObjectName("filterMenuButton")
         self.filters_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.filters_menu = QMenu(self.filters_button)
         self.filters_button.setMenu(self.filters_menu)
@@ -530,9 +784,9 @@ class FilterBar(QWidget):
         layout.setContentsMargins(6, 3, 6, 3)
         layout.setSpacing(5)
         layout.addWidget(self.kind_label)
-        layout.addWidget(self.search_input, 1)
-        layout.addWidget(self.regex_button)
+        layout.addWidget(self.search_input, 100)  # grows to its maximum before the stretch takes the rest
         layout.addWidget(self.filter_button)
+        layout.addWidget(self.find_button)
         layout.addWidget(self.find_prev_button)
         layout.addWidget(self.find_next_button)
         layout.addSpacing(8)
@@ -543,17 +797,35 @@ class FilterBar(QWidget):
             binder.bind(widget.setToolTip, key)
             layout.addWidget(widget)
         layout.addWidget(self.follow_button)
+        layout.addStretch(1)
 
         self.search_input.returnPressed.connect(self._submit)
         self.search_input.textChanged.connect(self._text_changed)
         self.regex_button.toggled.connect(self._regex_toggled)
+        self.case_button.toggled.connect(partial(self._option_toggled, TRACE_CASE_KEY))
+        self.word_button.toggled.connect(partial(self._option_toggled, TRACE_WORD_KEY))
         self.filter_button.toggled.connect(self._filter_toggled)
+        self.find_button.toggled.connect(lambda on: self.filter_button.setChecked(not on))
         self.find_next_button.clicked.connect(partial(self.find_requested.emit, True))
         self.find_prev_button.clicked.connect(partial(self.find_requested.emit, False))
         self.mode_input.currentIndexChanged.connect(self.mode_changed)
         self.time_input.currentIndexChanged.connect(self.time_mode_changed)
         self.follow_button.toggled.connect(self.follow_toggled)
         self.update_language()
+        self._level_heights()
+
+    def _level_heights(self) -> None:
+        """One height for the whole bar: the search field's."""
+        height = self.search_input.sizeHint().height()
+        for widget in (self.filter_button, self.find_button, self.find_prev_button, self.find_next_button,
+                       self.filters_button, self.mode_input, self.time_input, self.follow_button):
+            widget.setFixedHeight(height)
+
+    def changeEvent(self, event) -> None:
+        super().changeEvent(event)
+        # The theme's style sheet changes the field's height after the bar was built.
+        if event.type() == QEvent.Type.StyleChange and hasattr(self, "follow_button"):
+            self._level_heights()
 
     # -- the search text -------------------------------------------------------------
 
@@ -592,7 +864,65 @@ class FilterBar(QWidget):
         self.search_input.setText(text)
         self._submit()
 
+    def set_query(self, text: str, keep_options: bool = False) -> None:
+        """Filter by the frame query ``text`` in one pass, leaving the saved toggle preferences alone.
+
+        The toggles are cleared (a query from a menu means what it says) unless ``keep_options``: refining the
+        applied text keeps Match case and Whole word, which are part of what that text means.
+        """
+        keep = (self.case_button.isChecked(), self.word_button.isChecked()) if keep_options else (False, False)
+        for widget, apply in ((self.search_input, lambda: self.search_input.setText(text)),
+                              (self.regex_button, lambda: self.regex_button.setChecked(False)),
+                              (self.case_button, lambda: self.case_button.setChecked(keep[0])),
+                              (self.word_button, lambda: self.word_button.setChecked(keep[1]))):
+            widget.blockSignals(True)
+            apply()
+            widget.blockSignals(False)
+        self._update_kind()
+        self._show_errors()
+        if self.filters_on():
+            self._submit()
+        else:
+            self._remember_search()
+            self.set_filter_mode()
+
+    def set_words(self, words) -> None:
+        """The names the search field suggests."""
+        words = list(words)
+        if words != self._words.stringList():
+            self._words.setStringList(words)
+
+    def history(self) -> list[str]:
+        """The last searches submitted, newest first."""
+        if self._settings is None:
+            return []
+        try:
+            stored = json.loads(self._settings.value(SEARCH_HISTORY_KEY, "[]", type=str))
+            return [str(text) for text in stored][:SEARCH_HISTORY_LIMIT]
+        except (ValueError, TypeError):
+            return []
+
+    def _remember_search(self) -> None:
+        text = self.search_input.text().strip()
+        if not text or self._settings is None:
+            return
+        recent = [text] + [other for other in self.history() if other != text]
+        self._settings.setValue(SEARCH_HISTORY_KEY, json.dumps(recent[:SEARCH_HISTORY_LIMIT]))
+        self._history.setStringList(recent[:SEARCH_HISTORY_LIMIT])
+
+    def eventFilter(self, watched, event) -> bool:
+        # The empty field offers the history: on Down, or a click.
+        if watched is self.search_input and not self.search_input.text() and self._history.rowCount() and (
+                event.type() == QEvent.Type.MouseButtonPress
+                or (event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Down)):
+            self.history_completer.complete()
+        return super().eventFilter(watched, event)
+
+    def set_filter_mode(self) -> None:
+        self.filter_button.setChecked(True)
+
     def _submit(self) -> None:
+        self._remember_search()
         if self.filters_on():
             self._emit_filters()
         else:
@@ -617,7 +947,16 @@ class FilterBar(QWidget):
         if self.filters_on() and self.search_input.text().strip():
             self._emit_filters()
 
+    def _option_toggled(self, key: str, checked: bool) -> None:
+        """Match case and Whole word: kept as a preference, and a filtering bar applies them at once."""
+        if self._settings is not None:
+            self._settings.setValue(key, checked)
+        if self.filters_on() and self.search_input.text().strip():
+            self._emit_filters()
+
     def _filter_toggled(self, checked: bool) -> None:
+        self.find_button.setChecked(not checked)
+        self._enable_steps()
         if self._settings is not None:
             self._settings.setValue(TRACE_FILTER_KEY, checked)
         if self.search_input.text().strip():
@@ -627,7 +966,7 @@ class FilterBar(QWidget):
         tr = self._binder.tr
         kind = self.kind()
         self.kind_label.setText({"frames": "ID", "condition": "ƒ"}.get(kind, ""))
-        tip = {"frames": "Searching frames by ID, range or name",
+        tip = {"frames": "Searching frames by ID, range, message or signal name",
                "condition": "Searching by a condition on signal values"}.get(kind)
         self.kind_label.setToolTip(tr(tip) if tip else "")
         self.kind_label.setVisible(kind != "none")
@@ -636,8 +975,10 @@ class FilterBar(QWidget):
         """Why the text is not a valid regular expression, or ``None`` (also with regex off)."""
         if not self.regex_button.isChecked():
             return None
+        text = self.search_input.text().strip()
         try:
-            re.compile(self.search_input.text().strip())
+            # What a search compiles: Whole word wraps the pattern, which a global flag such as (?i) cannot survive.
+            re.compile(rf"(?<!\w)(?:{text})(?!\w)" if self.word_button.isChecked() else text)
         except re.error as error:
             return str(error)
         return None
@@ -661,7 +1002,9 @@ class FilterBar(QWidget):
             self._last_query = FrameQuery()
         else:
             try:
-                self._last_query = FrameQuery.parse(text, regex=self.regex_button.isChecked())
+                self._last_query = FrameQuery.parse(text, regex=self.regex_button.isChecked(),
+                                                    match_case=self.case_button.isChecked(),
+                                                    whole_word=self.word_button.isChecked())
             except QueryError:
                 if self._last_query is None:
                     self._last_query = FrameQuery()
@@ -736,7 +1079,7 @@ class FilterBar(QWidget):
         self.errors_action.setChecked(self._errors)
         self.errors_action.toggled.connect(self.set_errors)
         changed = sum((self._channel != 0, self._source is not None, self._direction != "all", not self._errors))
-        self.filters_button.setText(tr("Filters") + (f" ({changed})" if changed else ""))
+        self.filters_button.setText(tr("Show") + (f" ({changed})" if changed else ""))
         self.filters_button.setProperty("active", bool(changed))
         self.filters_button.style().unpolish(self.filters_button)
         self.filters_button.style().polish(self.filters_button)
@@ -771,9 +1114,16 @@ class FilterBar(QWidget):
         return str(self.time_input.currentData())
 
     def set_controls_enabled(self, enabled: bool) -> None:
-        for widget in (self.search_input, self.regex_button, self.filter_button, self.filters_button,
-                       self.mode_input, self.time_input, self.find_prev_button, self.find_next_button):
+        for widget in (self.search_input, self.regex_button, self.filter_button, self.find_button,
+                       self.filters_button, self.mode_input, self.time_input):
             widget.setEnabled(enabled)
+        self._enabled = enabled
+        self._enable_steps()
+
+    def _enable_steps(self) -> None:
+        """◀ ▶ belong to Find."""
+        for button in (self.find_prev_button, self.find_next_button):
+            button.setEnabled(self._enabled and not self.filter_button.isChecked())
 
     def restore_display_modes(self, mode: str, time_mode: str) -> None:
         """The workspace's trace mode and time display, applied before the log is read."""
@@ -785,29 +1135,41 @@ class FilterBar(QWidget):
     def filter_regex(self) -> bool:
         return self.regex_button.isChecked()
 
+    def filter_case(self) -> bool:
+        return self.case_button.isChecked()
+
+    def filter_word(self) -> bool:
+        return self.word_button.isChecked()
+
     def set_reference_available(self, available: bool) -> None:
         """Δt to reference can be chosen only while there is a reference frame."""
         item = self.time_input.model().item(self.time_input.findData("reference"))
         if item is not None:
             item.setEnabled(available)
 
-    def restore_filters(self, text: str, channel: int, direction: str, errors: bool, regex: bool = False) -> None:
-        """Set the search and the Filters menu without filtering; ``regex`` is part of what the text means.
+    def restore_filters(self, text: str, channel: int, direction: str, errors: bool, regex: bool = False,
+                        match_case: bool = False, whole_word: bool = False) -> None:
+        """Set the search and the Filters menu without filtering; the toggles are part of what the text means.
 
-        The ``.*`` toggle is set without touching the saved preference, and the last good query is
+        The toggles are set without touching the saved preferences, and the last good query is
         dropped so an invalid restored pattern cannot show the previous session's filter.
         """
         # A workspace stores a search that was applied, so Filter is on again (the preference is kept).
-        widgets = (self.search_input, self.regex_button, self.filter_button)
+        widgets = (self.search_input, self.regex_button, self.case_button, self.word_button, self.filter_button,
+                   self.find_button)
         for widget in widgets:
             widget.blockSignals(True)
         try:
             self.regex_button.setChecked(regex)
+            self.case_button.setChecked(match_case)
+            self.word_button.setChecked(whole_word)
             self.filter_button.setChecked(True)
+            self.find_button.setChecked(False)
             self.search_input.setText(text)
         finally:
             for widget in widgets:
                 widget.blockSignals(False)
+        self._enable_steps()
         self._applied = text
         self._channel = int(channel)
         self._direction = direction if direction in ("all", "rx", "tx") else "all"
@@ -821,13 +1183,15 @@ class FilterBar(QWidget):
     def update_language(self) -> None:
         tr = self._binder.tr
         self.filter_button.setText(tr("Filter"))
-        self.filter_button.setToolTip(tr("On: the search filters the trace. Off: it steps through the matches."))
+        self.find_button.setText(tr("Find"))
+        self.find_button.setToolTip(tr("Enter and ◀ ▶ step through the matches; the trace keeps every frame."))
+        self.filter_button.setToolTip(tr("The search filters the trace."))
         self.mode_input.setItemText(0, tr("Chronological"))
         self.mode_input.setItemText(1, tr("Fixed position"))
         self.time_input.setItemText(0, tr("Relative"))
         self.time_input.setItemText(1, tr("Absolute"))
         self.time_input.setItemText(2, tr("Δt to reference"))
-        self.search_input.setPlaceholderText(tr("IDs, names or a signal condition: 100, 200-2FF, Engine, EngSpeed > 3000"))
+        self.search_input.setPlaceholderText(tr("IDs, message or signal names, or a condition: 100, 200-2FF, Engine, EngSpeed > 3000"))
         self.search_input.setAccessibleName(tr("Search"))
         self.follow_button.setText(tr("Follow"))
         self.follow_button.setToolTip(tr("Keep the newest frame in view while measuring"))
@@ -899,6 +1263,8 @@ class SignalBrowser(QWidget):
         self.channel_input.currentIndexChanged.connect(lambda _index: self._apply_filters())
         self.message_input.currentIndexChanged.connect(lambda _index: self._apply_filters())
         self.tree.signal_activated.connect(self.plot_requested)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._show_menu)
         self.add_button.clicked.connect(self.add_selected)
         self._fill_filter_choices()
 
@@ -960,6 +1326,26 @@ class SignalBrowser(QWidget):
 
     def update_language(self) -> None:
         self._fill_filter_choices()
+
+    def _show_menu(self, point) -> None:
+        tr = self._binder.tr
+        menu = QMenu(self)
+        names_action = menu.addAction(tr("Copy Name"))
+        names_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Copy))  # shown only: the tree takes the key
+        names_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        rows_action = menu.addAction(tr("Copy"))
+        selected = bool(self.tree.selectedItems())
+        names_action.setEnabled(selected)
+        rows_action.setEnabled(selected)
+        chosen = self._exec_menu(menu, self.tree.viewport().mapToGlobal(point))
+        if chosen is names_action:
+            self.tree.copy_names()
+        elif chosen is rows_action:
+            self.tree.copy_rows()
+
+    def _exec_menu(self, menu: QMenu, position):
+        """Run the context menu and return the chosen action; the tests replace this."""
+        return menu.exec(position)
 
     def selected_refs(self):
         return self.tree.selected_refs()

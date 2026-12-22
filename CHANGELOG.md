@@ -2,13 +2,175 @@
 
 Everything worth knowing about a new version, written for the people who use the tool.
 
-The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the
-project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Entries land
-under `## [Unreleased]` as they are merged; cutting a release moves them under a version
-heading with its date. See [Build and Release](docs/architecture.md#build-and-release)
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Version numbers
+follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) with one exception: a minor
+release may change a file format or remove an option, and its entry then says so; a new major
+version marks a redesign of the app. Entries land under `## [Unreleased]` as they are merged;
+cutting a release moves them under a version heading with its date. See [Build and Release](docs/architecture.md#build-and-release)
 for the procedure.
 
 ## [Unreleased]
+
+## [2.15.0] - 2026-12-18
+
+### Added
+
+- **A find bar for the trace.** The trace's search field has **Aa** (match case), **ab** (whole word) and **.\*** (regular
+  expression) inside it, like a code editor's, and a name now also matches the **signals** of a message: `EngSpeed`
+  filters or finds the frames of the message that carries it. Changing a button applies it at once; workspaces keep them.
+- **DBC Lookup.** **Tools → DBC Lookup…** opens a full-screen window that searches every message and signal of the DBC files in **DBC Files**, with no
+  log open, through a find bar like a code editor's: **Aa** (match case), **ab** (whole word) and **.\*** (regular
+  expression). It looks in names, IDs (hex and decimal), comments, units, value tables, nodes and attributes, highlights
+  what matched, and shows the details of the selected signal. Search all files or one; **Add to Graph** draws a signal
+  that is in the open log. A regular expression that would run for ever on a DBC is stopped with a message (a new
+  dependency, `regex`, limits its time).
+
+## [2.14.1] - 2026-12-17
+
+### Fixed
+
+- **Values after changing Graphics tab.** **Value**, **Min** and **Max** no longer stay empty for a signal added on
+  another tab, and every row of the signal list shows them, also in Ctrl+click plot mode and past the 20 drawn signals
+  (a long list now takes longer to decode; a running measurement still decodes only the drawn signals of a list past 20).
+
+## [2.14.0] - 2026-12-17
+
+### Added
+
+- **CSV signal definitions**, a **Message** column that picks which DBC message a CAN signal is decoded from, a
+  **Use a definitions file** switch, and a check that lists CAN signals and messages the DBCs do not have before
+  anything is exported. Example files explain their columns and rules in Excel (**Help** sheet), YAML and TXT.
+
+### Changed
+
+- **One signal-definitions file (breaking).** **Mapping config** and **Excel template** are one field that takes
+  Excel, CSV, YAML, JSON or TXT; **Export example…** writes a file from your DBCs. **Status Mapping** is now
+  **Value Map**, written `CAN=model`, and the constant key `value` is `constant`. Outputs apply Value Map, Formula and Constant like
+  inputs. Files written for earlier releases are refused: start again from **Export example…**. A
+  `signal_mapping.*` file beside the app is no longer read.
+- **MAT signals and Simulink Dataset need a DBC.** Use **MAT frames** for raw frames.
+- The 0 added to an input at t = 0, and the 0 of a signal without frames, are no longer changed by the Value Map
+  or Formula.
+- The definitions file is stored in the workspace.
+- A new application icon.
+- **Tidier menus.** Display, Line Width and Timestamp Decimals moved from **View** into **Settings…** (Display is
+  also in the trace's right-click menu, and all three in the command search). **Add Logs…** and **Add Folder…** are in
+  **File**; **View** groups Find and the marker actions into submenus; **Signal Browser** is ticked like the other
+  panels.
+- **A simpler Files not found window.** **Skip** now removes the logs you did not locate from the workspace, so
+  there is no separate Remove step; a DBC left out stays listed as missing.
+
+### Fixed
+
+- **Working without a log.** A workspace whose logs are gone, or a session with no log yet, keeps the signal list
+  and Log Info usable and can be saved.
+
+## [2.13.1] - 2026-12-16
+
+### Fixed
+
+- **The signal list takes more than 20 signals.** A Graphics tab still draws 20: the ones past that are listed unticked, and the status bar says so.
+
+## [2.13.0] - 2026-12-16
+
+### Changed
+
+- **A calmer, minimal look** in light and dark: one background for menus, tabs and panel titles, fewer lines, compact rows, numbers aligned to the right, and one fixed-width font for the trace and the number columns.
+- **The icon toolbar and the Start button are gone.** Open Log, Add DBC, Signal Browser and Export are in the menus (File, View, Tools); Start and Stop Measurement are in Measurement (F9, Esc).
+- **The trace draws about five times faster.**
+- **The signal list keeps names and values readable**: the name takes the free width; in a narrow list Min and Max are hidden before the name is shortened, and a number is never cut. A name column width you drag still wins.
+- **A low graph lane writes its signal name beside its axis** instead of cut off; lane lines and grid are quieter.
+- **A narrow graph** keeps the cursor times beside its buttons, with the buttons that do not fit behind »; the button to them is easy to see.
+- **Line Width and Timestamp Decimals moved to the View menu** and apply at once; Settings no longer lists them. Timestamps show **3 decimals** by default (was 6), and the cursor times beside the graph follow the same choice.
+- **Cursor and 2 Cursors replace Cursor 1 and Cursor 2.** They exclude each other: turning one on shows its lines and turns the other off, turning the lit one off leaves no cursor (Ctrl+. and Ctrl+, do the same). Cursor 2 alone no longer exists.
+- **Copy and Save Image add the cursor times**: with Cursor on the picture says t1, with 2 Cursors t1, t2 and Δt, with the Timestamp Decimals you chose. With no cursor the picture is as before.
+- **The main window is the Trace and Graphics.** Logs, DBC Files, Markers, Statistics, Log Info and the Signal Browser open from the **View** menu as windows of their own (drag one into the main window to dock it). The Trace is docked on the left of the main window; drag it out to get a window. Saved window layouts reset once.
+- **Log Info opens after every load** as a small window in the middle of the main window that never takes the focus; close it with its x and open it again from **View → Log Info**.
+- **A search field in the middle of the menu bar** opens the command list right under it (click it, or press Ctrl+K), instead of a popup over the window. The **Detail View** is now a button at the end of the Trace's filter row, and its panel opens inside the Trace.
+- **Add to Graph on a message adds all its signals.**
+- **A load shows its real progress**: the bar follows the file from its first block (small logs moved only at the very end before) and then sorting and the DBCs; work that cannot say how far it is shows a busy bar.
+- **New Graphics left the View menu**: the + after the last Graphics tab is always on screen, and Ctrl+T still works.
+- **One Export in the Tools menu**: Export Selection left the menu; right-click the selected frames in the trace → **Export Selection…** opens the same Export window for them.
+- **Panels open in the middle of the main window**, whether from the View menu or floated with their button.
+- **Moving a signal in the list no longer folds every group**, and a group you closed stays closed when the list changes.
+- **Mean and Std round to a setting**: **Settings → Graph → Mean and Std decimals** (0 to 9, 3 by default; they showed six significant digits before).
+- **The User Guide has pictures** (English and Vietnamese) and is shorter: tables and short steps in place of long paragraphs, and every changed screen described.
+- **A compact About window** with the app icon, the version and links, and a line with the Python, Qt and Windows versions you can copy into a bug report.
+- **Hovering a marker shows the signal values at its time**: on the flag, a tooltip with every plotted signal; resting on its line inside a lane, a label with the marker's name and that lane's values, as a cursor does.
+- **The cursor times stay on one line and stay put**: t1, t2 and Δt no longer wrap or change the row while a cursor moves, so dragging t1 is smooth.
+- **The online measurement stays responsive with many signals and messages.** Redrawing the graph and the Statistics tables costs much less, and when a screen is slow to draw, the display updates less often instead of lagging behind clicks. No frame is lost.
+
+### Added
+
+- **Command palette** (Ctrl+K, or the search field in the menu bar): type a few words to run a command, open a recent log or plot a signal.
+- **A freeze of the window is recorded** in `%LOCALAPPDATA%\CAN Toolbox\ui-stalls.log` (code locations only, no log or signal names).
+
+## [2.12.0] - 2026-12-12
+
+### Changed
+
+- **The trace opens in its own window** (**View → Trace** shows or hides it), so the graph keeps the whole height of the main window. Panels dock only left, right or floating; Statistics, Log Info and Markers sit right of the graph. The saved window layout resets once.
+- **The graph fits the window without a scroll bar.** A Graphics tab holds up to 20 signals; more are not added, and a workspace with more than 20 on a tab opens the first 20. Low plots show fewer Y axis numbers so they never overlap.
+
+### Added
+
+- **Cursor value label.** Rest the mouse on cursor 1 or cursor 2 in a plot and a label beside the cursor shows the plot's signal and its value at that cursor. It replaces the value tooltip that followed the mouse.
+- **Copy signal names.** Ctrl+C or right-click → **Copy Name** in the Signal Browser and in the signal list beside the graph copies the selected names, one per line; **Copy** copies the rows, tab-separated.
+- **CANedge and CANsub CSV.** The raw CAN CSV of the CSS Electronics CANedge (mdf2csv) and CANsub opens like any log, channels are numbered as in an MF4 of the same recording (BusChannel 0 is channel 1).
+
+### Fixed
+
+- A workspace whose logs could not be merged, or whose opening was cancelled, is no longer overwritten when you save: it is detached from its file, a message says so, and Save asks for a new name. A workspace is also only marked as saved once everything in it is restored.
+- Opening a second workspace no longer carries over the first one's signals and markers.
+- Frames per second and bus load of short or sparse channels are correct (three frames 0.25 ms apart no longer show a load above 100 %), and the maximum is never below the average.
+- The same log opened or added under two spellings of its path (another case, forward slashes) is one log instead of two merged copies, and a saved workspace no longer lists it twice.
+- Pinned events and the reference are kept when a missing log is located by a path typed or chosen in another spelling.
+- The Statistics tables are empty once every log is closed, even if a count was still running.
+- A workspace file with a damaged version shows an error instead of failing to open.
+- A signal condition that failed to evaluate stays marked and reported while you change other filters.
+- Closing the window right after a task has finished no longer asks whether to quit.
+- Opening a log again and then adding another, or closing a log while another one loads, no longer shows one log's frames under the other's name; a log closed while it was being reloaded or re-timed no longer comes back.
+- **Simulink Dataset export** can be cancelled while MATLAB runs, and a MATLAB that hangs (a license dialog, a path problem) is stopped after 30 minutes with a clear message; MATLAB and the processes it started are closed.
+
+### Changed
+
+- Maintainers can check the vendored DBC comparison files against a dbc-compare-tool checkout with `scripts/check_vendored.py`.
+- Workspace and log-source handling (open, add, merge, locate) moved out of the log viewer window into their own modules; behaviour is unchanged.
+- The BLF to MAT converter loads its numeric packages like the rest of the engines, and mapping formulas are checked without loading it; conversion results are unchanged.
+- Adding, removing, assigning or locating a **DBC file** no longer freezes the window while a large DBC is read: it loads in the background, and the newest change wins when several follow each other. A DBC file is parsed once while it is unchanged, so reopening logs and workspaces, rebuilding the merged view and the Dataset export reuse it.
+
+## [2.11.0] - 2026-12-04
+
+### Added
+
+- **DBC compare, Ignore Routed Messages** (folder mode): hides the copy of a message that a gateway ECU receives in one DBC and sends again in another DBC of the folder, so a routed change is reported once. **Routing Pairs…** joins the node names one ECU has on each bus (e.g. `IVC_P` on PCAN with `IVC_D` on DiagCAN). Summary lists the pairs, the number of hidden routed messages and every routed copy found.
+
+### Fixed
+
+- **DBC compare, ECU Focus search** filters by node name. Letters of the `OLD`/`NEW` tags no longer match every row, and Enter in the search box no longer saves and closes the dialog.
+
+### Changed
+
+- Reopening **ECU Focus** or **ECU Pairing…** is faster: only DBC files whose content changed are read again.
+
+## [2.10.0] - 2026-12-04
+
+### Added
+
+- **Trace search:** `!` terms hide what they match; name suggestions and the last ten searches; **Show only this message** / **Hide this message**; a status bar link for IDs without a DBC.
+- **Open folder** link in the status bar after an export.
+- **Main toolbar:** Open Log, Add DBC, Add Signals, Export and Start/Stop.
+- The empty graph shows one button for the next step: **Open Log…**, **Add DBC…**, then **Add Signals…**.
+- Plot one signal by double-clicking its row in the trace (or **Plot this signal**).
+- **File → Recent Workspaces**, and **File → Add DBC…**.
+
+### Changed
+
+- **Export asks before replacing files.** With two or more of MAT frames, MAT signals and Simulink Dataset ticked, each file name gets `_frames`, `_signals` or `_dataset`, so none overwrites another. See `docs/migration-2.10.md`.
+- **Tidier window.** The signal list starts narrower and hides the **y** column, sample dots show only when they stay apart, the axis shows the unit under the name, trace rows are shorter with headers aligned to their values, the search bar is compact, and a tabbed panel shows its name once (on its tab; drag the tab to float it). Column widths of the signal list reset once.
+- **New panel layout:** Logs and DBC Files in a left column; Statistics, Log Info and Markers in one tab group right of the trace, no longer floating. Narrow windows fold the side panels. A saved layout resets once.
+- The search's **Filter** toggle is now a **Filter** / **Find** choice, and the **Filters** menu is called **Show**.
+- **Clear Graph** moved from the graph toolbar to the plot's right-click menu.
 
 ## [2.9.0] - 2026-12-01
 

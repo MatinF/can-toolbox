@@ -7,6 +7,7 @@ from collections.abc import Callable
 
 from PySide6.QtCore import (
     QAbstractItemModel,
+    QEvent,
     QItemSelection,
     QItemSelectionModel,
     QMimeData,
@@ -15,9 +16,10 @@ from PySide6.QtCore import (
     Qt,
     Signal,
 )
-from PySide6.QtGui import QBrush, QColor, QFont
+from PySide6.QtGui import QBrush, QColor, QFont, QFontMetrics, QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QApplication,
     QDialog,
     QHeaderView,
     QInputDialog,
@@ -33,17 +35,28 @@ from can_toolbox.ui import theme as app_theme
 from can_toolbox.ui.graphics import MESSAGE_MIME, messages_from_mime, refs_from_mime, refs_to_mime
 from can_toolbox.ui.logview.dialogs import YRangeDialog
 from can_toolbox.ui.logview.signal_set import Entry, Group, SignalSet
+from can_toolbox.ui.settings_dialog import stat_digits
 from can_toolbox.ui.widgets import TextBinder
 
 COLUMNS = ("Signal", "Value", "y", "Value2", "Min", "Max", "Delta", "Mean", "Std")
 CURSOR2_COLUMN = 3
 DELTA_COLUMN = 6
-# Statistics of the measured range; off until the header menu turns them on.
-OPTIONAL_COLUMNS = (7, 8)
+# Off until the header menu turns them on: y (it mostly repeats Value) and the measured range's statistics.
+OPTIONAL_COLUMNS = (2, 7, 8)
 # The column set grew in 2.5; a layout saved for an older one cannot be restored.
-HEADER_KEY = "graph/signal_header_v3"
-LEGACY_HEADER_KEYS = ("graph/signal_header", "graph/signal_header_v2")
+HEADER_KEY = "graph/signal_header_v4"
+LEGACY_HEADER_KEYS = ("graph/signal_header", "graph/signal_header_v2", "graph/signal_header_v3")
 NAME_WIDTH = 200
+# Set when the user drags the name column: that width wins over the automatic one.
+USER_WIDTH_KEY = "graph/signal_name_user"
+# The columns that give way, hidden in this order (each step at once) while the panel cannot show their numbers
+# whole and keep the name readable. The values at the cursors are not here: they stay however narrow the panel is.
+GIVE_WAY = ((4, 5), (8,), (7,), (2,), (DELTA_COLUMN,))
+# The name keeps room for this many characters before a column gives way, and never less than NAME_HARD pixels.
+NAME_CHARS = 12
+NAME_HARD = 64
+CHECK_WIDTH = 24
+CELL_MARGIN = 12
 MIME = "application/x-can-toolbox-signal"
 GROUP_MIME = "application/x-can-toolbox-group"
 EMPTY_VALUES = ("",) * 8
@@ -132,6 +145,7 @@ class SignalTreeModel(QAbstractItemModel):
         # The tooltip of each entry with a series: the channel drawn and the other channels of its message.
         self.labels: dict[int, str] = {}
         self._theme = app_theme.current_theme()
+        self.mono = app_theme.mono_font()
         # Translates a tooltip; the panel hands in its binder's.
         self.translate = lambda key, **_parameters: key
 
@@ -184,6 +198,8 @@ class SignalTreeModel(QAbstractItemModel):
     def headerData(self, section: int, orientation, role=Qt.ItemDataRole.DisplayRole):
         if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.DisplayRole:
             return self.headers[section]
+        if orientation == Qt.Orientation.Horizontal and role == Qt.ItemDataRole.TextAlignmentRole and section:
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         return None
 
     def data(self, index: QModelIndex, role=Qt.ItemDataRole.DisplayRole):
@@ -224,7 +240,14 @@ class SignalTreeModel(QAbstractItemModel):
         if role == Qt.ItemDataRole.ToolTipRole:
             if id(item) in self.missing:
                 return f"{item.ref.label} — not in this log"
-            return self.labels.get(id(item), item.ref.label)
+            label = self.labels.get(id(item), item.ref.label)
+            value = self.values.get(id(item), EMPTY_VALUES)[column - 1] if column else ""
+            # A narrow panel cuts the value: the whole one is here.
+            return f"{item.ref.signal}: {value}\n{label}" if value else label
+        if role == Qt.ItemDataRole.TextAlignmentRole and column:
+            return int(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+        if role == Qt.ItemDataRole.FontRole and column:
+            return self.mono
         if role == Qt.ItemDataRole.UserRole:
             return item.ref
         return None
@@ -339,11 +362,12 @@ class SignalTreeModel(QAbstractItemModel):
             position = max(0, position - len(self.signals.groups))
         self.beginResetModel()
         try:
-            if known:
-                self.signals.move(known, group, position)
-            for ref in refs:
-                if self.signals.entry_for(ref) is None:
-                    self.signals.add(ref, group)
+            with self.signals.batch():
+                if known:
+                    self.signals.move(known, group, position)
+                for ref in refs:
+                    if self.signals.entry_for(ref) is None:
+                        self.signals.add(ref, group)
         finally:
             self.endResetModel()
         return True
@@ -383,14 +407,21 @@ class SignalPanel(QWidget):
         self.view.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.view.customContextMenuRequested.connect(self._show_menu)
         self.view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        # Ctrl+C copies the selected names; the view's own copy would take only the current cell.
+        self.view.installEventFilter(self)
 
         header = self.view.header()
-        # Values take what they need; the name column is the one the user drags.
-        header.setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        # The panel sizes the value columns itself (_fit_columns); the name column is the one the user drags.
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Fixed)
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
         header.setStretchLastSection(False)
-        header.setMinimumSectionSize(48)
+        header.setMinimumSectionSize(CHECK_WIDTH)
         header.resizeSection(0, NAME_WIDTH)
+        self._fitting = False  # true while the panel itself resizes a column
+        self._user_width = False
+        self._widest: dict[int, tuple[int, int]] = {}  # per value column, so live values do not make the name jump
+        self._squeezed: set[int] = set()  # hidden for lack of room only: still part of the user's choice
+        self._saving = False  # true while those are shown again for the header to be saved
         for column in OPTIONAL_COLUMNS:
             self.view.setColumnHidden(column, True)
         self.setMinimumWidth(260)
@@ -402,11 +433,18 @@ class SignalPanel(QWidget):
         layout.addWidget(self.view)
 
         signals.changed.connect(self._rebuild)
+        # A model reset collapses every group in the view: whoever resets (a drop does, inside its own reset) gets
+        # the groups back as the user left them, and what the user opens or closes is remembered in the group.
+        self._restoring = False
+        self.model.modelReset.connect(self._restore_expansion)
+        self.view.expanded.connect(lambda index: self._expanded_by_user(index, True))
+        self.view.collapsed.connect(lambda index: self._expanded_by_user(index, False))
         self.view.selectionModel().selectionChanged.connect(self._selection_changed)
         app_theme.manager.changed.connect(self.model.apply_theme)
         self.update_language()
         self._restore_header()
         self._apply_measure_columns()
+        self.view.viewport().installEventFilter(self)
 
     # -- state ---------------------------------------------------------------------
 
@@ -435,14 +473,28 @@ class SignalPanel(QWidget):
         self.set_cursors(*cursors, measuring)
 
     def set_range(self, low: float, high: float) -> None:
+        if (low, high) == self._range:  # already worked out for this range (set_view_state)
+            return
         self._range = (low, high)
         self.refresh_values()
 
+    def _restore_expansion(self) -> None:
+        self._restoring = True
+        try:
+            for row, group in enumerate(self.signals.groups):
+                self.view.setExpanded(self.model.index(row, 0), group.expanded)
+        finally:
+            self._restoring = False
+
+    def _expanded_by_user(self, index, expanded: bool) -> None:
+        owner = index.internalPointer() if index.isValid() else None
+        if not self._restoring and isinstance(owner, Group):
+            owner.expanded = expanded
+
     def _rebuild(self) -> None:
+        self._widest.clear()
         self.model.beginResetModel()
-        self.model.endResetModel()
-        for row, group in enumerate(self.signals.groups):
-            self.view.setExpanded(self.model.index(row, 0), group.expanded)
+        self.model.endResetModel()  # modelReset puts the groups back open or closed
         # Resetting the model clears the view's selection without saying so, which
         # would make the next Ctrl+click start from nothing. Put it back silently.
         chosen = self.signals.selection()
@@ -479,6 +531,7 @@ class SignalPanel(QWidget):
                     delta = f"{stop - start:.6g}"
             extrema = series.extrema(low, high) if high > low else None
             statistics = series.mean_std(low, high) if high > low else None
+            digits = stat_digits(self._settings)
             values[id(entry)] = (
                 series.text_at(first),
                 # y is the plain number behind Value, which may read as a named value.
@@ -487,18 +540,88 @@ class SignalPanel(QWidget):
                 f"{extrema[0]:.6g}" if extrema else "",
                 f"{extrema[1]:.6g}" if extrema else "",
                 delta,
-                f"{statistics[0]:.6g}" if statistics else "",
-                f"{statistics[1]:.6g}" if statistics else "",
+                f"{statistics[0]:.{digits}f}" if statistics else "",
+                f"{statistics[1]:.{digits}f}" if statistics else "",
             )
         self.model.values = values
         self.model.missing = missing
         self.model.labels = labels
         self.model.refresh()
+        self._fit_columns()
+
+    # -- column widths -------------------------------------------------------------
+
+    def _natural_width(self, column: int, metrics: QFontMetrics, limit: int) -> int:
+        """Wide enough for every number; a named value may be cut at ``limit`` so it does not push the name out."""
+        texts = [row[column - 1] for row in self.model.values.values()]
+        numbers = max((metrics.horizontalAdvance(text) for text in texts if text[:1] in tuple("-+0123456789")),
+                      default=0)
+        widest = max((metrics.horizontalAdvance(text) for text in texts), default=0)
+        seen_numbers, seen_widest = self._widest.get(column, (0, 0))
+        numbers, widest = max(numbers, seen_numbers), max(widest, seen_widest)
+        self._widest[column] = numbers, widest
+        # Qt's sectionSizeHint is 0 for a hidden section: a squeezed column would look narrow enough to come back.
+        header = self.view.header().sectionSizeFromContents(column).width()
+        return max(numbers + CELL_MARGIN, min(widest + CELL_MARGIN, limit), header)
+
+    def _chosen(self, column: int) -> bool:
+        """The column is part of the user's choice, whether or not there is room for it right now."""
+        return column in self._squeezed or not self.view.isColumnHidden(column)
+
+    def _fit_columns(self) -> None:
+        """Give the value columns what they need and the name the rest. When that leaves the name too little, whole
+        columns give way (never a cut number) until it fits again; a name width the user dragged stays."""
+        total = self.view.viewport().width()
+        if not self.view.isVisible() or total <= 0 or self._saving:
+            return
+        metrics = QFontMetrics(self.model.mono)
+        columns = [column for column in range(1, len(COLUMNS)) if self._chosen(column)]
+        widths = {column: self._natural_width(column, metrics, total // 3) for column in columns}
+        if self._user_width:
+            keep = self.view.header().sectionSize(0)
+        else:
+            text = QFontMetrics(self.view.font()).horizontalAdvance("n") * NAME_CHARS
+            keep = self.view.indentation() + CHECK_WIDTH + text + CELL_MARGIN
+        squeezed: set[int] = set()
+        for step in GIVE_WAY:
+            if keep + sum(width for column, width in widths.items() if column not in squeezed) <= total:
+                break
+            squeezed.update(column for column in step if column in widths)
+        for column in squeezed:
+            del widths[column]
+        if not self._user_width:
+            widths[0] = max(total - sum(widths.values()), NAME_HARD)
+        self._squeeze(squeezed)
+        self._resize_sections(widths)
+
+    def _squeeze(self, columns: set[int]) -> None:
+        """Hide ``columns`` for lack of room and bring back the ones that were hidden for it before."""
+        fitting, self._fitting = self._fitting, True
+        try:
+            for column in self._squeezed - columns:
+                self.view.setColumnHidden(column, False)
+            for column in columns:
+                self.view.setColumnHidden(column, True)
+            self._squeezed = set(columns)
+        finally:
+            self._fitting = fitting
+
+    def _resize_sections(self, widths: dict[int, int]) -> None:
+        header = self.view.header()
+        self._fitting = True
+        try:
+            for column, width in widths.items():
+                if header.sectionSize(column) != width:
+                    header.resizeSection(column, width)
+        finally:
+            self._fitting = False
 
     def _apply_measure_columns(self) -> None:
         """Value2 and Delta only mean something while measuring."""
         for column in (CURSOR2_COLUMN, DELTA_COLUMN):
+            self._squeezed.discard(column)
             self.view.setColumnHidden(column, not self._measuring)
+        self._fit_columns()
 
     def update_language(self) -> None:
         self.model.headers = [self._binder.tr(column) for column in COLUMNS]
@@ -513,6 +636,52 @@ class SignalPanel(QWidget):
     def selected_groups(self) -> list[Group]:
         items = [self.model.item(index) for index in self.view.selectedIndexes() if index.column() == 0]
         return [item for item in items if isinstance(item, Group)]
+
+    def _selected_in_order(self) -> list[Entry | Group]:
+        """The selected rows as the list shows them: each group, then its signals, then the loose signals."""
+        chosen = {id(self.model.item(index)) for index in self.view.selectedIndexes() if index.column() == 0}
+        rows: list[Entry | Group] = []
+        for group in self.signals.groups:
+            rows.extend(item for item in (group, *group.entries) if id(item) in chosen)
+        rows.extend(entry for entry in self.signals.root if id(entry) in chosen)
+        return rows
+
+    def selected_names(self) -> list[str]:
+        """The names of the selected rows: a signal's name, a group's name."""
+        return [item.name if isinstance(item, Group) else item.ref.signal for item in self._selected_in_order()]
+
+    def selected_rows(self) -> list[list[str]]:
+        """The visible columns of every selected row as shown, in the order the header shows them."""
+        header = self.view.header()
+        columns = [header.logicalIndex(visual) for visual in range(header.count())]
+        columns = [column for column in columns if self._chosen(column)]
+        rows = []
+        for item in self._selected_in_order():
+            index = self.model.index_of(item)
+            rows.append([str(self.model.data(index.siblingAtColumn(column)) or "") for column in columns])
+        return rows
+
+    def copy_names(self) -> None:
+        """The selected names to the clipboard, one per line; nothing selected leaves the clipboard alone."""
+        names = self.selected_names()
+        if names:
+            QApplication.clipboard().setText("\n".join(names))
+
+    def copy_rows(self) -> None:
+        """The selected rows to the clipboard, tab-separated, one per line (pastes into a spreadsheet)."""
+        rows = self.selected_rows()
+        if rows:
+            QApplication.clipboard().setText("\n".join("\t".join(row) for row in rows))
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.view.viewport() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show):
+            self._widest.clear()
+            self._fit_columns()
+        if watched is self.view and event.type() == QEvent.Type.KeyPress \
+                and event.matches(QKeySequence.StandardKey.Copy):
+            self.copy_names()
+            return True
+        return super().eventFilter(watched, event)
 
     def current_group(self) -> Group | None:
         """Where Add Signals… puts what it adds."""
@@ -569,11 +738,13 @@ class SignalPanel(QWidget):
         for column in range(1, len(COLUMNS)):
             action = menu.addAction(self.model.headers[column])
             action.setCheckable(True)
-            action.setChecked(not self.view.isColumnHidden(column))
+            action.setChecked(self._chosen(column))
             action.setData(column)
         chosen = menu.exec(self.view.header().mapToGlobal(point))
         if chosen is not None:
+            self._squeezed.discard(int(chosen.data()))
             self.view.setColumnHidden(int(chosen.data()), not chosen.isChecked())
+            self._fit_columns()
             self._save_header()
 
     def _show_menu(self, point) -> None:
@@ -581,6 +752,13 @@ class SignalPanel(QWidget):
         entries = self.selected_entries()
         groups = self.selected_groups()
         menu = QMenu(self)
+        copy_names_action = menu.addAction(tr("Copy Name"))
+        copy_names_action.setShortcut(QKeySequence(QKeySequence.StandardKey.Copy))  # shown only: the view takes it
+        copy_names_action.setShortcutContext(Qt.ShortcutContext.WidgetShortcut)
+        copy_rows_action = menu.addAction(tr("Copy"))
+        for action in (copy_names_action, copy_rows_action):
+            action.setEnabled(bool(entries or groups))
+        menu.addSeparator()
         add_action = menu.addAction(tr("Add Signals…"))
         new_group_action = menu.addAction(tr("New Group"))
         rename_action = menu.addAction(tr("Rename"))
@@ -635,7 +813,11 @@ class SignalPanel(QWidget):
         chosen = self._exec_menu(menu, self.view.viewport().mapToGlobal(point))
         if chosen is None:
             return
-        if chosen is add_action:
+        if chosen is copy_names_action:
+            self.copy_names()
+        elif chosen is copy_rows_action:
+            self.copy_rows()
+        elif chosen is add_action:
             self.add_requested.emit()
         elif chosen is new_group_action:
             self._new_group(entries)
@@ -717,8 +899,29 @@ class SignalPanel(QWidget):
         state = self._settings.value(HEADER_KEY)
         if state:
             self.view.header().restoreState(state)
-        self.view.header().sectionResized.connect(lambda *_args: self._save_header())
+        # A layout saved before the panel fitted its columns: a name width other than the default was dragged.
+        dragged = bool(state) and self.view.header().sectionSize(0) != NAME_WIDTH
+        self._user_width = self._settings.value(USER_WIDTH_KEY, dragged, type=bool)
+        self.view.header().setSectionResizeMode(QHeaderView.ResizeMode.Fixed)  # restoreState brings the old modes back
+        self.view.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
+        self.view.header().sectionResized.connect(self._section_resized)
         self.view.header().sectionMoved.connect(lambda *_args: self._save_header())
 
+    def _section_resized(self, column: int, _old: int, _new: int) -> None:
+        if self._fitting:
+            return
+        if column == 0:
+            self._user_width = True
+        self._save_header()
+
     def _save_header(self) -> None:
-        self._settings.setValue(HEADER_KEY, self.view.header().saveState())
+        # Saved with the columns that only gave way for lack of room shown: the choice is the user's.
+        # Showing them can bring a scroll bar in, and the resize that follows must not hide them mid-save.
+        squeezed, self._saving = set(self._squeezed), True
+        try:
+            self._squeeze(set())
+            self._settings.setValue(HEADER_KEY, self.view.header().saveState())
+            self._squeeze(squeezed)
+        finally:
+            self._saving = False
+        self._settings.setValue(USER_WIDTH_KEY, self._user_width)

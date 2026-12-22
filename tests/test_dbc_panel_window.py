@@ -84,12 +84,12 @@ def _second_dbc(log_files, tmp_path, name="other.dbc"):  # noqa: F811
 
 
 def test_the_panel_starts_hidden_and_the_menus_open_it(window):  # noqa: F811
-    assert window.dbc_dock.isHidden()
+    assert window.dbc_dock.isHidden() and window.dbc_dock.isFloating()
     titles = [action.text() for action in window.view_menu.actions() if action.text()]
     assert titles[titles.index("Markers") + 1] == "DBC Files"
     window.show()
     window.dbc_action.trigger()
-    assert not window.dbc_dock.isHidden() and window.focusWidget() is window.dbc_panel.tree
+    assert not window.dbc_dock.isHidden() and window.dbc_dock.focusWidget() is window.dbc_panel.tree
     window.dbc_dock.hide()
     window.hide()
 
@@ -200,7 +200,7 @@ def test_a_workspace_round_trips_and_the_tree_locks_while_a_log_is_read(window, 
     _settled(window)
     path = tmp_path / "round.cantoolbox.json"
     window.save_workspace(path)
-    window._reset_workspace()
+    window.workspace_control.reset()
     assert window.dbc_assignments == []
     window.open_workspace(path)
     _settled(window)

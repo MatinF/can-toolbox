@@ -30,6 +30,7 @@ FORMAT = "can-toolbox-workspace"
 # 8: several Graphics pages (graph.pages, graph.active); files up to 7 read as one page.
 # 9 (2.9): no channel mapping (sets and per-source choices of older files are reported and ignored); a plotted
 #    DBC signal with channel -1 (AUTO_CHANNEL) follows its message to the channel its DBC decodes it on.
+#    9 (2.14): an optional "export" block names the signal definitions file and its switch; 2.13 ignores it.
 VERSION = 9
 TRACE_MODES = ("chronological", "fixed")
 # The values of ``measurement.MergeMode`` (that module needs the engine stack, this one must not).
@@ -153,6 +154,9 @@ class Workspace:
     display: TraceDisplay = TraceDisplay()
     # Whether the trace filter text is a regular expression (files before this had none: plain text).
     filter_regex: bool = False
+    # Match case and Whole word of the filter's name fragments (files before these had neither).
+    filter_case: bool = False
+    filter_word: bool = False
     # The trace's signal condition as typed ("" for none), e.g. ``EngSpeed > 3000``.
     condition: str = ""
     # The user's markers (markers read from a log are read from the file again, never saved).
@@ -161,6 +165,9 @@ class Workspace:
     pins: tuple[EventKey, ...] = ()
     # The frame the trace compares Time and Data with (``time == "reference"`` shows Δt to it).
     reference: EventKey | None = None
+    # The signal definitions of MAT signals / Dataset export and whether they are used; None: the file says nothing.
+    export_definitions: str | None = None
+    export_use_definitions: bool | None = None
     # Remarks made while reading the file (not part of the workspace itself); the window shows them.
     notes: tuple[str, ...] = field(default=(), compare=False)
     # (source path, channels) an older file chose; never applied (every channel loads). ``save_workspace`` writes
@@ -222,6 +229,27 @@ def _resolve(path: str, base: Path) -> str:
     return str(candidate if candidate.is_absolute() else (base / candidate).resolve())
 
 
+
+
+def _export_data(workspace: Workspace, base: Path) -> dict:
+    block: dict = {}
+    if workspace.export_definitions is not None:
+        block["definitions"] = _portable(workspace.export_definitions, base)
+    if workspace.export_use_definitions is not None:
+        block["use_definitions"] = workspace.export_use_definitions
+    return {"export": block} if block else {}
+
+
+def _read_export(block, base: Path) -> dict:
+    if not isinstance(block, dict):
+        raise TypeError("the export block must be an object")
+    definitions, use = block.get("definitions"), block.get("use_definitions")
+    if definitions is not None and not isinstance(definitions, str):
+        raise TypeError("the definitions file must be a path")
+    if use is not None and not isinstance(use, bool):
+        raise TypeError("use_definitions must be true or false")
+    return {"export_definitions": None if definitions is None else _resolve(definitions, base),
+            "export_use_definitions": use}
 
 
 def _markers_data(markers: MarkerSet) -> dict:
@@ -373,9 +401,13 @@ def save_workspace(path: Path, workspace: Workspace) -> Path:
             ],
         },
         "dbcs": [{"path": _portable(dbc, base), "channel": channel} for dbc, channel in workspace.dbcs],
+        **_export_data(workspace, base),
         "trace": {
             "filter": workspace.filter,
             "filter_regex": workspace.filter_regex,
+            # Written only when on, so a workspace that uses neither stays as it was.
+            **({"filter_case": True} if workspace.filter_case else {}),
+            **({"filter_word": True} if workspace.filter_word else {}),
             "condition": workspace.condition,
             "channel": workspace.channel,
             "direction": workspace.direction,
@@ -502,6 +534,15 @@ def _read_old_logs(data: dict, base: Path) -> tuple[tuple[SourceEntry, ...], tup
     return sources, tuple(notes), tuple(legacy)
 
 
+def _read_version(data: dict, name: str) -> int:
+    """The format version a file declares (0 when it says none); anything that is not a whole JSON number from 0
+    up is a damaged file, reported as a :class:`WorkspaceError` like any other."""
+    declared = data.get("version", 0)
+    if isinstance(declared, bool) or not isinstance(declared, int) or declared < 0:
+        raise WorkspaceError(f"{name} has an invalid version: {declared!r}")
+    return declared
+
+
 def load_workspace(path: Path) -> Workspace:
     path = Path(path)
     base = path.resolve().parent
@@ -511,10 +552,11 @@ def load_workspace(path: Path) -> Workspace:
         raise WorkspaceError(f"Cannot read workspace {path.name}: {exc}") from exc
     if not isinstance(data, dict) or data.get("format") != FORMAT:
         raise WorkspaceError(f"{path.name} is not a CAN Toolbox workspace")
-    if int(data.get("version", 0)) > VERSION:
+    version = _read_version(data, path.name)
+    if version > VERSION:
         raise WorkspaceError(f"{path.name} was saved by a newer CAN Toolbox (version {data.get('version')})")
     try:
-        if int(data.get("version", 0)) >= 6:
+        if version >= 6:
             sources, merge_mode, notes, legacy = _read_measurement(data, base)
         else:
             sources, notes, legacy = _read_old_logs(data, base)
@@ -534,14 +576,16 @@ def load_workspace(path: Path) -> Workspace:
             data_hex=shown.get("data", "hex") != "dec",
             symbolic=shown.get("values", "symbolic") != "numeric",
         )
-        graphics, active_graphics = _read_graphics(graph, int(data.get("version", 0)))
+        graphics, active_graphics = _read_graphics(graph, version)
         return Workspace(
             sources=sources,
             merge_mode=merge_mode,
-            bitrates=_read_bitrates(data) if int(data.get("version", 0)) >= 6 else (),
+            bitrates=_read_bitrates(data) if version >= 6 else (),
             dbcs=tuple((_resolve(str(item["path"]), base), int(item.get("channel", 0))) for item in data.get("dbcs", [])),
             filter=str(trace.get("filter", "")),
             filter_regex=bool(trace.get("filter_regex", False)),
+            filter_case=bool(trace.get("filter_case", False)),
+            filter_word=bool(trace.get("filter_word", False)),
             condition=str(trace.get("condition", "")),
             channel=int(trace.get("channel", 0)),
             direction=str(trace.get("direction", "all")),
@@ -553,12 +597,13 @@ def load_workspace(path: Path) -> Workspace:
             cursors=tuple((cursors + [0.0, 0.0])[:2]),
             measure=bool(graph.get("measure", False)),
             display=display,
-            markers=_read_markers(data["markers"]) if int(data.get("version", 0)) >= 7 and "markers" in data
+            markers=_read_markers(data["markers"]) if version >= 7 and "markers" in data
             else MarkerSet(),
             pins=_read_pins(trace["pins"], base) if "pins" in trace else (),
             reference=_read_pins([trace["reference"]], base)[0] if trace.get("reference") is not None else None,
             notes=notes,
             legacy_channels=legacy,
+            **_read_export(data.get("export", {}), base),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise WorkspaceError(f"Workspace {path.name} has an invalid entry: {exc}") from exc

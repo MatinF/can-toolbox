@@ -1,10 +1,9 @@
-"""BLF to MAT / Simulink Dataset conversion engine (Qt-free)."""
+"""Decode one cut into MAT signals or a Simulink Dataset (Qt-free)."""
 
 from __future__ import annotations
 
-import ast
-import math
-import re
+import os
+import signal
 import subprocess
 import tempfile
 import time
@@ -15,49 +14,19 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from can_toolbox.blf_mat.config import (
-    InputCanMapping,
-    InputForce,
-    MappingConfig,
-    empty_config,
-    norm,
-)
+import numpy as np
 
-# Heavy numeric packages load on the first conversion, so the window opens
-# without importing numpy or scipy.
-np: Any = None
-savemat: Any = None
-cantools: Any = None
-yaml: Any = None
+from can_toolbox.blf_mat.definition_dbc import dbc_files
+from can_toolbox.blf_mat.definitions import Definitions, norm
+from can_toolbox.blf_mat.formula import apply_signal_formula
 
-
-def load_runtime_dependencies() -> None:
-    global np, savemat, cantools, yaml
-
-    try:
-        import cantools as _cantools
-        import numpy as _np
-        import yaml as _yaml
-        from scipy.io import savemat as _savemat
-    except ImportError as exc:
-        missing = getattr(exc, "name", None) or str(exc)
-        raise RuntimeError(
-            f"Missing Python dependency: {missing}\n"
-            "Reinstall CAN Toolbox; the BLF converter needs cantools, numba, numpy, "
-            "openpyxl, scipy and PyYAML."
-        ) from exc
-
-    np = _np
-    savemat = _savemat
-    cantools = _cantools
-    yaml = _yaml
-
+NO_DBC_MESSAGE = ("MAT signals and Simulink Dataset decode CAN signals: assign a DBC file. "
+                  "Export MAT frames for raw frames.")
 
 # -----------------------------------------------------------------------------
 # Behavior
 # -----------------------------------------------------------------------------
 
-PREPEND_ZERO_TO_INPUT = True
 INPUT_ZERO_TIME_EPS = 1e-12
 MIN_FALLBACK_DURATION_S = 1.0
 
@@ -66,6 +35,11 @@ MIN_FALLBACK_DURATION_S = 1.0
 # -----------------------------------------------------------------------------
 
 _log_callback: ContextVar[Callable[[str], None] | None] = ContextVar("log_callback", default=None)
+
+
+# The export job's cancel check while ``convert`` runs: the MATLAB packaging step polls it. A context variable, not
+# a parameter, so the call chain and the functions tests replace keep their signatures.
+_cancel_check: ContextVar[Callable[[], bool] | None] = ContextVar("cancel_check", default=None)
 
 
 def log(msg: str = "") -> None:
@@ -86,64 +60,19 @@ def finish_step(started_at: float, summary: str) -> None:
     log(f"  OK | {summary} | {time.perf_counter() - started_at:.2f}s")
 
 
-def last_token(s: Any) -> str:
-    if s is None:
-        return ""
-    text = str(s).strip()
-    if not text:
-        return ""
-    parts = re.split(r"[./\\:]", text)
-    return parts[-1].strip()
-
-
-def is_valid_matlab_identifier(name: str) -> bool:
-    # MATLAB identifiers: start with a letter, then letters/digits/underscore.
-    # namelengthmax is 63 in current MATLAB releases.
-    return bool(re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,62}", name))
-
-
 def safe_default_value(dtype: str) -> float | int | bool:
-    dt = normalize_dtype(dtype)
-    if dt == "boolean":
-        return False
-    return 0
-
-
-def normalize_dtype(dtype: str) -> str:
-    dt = str(dtype or "double").strip().lower()
-    aliases = {
-        "bool": "boolean",
-        "logical": "boolean",
-        "boolean_t": "boolean",
-        "real32_t": "single",
-        "float32": "single",
-        "float": "single",
-        "real64_t": "double",
-        "float64": "double",
-        "uint8_t": "uint8",
-        "uint16_t": "uint16",
-        "uint32_t": "uint32",
-        "uint64_t": "uint64",
-        "int8_t": "int8",
-        "int16_t": "int16",
-        "int32_t": "int32",
-        "int64_t": "int64",
-    }
-    return aliases.get(dt, dt)
-
-
-_WARNED_DTYPES: set[str] = set()
+    return False if dtype == "boolean" else 0
 
 
 def cast_signal_data(values: Any, dtype: str) -> Any:
-    """Cast decoded physical values to the datatype declared by the TXT schema.
+    """Cast decoded physical values to the datatype of the element.
 
     Integer conversion intentionally rounds to nearest with halves away from
     zero, then saturates to the destination range. This is much closer to
     MATLAB numeric casts than NumPy's default truncation/wrap behavior.
     """
     arr = np.asarray(values)
-    dt = normalize_dtype(dtype)
+    dt = dtype
 
     if dt == "boolean":
         return np.asarray(arr != 0, dtype=np.bool_)
@@ -162,102 +91,43 @@ def cast_signal_data(values: Any, dtype: str) -> Any:
         "int32": np.int32,
         "int64": np.int64,
     }
-    if dt in np_type_by_name:
-        target = np_type_by_name[dt]
-        work = np.asarray(arr, dtype=np.float64)
-        work = np.nan_to_num(work, nan=0.0, posinf=0.0, neginf=0.0)
-        work = np.sign(work) * np.floor(np.abs(work) + 0.5)
-        limits = np.iinfo(target)
-        work = np.clip(work, limits.min, limits.max)
-        return work.astype(target)
-
-    if dt not in _WARNED_DTYPES:
-        _WARNED_DTYPES.add(dt)
-        log(
-            f"  [WARN DATATYPE] Unsupported pure-Python datatype '{dtype}'. "
-            "Data will be stored as double."
-        )
-    return np.asarray(arr, dtype=np.float64)
+    target = np_type_by_name[dt]
+    work = np.asarray(arr, dtype=np.float64)
+    work = np.nan_to_num(work, nan=0.0, posinf=0.0, neginf=0.0)
+    work = np.sign(work) * np.floor(np.abs(work) + 0.5)
+    limits = np.iinfo(target)
+    work = np.clip(work, limits.min, limits.max)
+    return work.astype(target)
 
 
 # -----------------------------------------------------------------------------
-# Selected inputs + YAML mapping config
+# One export
 # -----------------------------------------------------------------------------
 
 
 @dataclass
-class SelectedPaths:
-    """One conversion run: the logs (or tables already in memory) and their definitions."""
+class SignalExport:
+    """One cut, the DBCs that decode it and what the interfaces are called."""
 
-    blf_files: list[Path]
+    table: Any
     output_folder: Path
+    base_name: str
+    output_format: str = "mat"  # "mat" (plain structs) or "dataset" (needs MATLAB)
     dbc_sources: list[Path] = field(default_factory=list)
-    excel: Path | None = None
-    config: MappingConfig = field(default_factory=empty_config)
-    matlab_exe: Path | None = None
-    output_format: str = "mat"
-    # Frames the caller already holds, for example the cut the Log Viewer exports.
-    tables: dict[Path, Any] = field(default_factory=dict)
-    base_name: str = ""
-    # Write the name the caller chose, with no format token: the Log Viewer's Export.
-    # A mapping with both sides still needs two names, so those keep _input/_output.
-    plain_names: bool = False
     # DBC file -> CAN channel it was assigned to (0 or missing: every channel).
     dbc_channels: dict[str, int] = field(default_factory=dict)
+    definitions: Definitions | None = None  # None: every DBC message and signal under its DBC name
+    matlab_exe: Path | None = None
 
 
 # -----------------------------------------------------------------------------
-# Optional CAN status -> model status mapping
+# Value Map: CAN value -> model value
 # -----------------------------------------------------------------------------
 
 
-def parse_status_mapping(value: Any, label: str = "status_mapping") -> dict[float, float]:
-    """Parse a YAML mapping whose keys are CAN values and values are model values.
-
-    Example:
-        {"0": 0, "4": 1, "7": 2}
-
-    means CAN values 0/4/7 are converted back to model statuses 0/1/2.
-    Unlisted CAN values are preserved unchanged.
-    """
-    if value is None or value == "":
-        return {}
-    if not isinstance(value, dict):
-        raise RuntimeError(
-            f'{label} must be a YAML mapping, for example {{"0": 0, "4": 1, "7": 2}}.'
-        )
-
-    result: dict[float, float] = {}
-    for raw_src, raw_dst in value.items():
-        try:
-            src = float(str(raw_src).strip())
-        except (TypeError, ValueError) as exc:
-            raise RuntimeError(f"{label} contains non-numeric CAN value key: {raw_src!r}") from exc
-
-        if isinstance(raw_dst, bool):
-            dst = float(int(raw_dst))
-        else:
-            try:
-                dst = float(raw_dst)
-            except (TypeError, ValueError) as exc:
-                raise RuntimeError(
-                    f"{label}[{raw_src!r}] must map to a numeric model value, got {raw_dst!r}."
-                ) from exc
-
-        if not math.isfinite(src) or not math.isfinite(dst):
-            raise RuntimeError(
-                f"{label} only supports finite numeric values; got {raw_src!r}: {raw_dst!r}."
-            )
-        if src in result:
-            raise RuntimeError(f"{label} contains duplicate numeric CAN key {src:g}.")
-        result[src] = dst
-
-    return result
-
-
-def apply_status_mapping(
+def apply_value_map(
     values: Any,
-    status_mapping: dict[float, float],
+    value_map: dict[float, float],
     target_name: str,
 ) -> Any:
     """Convert decoded CAN status values back to model/application status values.
@@ -266,13 +136,13 @@ def apply_status_mapping(
     unchanged and logged once, which allows partial status tables when desired.
     """
     x = np.asarray(values, dtype=np.float64)
-    if x.size == 0 or not status_mapping:
+    if x.size == 0 or not value_map:
         return x
 
     result = x.copy()
     matched = np.zeros(x.shape, dtype=bool)
 
-    for can_value, model_value in status_mapping.items():
+    for can_value, model_value in value_map.items():
         mask = np.isclose(x, can_value, rtol=0.0, atol=1e-9)
         if np.any(mask):
             result[mask] = model_value
@@ -283,7 +153,7 @@ def apply_status_mapping(
         preview = ", ".join(f"{float(v):g}" for v in unmapped[:10])
         suffix = " ..." if unmapped.size > 10 else ""
         log(
-            f"  [WARN] {target_name}: status_mapping has no entry for CAN value(s): "
+            f"  [WARN] {target_name}: value_map has no entry for CAN value(s): "
             f"{preview}{suffix}; keeping original value(s)."
         )
 
@@ -291,146 +161,10 @@ def apply_status_mapping(
 
 
 # -----------------------------------------------------------------------------
-# Safe per-signal arithmetic formulas
+# DBC signals
 # -----------------------------------------------------------------------------
 
-_ALLOWED_FORMULA_BINOPS = (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Mod, ast.Pow)
-_ALLOWED_FORMULA_UNARYOPS = (ast.UAdd, ast.USub)
 
-
-def _normalize_signal_formula(formula: str) -> str:
-    """Convert shorthand such as '*1000' into a normal expression 'x*1000'."""
-    expr = str(formula or "").strip()
-    if not expr:
-        return ""
-
-    # Convenient mapping syntax:
-    #   *1000   -> x*1000
-    #   /10     -> x/10
-    #   +5      -> x+5
-    #   -2.5    -> x-2.5
-    if expr[0] in "+-*/%":
-        expr = "x" + expr
-    return expr
-
-
-def _parse_signal_formula(formula: str) -> ast.Expression:
-    expr = _normalize_signal_formula(formula)
-    if not expr:
-        raise ValueError("formula is empty")
-    try:
-        tree = ast.parse(expr, mode="eval")
-    except SyntaxError as exc:
-        raise ValueError(f"invalid formula syntax: {formula!r}") from exc
-
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Expression):
-            continue
-        if isinstance(node, ast.BinOp):
-            if not isinstance(node.op, _ALLOWED_FORMULA_BINOPS):
-                raise ValueError(f"operator is not allowed in formula: {formula!r}")
-            continue
-        if isinstance(node, ast.UnaryOp):
-            if not isinstance(node.op, _ALLOWED_FORMULA_UNARYOPS):
-                raise ValueError(f"unary operator is not allowed in formula: {formula!r}")
-            continue
-        if isinstance(node, ast.Name):
-            if node.id != "x":
-                raise ValueError(f"only variable 'x' is allowed in formula: {formula!r}")
-            continue
-        if isinstance(node, ast.Load):
-            continue
-        if isinstance(node, ast.Constant):
-            if isinstance(node.value, bool) or not isinstance(node.value, (int, float)):
-                raise ValueError(f"only numeric constants are allowed in formula: {formula!r}")
-            continue
-        if isinstance(node, _ALLOWED_FORMULA_BINOPS + _ALLOWED_FORMULA_UNARYOPS):
-            continue
-        raise ValueError(f"unsupported expression in formula {formula!r}: {type(node).__name__}")
-
-    return tree
-
-
-def validate_signal_formula(formula: str) -> None:
-    try:
-        _parse_signal_formula(formula)
-    except ValueError as exc:
-        raise RuntimeError(
-            f"Invalid signal formula {formula!r}. Supported examples: "
-            "'*1000', '/10', '+5', '-2.5', 'x*1000+5'. "
-            f"Details: {exc}"
-        ) from exc
-
-
-def _eval_signal_formula_node(node: ast.AST, x: Any) -> Any:
-    if isinstance(node, ast.Expression):
-        return _eval_signal_formula_node(node.body, x)
-    if isinstance(node, ast.Name):
-        return x
-    if isinstance(node, ast.Constant):
-        return float(node.value)
-    if isinstance(node, ast.UnaryOp):
-        value = _eval_signal_formula_node(node.operand, x)
-        if isinstance(node.op, ast.UAdd):
-            return +value
-        if isinstance(node.op, ast.USub):
-            return -value
-    if isinstance(node, ast.BinOp):
-        left = _eval_signal_formula_node(node.left, x)
-        right = _eval_signal_formula_node(node.right, x)
-        if isinstance(node.op, ast.Add):
-            return left + right
-        if isinstance(node.op, ast.Sub):
-            return left - right
-        if isinstance(node.op, ast.Mult):
-            return left * right
-        if isinstance(node.op, ast.Div):
-            return left / right
-        if isinstance(node.op, ast.Mod):
-            return left % right
-        if isinstance(node.op, ast.Pow):
-            return left**right
-    raise RuntimeError(f"Unsupported formula node: {type(node).__name__}")
-
-
-def apply_signal_formula(values: Any, formula: str, target_name: str) -> Any:
-    """Apply a validated arithmetic transform before datatype conversion."""
-    tree = _parse_signal_formula(formula)
-    x = np.asarray(values, dtype=np.float64)
-    try:
-        with np.errstate(all="ignore"):
-            result = _eval_signal_formula_node(tree, x)
-        result = np.asarray(result, dtype=np.float64)
-        if result.ndim == 0:
-            result = np.full(x.shape, float(result), dtype=np.float64)
-        else:
-            result = np.broadcast_to(result, x.shape).astype(np.float64, copy=False)
-    except Exception as exc:
-        raise RuntimeError(f"Failed to apply formula {formula!r} to {target_name}: {exc}") from exc
-
-    if not np.all(np.isfinite(result)):
-        raise RuntimeError(f"Formula {formula!r} produced NaN/Inf for {target_name}.")
-    return result
-
-
-# -----------------------------------------------------------------------------
-# TXT schema
-# -----------------------------------------------------------------------------
-
-_SCHEMA_RE = re.compile(r"^\s*([A-Za-z][A-Za-z0-9_]*)\.([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.+?)\s*$")
-
-
-def _strip_schema_inline_comment(line: str) -> str:
-    # Keep it conservative: only # is treated as an inline comment marker.
-    # Lines starting with // or % are also comments.
-    stripped = line.strip()
-    if stripped.startswith("//") or stripped.startswith("%"):
-        return ""
-    return line.split("#", 1)[0].strip()
-
-
-# -----------------------------------------------------------------------------
-# DBC loading
 # -----------------------------------------------------------------------------
 
 
@@ -458,15 +192,7 @@ def load_dbc_sources(
     sources: list[Path],
 ) -> tuple[dict[str, list[DbcCandidate]], set[str]]:
     """Load DBC files: each source is one file or a folder searched recursively."""
-    dbc_paths: list[Path] = []
-    for source in sources:
-        if source.is_file():
-            dbc_paths.append(source)
-            continue
-        dbc_paths.extend(
-            sorted(path for path in source.rglob("*") if path.is_file() and path.suffix.lower() == ".dbc")
-        )
-    dbc_paths = list(dict.fromkeys(dbc_paths))
+    dbc_paths = dbc_files(sources)
     if not dbc_paths:
         raise RuntimeError("No .dbc file found in:\n" + "\n".join(str(source) for source in sources))
 
@@ -474,9 +200,11 @@ def load_dbc_sources(
     signal_candidates: dict[str, list[DbcCandidate]] = defaultdict(list)
     all_signal_names: set[str] = set()
 
+    from can_toolbox.canlog.database import parse_dbc
+
     for p in dbc_paths:
         try:
-            db = cantools.database.load_file(str(p), strict=False)
+            db = parse_dbc(p)
             dbs.append((p, db))
         except Exception as exc:
             log(f"  [WARN] Skip DBC {p.name}: {exc}")
@@ -508,122 +236,7 @@ def load_dbc_sources(
 
 
 # -----------------------------------------------------------------------------
-# Excel mapping detector
-# -----------------------------------------------------------------------------
-
-
-def value_match_score(
-    values: Iterable[Any],
-    known_norms: set[str],
-    take_last_token: bool = False,
-) -> int:
-    hits = 0
-    for value in values:
-        if value is None:
-            continue
-        v = str(value)
-        n = norm(last_token(v) if take_last_token else v)
-        if n and n in known_norms:
-            hits += 1
-    return hits
-
-
-def apply_input_mapping_config(
-    input_interfaces: list[dict[str, Any]],
-    interface_element_to_can: dict[tuple[str, str], str],
-    signal_candidates: dict[str, list[DbcCandidate]],
-    mappings: list[InputCanMapping],
-) -> None:
-    if not mappings:
-        return
-
-    available_targets: set[tuple[str, str]] = set()
-    canonical_target_names: dict[tuple[str, str], str] = {}
-
-    for intf in input_interfaces:
-        intf_name = str(intf.get("name", ""))
-        for elem in intf.get("elements", []) or []:
-            elem_name = str(elem.get("name", ""))
-            key = (norm(intf_name), norm(elem_name))
-            available_targets.add(key)
-            canonical_target_names[key] = f"{intf_name}.{elem_name}"
-
-    log(f"  YAML CAN overrides: {len(mappings)}")
-    for mapping in mappings:
-        target = mapping.target_key
-        if target not in available_targets:
-            raise RuntimeError(
-                f"Configured input target does not exist in signal definitions:\n  {mapping.target_name}"
-            )
-
-        candidates = list(signal_candidates.get(norm(mapping.can_signal), []))
-        if not candidates:
-            raise RuntimeError(
-                "Configured CAN signal was not found in loaded DBC files:\n"
-                f"  Target     : {mapping.target_name}\n"
-                f"  CAN signal : {mapping.can_signal}"
-            )
-
-        interface_element_to_can[target] = mapping.can_signal
-        canonical_target = canonical_target_names.get(target, mapping.target_name)
-        status_text = (
-            f" | status_mapping={len(mapping.status_mapping)} entries"
-            if mapping.status_mapping
-            else ""
-        )
-        formula_text = f" | formula={mapping.formula}" if mapping.formula else ""
-        if mapping.status_mapping or mapping.formula or len(candidates) > 1:
-            log(
-                f"    {canonical_target} <- {mapping.can_signal}"
-                f"{status_text}{formula_text} | DBC candidates={len(candidates)}"
-            )
-
-
-def validate_input_forces(
-    input_interfaces: list[dict[str, Any]],
-    interface_element_to_can: dict[tuple[str, str], str],
-    forces: list[InputForce],
-) -> None:
-    """Validate constant forces. They are intentionally restricted to non-CAN inputs."""
-    if not forces:
-        return
-
-    available_targets: set[tuple[str, str]] = set()
-    canonical_target_names: dict[tuple[str, str], str] = {}
-    for intf in input_interfaces:
-        intf_name = str(intf.get("name", ""))
-        for elem in intf.get("elements", []) or []:
-            elem_name = str(elem.get("name", ""))
-            key = (norm(intf_name), norm(elem_name))
-            available_targets.add(key)
-            canonical_target_names[key] = f"{intf_name}.{elem_name}"
-
-    log(f"  Input forces: {len(forces)}")
-    for force in forces:
-        target = force.target_key
-        if target not in available_targets:
-            raise RuntimeError(
-                "Configured input force target does not exist in signal definitions:\n"
-                f"  {force.target_name}"
-            )
-
-        # Exact target CAN mapping means this input is CAN-backed. Do not silently
-        # override it because input_forces is reserved for non-CAN inputs.
-        exact_can = str(interface_element_to_can.get(target, "") or "").strip()
-        if exact_can:
-            raise RuntimeError(
-                "input_forces can only be used for inputs that are not mapped to CAN:\n"
-                f"  Target     : {force.target_name}\n"
-                f"  CAN signal : {exact_can}\n"
-                "Remove the CAN mapping or remove this input_force entry."
-            )
-
-        canonical_target = canonical_target_names.get(target, force.target_name)
-        log(f"    {canonical_target} = {force.value:g}")
-
-
-# -----------------------------------------------------------------------------
-# BLF decoding
+# Decoding
 # -----------------------------------------------------------------------------
 
 
@@ -641,60 +254,23 @@ def collapse_duplicate_times(t: Any, y: Any) -> tuple[Any, Any]:
     return t[last_indices], y[last_indices]
 
 
-def collect_can_signals(
-    interfaces: list[dict[str, Any]],
-    element_to_can: dict[str, str],
-    interface_element_to_can: dict[tuple[str, str], str],
-    skip_targets: set[tuple[str, str]] | None = None,
-) -> set[str]:
-    """Collect only CAN signals that can actually feed selected scenario elements."""
-    skip_targets = skip_targets or set()
-    signals: set[str] = set()
-    for intf in interfaces:
-        interface_name = str(intf.get("name", ""))
-        for elem in intf.get("elements", []) or []:
-            element_name = str(elem.get("name", ""))
-            target = (norm(interface_name), norm(element_name))
-            if target in skip_targets:
-                continue
-            can_signal = interface_element_to_can.get(
-                target, element_to_can.get(norm(element_name), "")
-            )
-            if can_signal:
-                signals.add(str(can_signal))
-    return signals
+def decode_key(can_signal: str, message: str = "") -> str:
+    """The name one decoded series is asked for by: the signal, inside one message when that is named."""
+    return f"{norm(message)}/{norm(can_signal)}" if message else norm(can_signal)
 
 
 def build_decode_requests(
-    can_signals: Iterable[str],
+    references: Iterable[tuple[str, str]],
     signal_candidates: dict[str, list[DbcCandidate]],
 ) -> dict[str, list[DbcCandidate]]:
+    """``(CAN signal, message or "")`` -> the DBC signals that may be it, keyed by :func:`decode_key`."""
     requests: dict[str, list[DbcCandidate]] = {}
-    for can_signal in can_signals:
-        key = norm(can_signal)
+    for can_signal, message in references:
+        key = decode_key(can_signal, message)
         if key and key not in requests:
-            requests[key] = list(signal_candidates.get(key, []))
+            requests[key] = [candidate for candidate in signal_candidates.get(norm(can_signal), [])
+                             if not message or norm(candidate.message_name) == norm(message)]
     return requests
-
-
-def warn_skipped_objects(info: Any) -> None:
-    """Name BLF content that MAT output cannot carry, such as markers or LIN frames."""
-    if info.skipped_objects or getattr(info, "markers", ()):
-        log(f"  [INFO] Not exported (non-CAN BLF objects): {info.not_converted_summary()}")
-    if info.trailing_bytes:
-        log(f"  [WARN] Ignored {info.trailing_bytes} bytes of an incomplete last BLF object")
-
-
-def decode_blf(
-    blf_path: Path,
-    requests: dict[str, list[DbcCandidate]],
-) -> tuple[dict[str, dict[str, Any]], float]:
-    """Read one BLF and decode the requested signals from it."""
-    from can_toolbox.canlog.blf import read_blf
-
-    table, info = read_blf(blf_path)
-    warn_skipped_objects(info)
-    return decode_table(table, requests)
 
 
 def decode_table(
@@ -800,7 +376,7 @@ class SideStats:
     interfaces: int = 0
     signals: int = 0
     decoded: int = 0
-    forced: int = 0
+    constants: int = 0
     defaulted: int = 0
     no_mapping: int = 0
     not_in_dbc: int = 0
@@ -809,101 +385,62 @@ class SideStats:
 
 
 def build_mat_scenario(
-    side_name: str,
-    interfaces: list[dict[str, Any]],
-    element_to_can: dict[str, str],
-    interface_element_to_can: dict[tuple[str, str], str],
+    interfaces: Iterable[Any],
     decoded: dict[str, dict[str, Any]],
     duration: float,
-    formulas_by_target: dict[tuple[str, str], str] | None = None,
-    status_mappings_by_target: dict[tuple[str, str], dict[float, float]] | None = None,
-    forces_by_target: dict[tuple[str, str], float] | None = None,
-    prepend_zero: bool = True,
+    *,
+    prepend_zero: bool,
 ) -> tuple[dict[str, Any], SideStats]:
+    """The interfaces of one side (``mapping.PlannedInterface``) filled with their samples."""
     scenario: dict[str, Any] = {}
     stats = SideStats()
-    formulas_by_target = formulas_by_target or {}
-    status_mappings_by_target = status_mappings_by_target or {}
-    forces_by_target = forces_by_target or {}
+    end = max(float(duration), 1e-9)
 
-    def lookup_can(interface_name: str, element_name: str) -> str:
-        specific = (norm(interface_name), norm(element_name))
-        if specific in interface_element_to_can:
-            return interface_element_to_can[specific]
-        return element_to_can.get(norm(element_name), "")
-
-    for intf in interfaces:
-        intf_name = str(intf.get("name", ""))
-        intf_struct: dict[str, Any] = {}
-
-        for elem in intf.get("elements", []) or []:
-            elem_name = str(elem.get("name", ""))
-
-            dtype = str(elem.get("dataType", "double") or "double")
-            target_key = (norm(intf_name), norm(elem_name))
-            target_name = f"{intf_name}.{elem_name}"
-            is_input = side_name in ("input", "SWC_INF")
-            is_forced = is_input and target_key in forces_by_target
-
+    for interface in interfaces:
+        values: dict[str, Any] = {}
+        for element in interface.elements:
+            target_name = f"{interface.name}.{element.name}"
             status = "NO_MAPPING"
             t = np.array([], dtype=np.float64)
             y = np.array([], dtype=np.float64)
 
-            if is_forced:
-                # input_forces is intentionally independent of CAN. Two ZOH samples
-                # are sufficient to hold the value over the complete simulation.
-                forced_value = float(forces_by_target[target_key])
-                t = np.asarray([0.0, max(float(duration), 1e-9)], dtype=np.float64)
-                y = np.asarray([forced_value, forced_value], dtype=np.float64)
-                status = "FORCED"
-                stats.forced += 1
+            if element.constant is not None:
+                # Two zero-order-hold samples hold the value over the complete simulation.
+                t = np.asarray([0.0, end], dtype=np.float64)
+                y = np.asarray([element.constant, element.constant], dtype=np.float64)
+                status = "CONSTANT"
+                stats.constants += 1
             else:
-                can_signal = lookup_can(intf_name, elem_name)
-                info = decoded.get(norm(can_signal)) if can_signal else None
-
-                if can_signal:
-                    if info is None:
-                        status = "NOT_IN_DBC"
-                    else:
-                        status = str(info.get("status", "NOT_IN_DBC"))
+                if element.source:
+                    info = decoded.get(element.source)
+                    status = "NOT_IN_DBC" if info is None else str(info.get("status", "NOT_IN_DBC"))
+                    if info is not None:
                         t = np.asarray(info.get("time", []), dtype=np.float64)
                         y = np.asarray(info.get("data", []), dtype=np.float64)
 
-                if (
-                    PREPEND_ZERO_TO_INPUT
-                    and prepend_zero
-                    and is_input
-                    and t.size > 0
-                    and y.size > 0
-                    and float(t[0]) > INPUT_ZERO_TIME_EPS
-                ):
-                    t = np.insert(t, 0, 0.0)
-                    y = np.insert(y, 0, 0.0)
-
-                use_default = y.size == 0
-                if use_default:
-                    default = safe_default_value(dtype)
-                    t = np.asarray([0.0, max(float(duration), 1e-9)], dtype=np.float64)
+                if y.size == 0:
+                    default = safe_default_value(element.dtype)
+                    t = np.asarray([0.0, end], dtype=np.float64)
                     y = np.asarray([default, default], dtype=np.float64)
                     stats.defaulted += 1
                 else:
                     stats.decoded += 1
+                    # Only decoded samples are transformed: the default and the 0 at t = 0 stay 0.
+                    if element.value_map:
+                        y = apply_value_map(y, dict(element.value_map), target_name)
+                    if element.formula:
+                        y = apply_signal_formula(y, element.formula, target_name)
+                    if prepend_zero and t.size > 0 and float(t[0]) > INPUT_ZERO_TIME_EPS:
+                        t = np.insert(t, 0, 0.0)
+                        y = np.insert(np.asarray(y, dtype=np.float64), 0, 0.0)
 
-                status_mapping = status_mappings_by_target.get(target_key, {})
-                if status_mapping:
-                    y = apply_status_mapping(y, status_mapping, target_name)
-
-                formula = formulas_by_target.get(target_key, "")
-                if formula:
-                    y = apply_signal_formula(y, formula, target_name)
-
-            typed_y = cast_signal_data(y, dtype).reshape(-1, 1)
-            t = np.asarray(t, dtype=np.float64).reshape(-1, 1)
+                if status == "NOT_IN_DBC":
+                    log(f"  [WARN] {target_name}: its CAN Signal or Message is not in the DBC files; it holds 0.")
 
             # Keep the leaf intentionally simple and MATLAB-readable.
-            intf_struct[elem_name] = {
-                "Time": t,
-                "Data": typed_y,
+            values[element.name] = {
+                "Time": np.asarray(t, dtype=np.float64).reshape(-1, 1),
+                "Data": cast_signal_data(y, element.dtype).reshape(-1, 1),
             }
 
             stats.signals += 1
@@ -916,8 +453,8 @@ def build_mat_scenario(
             elif status == "DECODED_AMBIGUOUS_DBC":
                 stats.ambiguous_dbc += 1
 
-        if intf_struct:
-            scenario[intf_name] = intf_struct
+        if values:
+            scenario[interface.name] = values
             stats.interfaces += 1
 
     return scenario, stats
@@ -934,6 +471,8 @@ def save_raw_scenarios_mat(
     output_scenario: dict[str, Any],
 ) -> None:
     """Write both prepared scenarios into one temporary MAT file."""
+    from scipy.io import savemat
+
     if not input_scenario and not output_scenario:
         raise RuntimeError("At least one input/output raw scenario must be non-empty.")
     savemat(
@@ -1009,25 +548,88 @@ def make_batch_dataset_packager_script(
     script_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+# A headless MATLAB packaging run that outlasts this (a license dialog, a path problem) is stopped.
+MATLAB_BATCH_TIMEOUT_S = 1800
+# How often the run is checked for a cancel request and the timeout.
+MATLAB_POLL_S = 0.2
+
+
+class PackagingCancelled(RuntimeError):
+    """The caller cancelled the export while MATLAB was packaging (``run_export`` reports it as a cancel)."""
+
+
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """Stop ``proc`` and the processes it started; MATLAB spawns children that outlive a plain kill."""
+    try:
+        if os.name == "nt":
+            result = subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True, text=True, errors="replace", check=False, timeout=30,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            # 128: the process was already gone.
+            if result.returncode not in (0, 128):
+                detail = (result.stderr or result.stdout or "").strip()
+                log(f"  [WARN] taskkill could not stop MATLAB (exit code {result.returncode}): {detail}")
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)  # the run was started as the leader of its own group
+    except (OSError, subprocess.SubprocessError) as exc:
+        log(f"  [WARN] Could not stop the MATLAB process tree: {exc}")
+    proc.kill()  # a no-op when the tree is already gone; the fallback when the tree kill failed
+
+
 def run_matlab_batch(matlab_exe: Path, script_path: Path, cwd: Path) -> None:
-    """Run one headless MATLAB process and keep successful output concise."""
+    """Run one headless MATLAB process and keep successful output concise.
+
+    The run stops, with its child processes, when the export is cancelled (``PackagingCancelled``) or after
+    ``MATLAB_BATCH_TIMEOUT_S`` (``RuntimeError``).
+    """
     cmd = [
         str(matlab_exe),
         "-batch",
         f"run('{matlab_quote(str(script_path))}')",
     ]
-    proc = subprocess.run(
+    cancelled = _cancel_check.get()
+    timeout_s = MATLAB_BATCH_TIMEOUT_S
+    proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         errors="replace",
-        check=False,
         # A windowed app would otherwise flash a console for the MATLAB process.
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        start_new_session=os.name != "nt",
     )
+    deadline = time.monotonic() + timeout_s
+    try:
+        while True:
+            if cancelled is not None and cancelled():
+                failure: RuntimeError = PackagingCancelled("MATLAB Dataset packaging was cancelled.")
+            elif time.monotonic() >= deadline:
+                failure = RuntimeError(f"MATLAB Dataset packaging timed out after {timeout_s:g} s.")
+            else:
+                try:
+                    stdout, stderr = proc.communicate(timeout=MATLAB_POLL_S)
+                except subprocess.TimeoutExpired:
+                    continue
+                break
+            _kill_process_tree(proc)
+            raise failure
+    finally:
+        # Whatever ended the run, leave no process or open pipe behind.
+        if proc.poll() is None:
+            _kill_process_tree(proc)
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            pass
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
     combined = "\n".join(
-        part.strip() for part in (proc.stdout, proc.stderr) if part and part.strip()
+        part.strip() for part in (stdout, stderr) if part and part.strip()
     )
     if proc.returncode != 0:
         if combined:
@@ -1044,7 +646,7 @@ def run_matlab_batch(matlab_exe: Path, script_path: Path, cwd: Path) -> None:
 def print_side_summary(label: str, stats: SideStats) -> None:
     log(
         f"  {label:<8} interfaces={stats.interfaces}, signals={stats.signals}, "
-        f"decoded={stats.decoded}, forced={stats.forced}, defaulted={stats.defaulted}"
+        f"decoded={stats.decoded}, constants={stats.constants}, defaulted={stats.defaulted}"
     )
     issues = []
     for name, value in (
@@ -1064,200 +666,105 @@ def print_side_summary(label: str, stats: SideStats) -> None:
 # -----------------------------------------------------------------------------
 
 
-def _convert(paths: SelectedPaths) -> int:
-    total_started = time.perf_counter()
-    log("=" * 72)
-    log(" BLF -> MAT")
-    log("=" * 72)
-
-    load_runtime_dependencies()
-    paths.output_folder.mkdir(parents=True, exist_ok=True)
-
-    log("\n[CONFIG]")
-    log(f"  Logs   : {len(paths.blf_files)} file(s)")
-    log(f"  Excel  : {paths.excel or '(none)'}")
-    log(f"  DBC    : {', '.join(str(source) for source in paths.dbc_sources) or '(none)'}")
-    log(f"  Config : {paths.config.source or '(none)'}")
-    log(f"  Output : {paths.output_folder}")
-
+def _convert(job: SignalExport) -> list[Path]:
     from .mapping import resolve_definitions
 
-    started = start_step(1, 5, "Load optional DBC definitions")
-    signal_candidates, dbc_signal_names = (
-        load_dbc_sources(paths.dbc_sources) if paths.dbc_sources else ({}, set())
-    )
+    if not job.dbc_sources:
+        raise RuntimeError(NO_DBC_MESSAGE)
+    total_started = time.perf_counter()
+    log("=" * 72)
+    log(" Signals -> MAT")
+    log("=" * 72)
+    job.output_folder.mkdir(parents=True, exist_ok=True)
+
+    log("\n[CONFIG]")
+    source = job.definitions.source if job.definitions is not None else None
+    log(f"  Definitions : {source or '(DBC names)'}")
+    log(f"  DBC         : {', '.join(str(path) for path in job.dbc_sources)}")
+    log(f"  Output      : {job.output_folder}")
+
+    started = start_step(1, 3, "Load the DBC definitions")
+    signal_candidates, dbc_signal_names = load_dbc_sources(job.dbc_sources)
     finish_step(started, f"{len(dbc_signal_names)} unique CAN signal(s)")
-    started = start_step(2, 5, "Resolve the mapping config and Excel template")
-    setup = resolve_definitions(paths.config, paths.excel, signal_candidates)
-    input_mapping_config = list(setup.mappings)
-    input_forces = list(setup.forces)
-    input_interfaces = setup.input_interfaces or []
-    output_interfaces = setup.output_interfaces or []
-    in_elem_map, in_specific_map = setup.input_elements, setup.input_specific
-    out_elem_map, out_specific_map = setup.output_elements, setup.output_specific
-    if not input_interfaces and not output_interfaces and paths.output_format == "dataset":
-        raise RuntimeError(
-            "Dataset export needs signal definitions: supply a DBC, an Excel template or a mapping config. "
-            "Export MAT frames for raw CAN frames."
-        )
 
-    apply_input_mapping_config(
-        input_interfaces=input_interfaces,
-        interface_element_to_can=in_specific_map,
-        signal_candidates=signal_candidates,
-        mappings=input_mapping_config,
-    )
-    validate_input_forces(
-        input_interfaces=input_interfaces,
-        interface_element_to_can=in_specific_map,
-        forces=input_forces,
-    )
-    finish_step(
-        started,
-        f"IN={len(input_interfaces)} interface(s), OUT={len(output_interfaces)} interface(s), "
-        f"CAN sources={len(input_mapping_config)}, constants={len(input_forces)}",
-    )
+    started = start_step(2, 3, "Decode the cut and prepare scenarios")
+    plan = resolve_definitions(job.definitions, signal_candidates)
+    requests = build_decode_requests(plan.requests, signal_candidates)
+    decoded, duration = decode_table(job.table, requests, job.dbc_channels)
+    # A model needs a value from t = 0; with DBC names only the samples stay as logged.
+    input_scenario, input_stats = build_mat_scenario(
+        plan.inputs, decoded, duration, prepend_zero=job.definitions is not None)
+    output_scenario, output_stats = build_mat_scenario(plan.outputs, decoded, duration, prepend_zero=False)
+    if not input_scenario and not output_scenario:
+        raise RuntimeError("The DBC files define no signal to export.")
+    if input_scenario and output_scenario:
+        input_mat = job.output_folder / f"{job.base_name}_input.mat"
+        output_mat = job.output_folder / f"{job.base_name}_output.mat"
+    else:
+        plain = job.output_folder / f"{job.base_name}.mat"
+        input_mat = plain if input_scenario else None
+        output_mat = plain if output_scenario else None
+    written = [path for path in (input_mat, output_mat) if path]
+    print_side_summary("Input", input_stats)
+    print_side_summary("Output", output_stats)
+    finish_step(started, "Prepared the scenarios")
 
-    input_forces_by_target = {force.target_key: force.value for force in input_forces}
-    input_formulas = {
-        mapping.target_key: mapping.formula for mapping in input_mapping_config if mapping.formula
-    }
-    input_status_mappings = {
-        mapping.target_key: mapping.status_mapping
-        for mapping in input_mapping_config
-        if mapping.status_mapping
-    }
+    if job.output_format == "mat":
+        from scipy.io import savemat
 
-    # Decode only signals that can feed selected interfaces. CAN signals replaced by
-    # input_forces are excluded completely from BLF decode work.
-    requested_signals = collect_can_signals(
-        input_interfaces,
-        in_elem_map,
-        in_specific_map,
-        skip_targets=set(input_forces_by_target),
-    )
-    requested_signals.update(collect_can_signals(output_interfaces, out_elem_map, out_specific_map))
-
-    started = start_step(3, 5, "Decode the logs and prepare scenarios")
-    decode_requests = build_decode_requests(requested_signals, signal_candidates)
-    used_names: set[str] = set()
-    packaged_files: list[tuple[Path | None, Path | None]] = []
-    frame_files: list[Path] = []
-    with tempfile.TemporaryDirectory(prefix="signal_editor_dataset_") as td:
-        workdir = Path(td)
-        jobs: list[tuple[Path, Path | None, Path | None]] = []
-        for index, blf_path in enumerate(paths.blf_files, start=1):
-            log(f"\n  [LOG {index}/{len(paths.blf_files)}] {blf_path.name}")
-            # Distinct subfolders can contain logs with identical stems.
-            stem = paths.base_name or blf_path.stem
-            if stem.lower() in used_names:
-                suffix = 2
-                while f"{stem}_{suffix}".lower() in used_names:
-                    suffix += 1
-                stem = f"{stem}_{suffix}"
-            used_names.add(stem.lower())
-            table = paths.tables.get(blf_path)
-            if paths.dbc_sources:
-                decoded, duration = (
-                    decode_table(table, decode_requests, paths.dbc_channels) if table is not None
-                    else decode_blf(blf_path, decode_requests)
-                )
-            else:
-                from .frames import export_frames, export_frames_table
-
-                frame_mat = paths.output_folder / f"{stem}.mat"
-                duration = (
-                    export_frames_table(table, frame_mat) if table is not None
-                    else export_frames(blf_path, frame_mat)
-                )
-                frame_files.append(frame_mat)
-                decoded = {}
-
-            input_scenario, input_stats = build_mat_scenario(
-                side_name="input",
-                interfaces=input_interfaces,
-                element_to_can=in_elem_map,
-                interface_element_to_can=in_specific_map,
-                decoded=decoded,
-                duration=duration,
-                formulas_by_target=input_formulas,
-                status_mappings_by_target=input_status_mappings,
-                forces_by_target=input_forces_by_target,
-                prepend_zero=bool(paths.excel or paths.config.has_interfaces),
-            )
-            output_scenario, output_stats = build_mat_scenario(
-                side_name="output",
-                interfaces=output_interfaces,
-                element_to_can=out_elem_map,
-                interface_element_to_can=out_specific_map,
-                decoded=decoded,
-                duration=duration,
-            )
-            inferred_only = bool(paths.dbc_sources) and not (
-                paths.excel or paths.config.has_interfaces or input_mapping_config or input_forces
-            )
-            if paths.plain_names and not (input_scenario and output_scenario):
-                # One scenario, so the caller's own name is enough.
-                plain = paths.output_folder / f"{stem}.mat"
-                input_mat = plain if input_scenario else None
-                output_mat = plain if output_scenario else None
-            else:
-                input_suffix = "signals" if inferred_only else "input"
-                input_mat = (
-                    paths.output_folder / f"{stem}_{input_suffix}.mat" if input_scenario else None
-                )
-                output_mat = paths.output_folder / f"{stem}_output.mat" if output_scenario else None
-            if not input_scenario and not output_scenario:
-                continue
-            if paths.output_format == "mat":
-                for target, scenario in (
-                    (input_mat, input_scenario),
-                    (output_mat, output_scenario),
-                ):
-                    if target:
-                        savemat(
-                            target,
-                            {"Scenario": scenario},
-                            do_compression=True,
-                            long_field_names=True,
-                        )
-                packaged_files.append((input_mat, output_mat))
-                print_side_summary("Input", input_stats)
-                print_side_summary("Output", output_stats)
-                continue
-            raw_mat = workdir / f"raw_{index:05d}.mat"
-            save_raw_scenarios_mat(raw_mat, input_scenario, output_scenario)
-            jobs.append((raw_mat, input_mat, output_mat))
-            packaged_files.append((input_mat, output_mat))
-            print_side_summary("Input", input_stats)
-            print_side_summary("Output", output_stats)
-        finish_step(started, f"Prepared {len(paths.blf_files)} log file(s)")
-
-        if jobs:
-            started = start_step(5, 5, "Package Dataset MAT files (one MATLAB launch)")
-            helper = workdir / "package_datasets.m"
-            make_batch_dataset_packager_script(jobs, helper)
-            run_matlab_batch(paths.matlab_exe, helper, cwd=workdir)
-            missing = [str(p) for pair in packaged_files for p in pair if p and not p.is_file()]
-            if missing:
-                raise RuntimeError(
-                    "MATLAB did not create expected MAT files:\n" + "\n".join(missing)
-                )
-            finish_step(started, f"{len(jobs)} scenario batch(es) packaged")
+        for target, scenario in ((input_mat, input_scenario), (output_mat, output_scenario)):
+            if target:
+                savemat(target, {"Scenario": scenario}, do_compression=True, long_field_names=True)
+    else:
+        _package_dataset(job, input_scenario, output_scenario, input_mat, output_mat)
 
     log("\n[SUMMARY]")
-    log(f"  Log files : {len(paths.blf_files)}")
-    log(f"  MAT files : {sum(bool(p) for pair in packaged_files for p in pair) + len(frame_files)}")
-    log(f"  Output    : {paths.output_folder}")
+    log(f"  MAT files : {len(written)}")
+    log(f"  Output    : {job.output_folder}")
     log(f"  Total     : {time.perf_counter() - total_started:.2f}s")
-    log("  MATLAB    : " + ("1 headless -batch invocation" if jobs else "not required"))
-    return 0
+    log("  MATLAB    : " + ("1 headless -batch invocation" if job.output_format == "dataset" else "not required"))
+    return written
 
 
-def convert(paths: SelectedPaths, log_callback: Callable[[str], None] | None = None) -> int:
-    """Run one conversion; ``log_callback`` receives every log line and stays local to this context."""
+def _package_dataset(job, input_scenario, output_scenario, input_mat, output_mat) -> None:
+    started = start_step(3, 3, "Package Dataset MAT files (one MATLAB launch)")
+    # ``ignore_cleanup_errors``: after a killed run, a MATLAB child may hold a file for a moment longer, and
+    # the error that stopped the run must not be replaced by a failure to delete the scratch folder.
+    with tempfile.TemporaryDirectory(prefix="signal_editor_dataset_", ignore_cleanup_errors=True) as td:
+        workdir = Path(td)
+        raw_mat = workdir / "raw.mat"
+        save_raw_scenarios_mat(raw_mat, input_scenario, output_scenario)
+        # MATLAB saves into the scratch folder; a file moves to the output folder only after a clean run,
+        # so a cancelled or timed-out run leaves nothing half written there.
+        staged_input = workdir / "staged_input.mat" if input_mat else None
+        staged_output = workdir / "staged_output.mat" if output_mat else None
+        helper = workdir / "package_datasets.m"
+        make_batch_dataset_packager_script([(raw_mat, staged_input, staged_output)], helper)
+        run_matlab_batch(job.matlab_exe, helper, cwd=workdir)
+        for staged, final in ((staged_input, input_mat), (staged_output, output_mat)):
+            if staged is not None and staged.is_file():
+                os.replace(staged, final)
+        missing = [str(path) for path in (input_mat, output_mat) if path and not path.is_file()]
+        if missing:
+            raise RuntimeError("MATLAB did not create expected MAT files:\n" + "\n".join(missing))
+    finish_step(started, "Dataset packaged")
+
+
+def convert(
+    job: SignalExport,
+    log_callback: Callable[[str], None] | None = None,
+    *,
+    cancel: Callable[[], bool] | None = None,
+) -> list[Path]:
+    """Run one export and return the files it wrote.
+
+    ``log_callback`` receives every log line and stays local to this context. ``cancel`` returns true once
+    the caller wants to stop: a running MATLAB packaging process is then killed and ``RuntimeError`` raised.
+    """
     token = _log_callback.set(log_callback)
+    cancel_token = _cancel_check.set(cancel)
     try:
-        return _convert(paths)
+        return _convert(job)
     finally:
+        _cancel_check.reset(cancel_token)
         _log_callback.reset(token)

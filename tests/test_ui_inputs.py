@@ -189,7 +189,7 @@ class GuiInputTests(unittest.TestCase):
     def test_gui_export_splits_names_and_omits_added_removed_arrows(self):
         self.assertCountEqual(
             self.tab.findChildren(QCheckBox),
-            [self.tab.chk_include_unchanged, self.tab.focus_checkbox],
+            [self.tab.chk_include_unchanged, self.tab.focus_checkbox, self.tab.routing_checkbox],
         )
         old_folder, new_folder = self.root / "old", self.root / "new"
         old_folder.mkdir()
@@ -241,16 +241,15 @@ class GuiInputTests(unittest.TestCase):
 
         def choose(dialog, accepted):
             self.assertEqual(dialog.windowTitle(), "Settings")
-            gui, report, theme, width, cursor, digits = dialog.findChildren(QComboBox)
-            self.assertEqual(digits.currentData(), "6")
-            self.assertEqual((gui.currentData(), report.currentData(), theme.currentData(),
-                              width.currentData(), cursor.currentData()),
-                             ("en", "gui", "system", "2", "2"))
+            gui, report, theme = dialog.gui_input, dialog.report_input, dialog.theme_input
+            cursor, stat = dialog.cursor_width_input, dialog.stat_digits_input
+            self.assertEqual((gui.currentData(), report.currentData(), theme.currentData(), cursor.currentData(),
+                              stat.currentData()), ("en", "gui", "system", "2", "3"))
             gui.setCurrentIndex(gui.findData("vi"))
             report.setCurrentIndex(report.findData("en"))
             theme.setCurrentIndex(theme.findData("dark"))
-            width.setCurrentIndex(width.findData("3"))
             cursor.setCurrentIndex(cursor.findData("4"))
+            stat.setCurrentIndex(stat.findData("5"))
             return QDialog.DialogCode.Accepted if accepted else QDialog.DialogCode.Rejected
 
         with patch.object(QDialog, "exec", new=lambda dialog: choose(dialog, False)):
@@ -268,8 +267,8 @@ class GuiInputTests(unittest.TestCase):
         self.assertEqual(self.settings.value("gui_language"), "vi")
         self.assertEqual(self.settings.value("report_language"), "en")
         self.assertEqual(self.settings.value("theme"), "dark")
-        self.assertEqual(self.settings.value("graph/line_width", type=int), 3)
         self.assertEqual(self.settings.value("graph/cursor_width", type=int), 4)
+        self.assertEqual(self.settings.value("graph/stat_digits", type=int), 5)
         self.assertEqual(app_theme.manager.theme.name, "dark")
         self.assertIn(app_theme.DARK.window, self.app.styleSheet())
 

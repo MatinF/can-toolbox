@@ -11,7 +11,16 @@ import pytest
 from can_toolbox.canlog import open_log
 from can_toolbox.canlog.database import ALL_CHANNELS, DbcAssignment, LogDatabase, decode_frame
 from can_toolbox.canlog.reader import LogFile, frames_from_messages
-from can_toolbox.canlog.table import FLAG_ERROR, FLAG_EXTENDED, FLAG_REMOTE, FLAG_RX, FrameTable
+from can_toolbox.canlog.table import (
+    FLAG_BRS,
+    FLAG_ERROR,
+    FLAG_ESI,
+    FLAG_EXTENDED,
+    FLAG_FD,
+    FLAG_REMOTE,
+    FLAG_RX,
+    FrameTable,
+)
 from can_toolbox.canlog.view import (
     FixedIndex,
     FrameFilter,
@@ -128,6 +137,64 @@ def test_regex_query_searches_the_message_name_and_the_id_text(dbcs):
     assert rows("") == rows("   ") == view.apply(FrameFilter()).tolist()
     # Off, the text keeps its substring syntax: a regex metacharacter is just a name fragment.
     assert view.apply(FrameFilter(FrameQuery.parse("^eng"))).tolist() == []
+
+
+def _rows(view, text: str, **options) -> list[int]:
+    return view.apply(FrameFilter(FrameQuery.parse(text, **options))).tolist()
+
+
+def test_a_name_fragment_finds_the_messages_that_carry_a_signal(dbcs):
+    view = LogView(_log(_messages()), LogDatabase.load([DbcAssignment(dbcs[0])]))
+    assert _rows(view, "rpm") == [0, 1, 3]  # a signal of Engine
+    assert _rows(view, "GEAR") == [0, 1, 3]
+    assert _rows(view, "code") == [2]  # the only signal of Diag
+    assert _rows(view, "engine") == [0, 1, 3]  # the message name still works
+    assert _rows(view, "rpm diag") == [0, 2, 1, 3]  # terms are alternatives, signal or message
+    assert _rows(view, "!rpm") == [2, 4, 5]  # an exclusion looks at signal names too
+    assert _rows(view, "door") == []  # no DBC describes it
+    assert view.database.signal_names(0x100, 1) == ("Rpm", "Gear")
+    assert view.database.signal_names(0x555, 1) == ()
+
+
+def test_a_regular_expression_is_searched_in_the_signal_names_too(dbcs):
+    view = LogView(_log(_messages()), LogDatabase.load([DbcAssignment(dbcs[0])]))
+    assert _rows(view, "^rpm$", regex=True) == [0, 1, 3]
+    assert _rows(view, "^(rpm|code)$", regex=True) == [0, 2, 1, 3]
+    assert _rows(view, "^ge", regex=True) == [0, 1, 3]
+
+
+def test_match_case_makes_a_name_fragment_case_sensitive(dbcs):
+    view = LogView(_log(_messages()), LogDatabase.load([DbcAssignment(dbcs[0])]))
+    assert _rows(view, "RPM") == [0, 1, 3]
+    assert _rows(view, "RPM", match_case=True) == []
+    assert _rows(view, "Rpm", match_case=True) == [0, 1, 3]
+    assert _rows(view, "engine", match_case=True) == []  # the name is Engine
+    assert _rows(view, "!Rpm", match_case=True) == [2, 4, 5]
+    assert _rows(view, "!rpm", match_case=True) == [0, 2, 1, 3, 4, 5]  # nothing to exclude
+    assert _rows(view, "^rpm$", regex=True, match_case=True) == []
+    assert _rows(view, "^Rpm$", regex=True, match_case=True) == [0, 1, 3]
+    assert FrameQuery.parse("Rpm", match_case=True).names == ("Rpm",)
+    assert FrameQuery.parse("Rpm").names == ("rpm",)
+
+
+def test_whole_word_matches_a_name_only_as_a_whole(dbcs):
+    view = LogView(_log(_messages()), LogDatabase.load([DbcAssignment(dbcs[0])]))
+    assert _rows(view, "eng") == [0, 1, 3]
+    assert _rows(view, "eng", whole_word=True) == []
+    assert _rows(view, "Engine", whole_word=True) == [0, 1, 3]
+    assert _rows(view, "gea", whole_word=True) == []
+    assert _rows(view, "gear", whole_word=True) == [0, 1, 3]
+    assert _rows(view, "rp|gear", regex=True, whole_word=True) == [0, 1, 3]
+    assert _rows(view, "rp", regex=True, whole_word=True) == []
+    assert _rows(view, "100", whole_word=True, match_case=True) == [0, 1, 3]  # IDs are read as before
+
+
+def test_find_steps_through_the_frames_of_a_signal_name(dbcs):
+    view = LogView(_log(_messages()), LogDatabase.load([DbcAssignment(dbcs[0])]))
+    query = FrameQuery.parse("rpm")
+    assert view.find(query, -1, True) == 0
+    assert view.find(query, 0, True) == 2  # the next frame of Engine in time order
+    assert view.find(FrameQuery.parse("RPM", match_case=True), -1, True) == -1
 
 
 def test_regex_query_with_a_bad_pattern_raises_query_error():
@@ -296,6 +363,21 @@ def test_an_exported_csv_opens_again(tmp_path):
     assert np.allclose(frames.seconds(), table.seconds(), atol=1e-6)
 
 
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ("0,nan,1,123,0,Rx,CAN,2,2,AA BB", "timestamp 'nan' is not a finite number"),
+        ("0,1,1,123,0,Rx,LIN,2,2,AA BB", "unknown frame type 'LIN'"),
+        ("0,1,1,123,0,Rx,CAN,2,2,ZZ", "non-hexadecimal number"),
+    ],
+)
+def test_a_bad_exported_csv_row_names_its_line(tmp_path, row, message):
+    path = tmp_path / "bad.csv"
+    path.write_text("Time,Timestamp,Channel,ID,Extended,Dir,Type,DLC,Length,Data\n" + row + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"line 2: {message}"):
+        open_log(path)
+
+
 def test_a_python_can_csv_opens_and_a_foreign_one_is_rejected(tmp_path):
     path = tmp_path / "theirs.csv"
     with can.CSVWriter(str(path)) as writer:
@@ -310,6 +392,73 @@ def test_a_python_can_csv_opens_and_a_foreign_one_is_rejected(tmp_path):
     stranger.write_text("a,b,c\n1,2,3\n", encoding="utf-8")
     with pytest.raises(ValueError, match="Unsupported CSV columns"):
         open_log(stranger)
+
+
+def test_a_canedge_or_cansub_csv_opens(tmp_path):
+    """The CSS Electronics CSV: semicolons, epoch seconds, BusChannel numbered like the MF4 reader."""
+    path = tmp_path / "css.csv"
+    path.write_text(
+        "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes\n"
+        "1700000000.000100;1;123;0;2;2;0;0;0;0;0;AABB\n"
+        "1700000000.500100;2;18FF0001;1;9;12;1;1;1;1;0;000102030405060708090A0B\n"
+        "1700000001.000100;1;200;0;4;4;0;0;0;0;1;\n",
+        encoding="utf-8",
+    )
+    log = open_log(path)
+    frames = log.frames
+    assert log.format == "CSV"
+    assert frames.start_time == pytest.approx(1700000000.0001)
+    assert np.allclose(frames.seconds(), [0.0, 0.5, 1.0], atol=1e-6)
+    assert frames.arbitration_id.tolist() == [0x123, 0x18FF0001, 0x200]
+    assert frames.channel.tolist() == [2, 3, 2]  # BusChannel 1 is channel 2, as the MF4 reader shows it
+    assert frames.dlc.tolist() == [2, 9, 4]
+    assert frames.flags.tolist() == [
+        FLAG_RX,
+        FLAG_EXTENDED | FLAG_FD | FLAG_BRS | FLAG_ESI,
+        FLAG_RX | FLAG_REMOTE,
+    ]
+    assert [frames.data(i) for i in range(len(frames))] == [b"\xaa\xbb", bytes(range(12)), b""]
+
+
+@pytest.mark.parametrize(
+    ("row", "message"),
+    [
+        ("1;1;123;true;2;2;0;0;0;0;0;AABB", "IDE must be 0 or 1"),
+        ("1;1;800;0;2;2;0;0;0;0;0;AABB", "ID 2048 is out of range"),
+        ("1;-1;123;0;2;2;0;0;0;0;0;AABB", "BusChannel -1 is out of range"),
+        ("1;1;123;0;99;2;0;0;0;0;0;AABB", "DLC 99 is out of range"),
+        ("nan;1;123;0;2;2;0;0;0;0;0;AABB", "timestamp 'nan' is not a finite number"),
+        ("1;1;123;0;2;2;0;1;0;0;1;", "a remote frame cannot be CAN FD"),
+        ("1;1;123;0;4;4;0;0;0;0;0;AABB", "DataLength is 4 but DataBytes holds 2"),
+    ],
+)
+def test_a_bad_canedge_row_names_its_line(tmp_path, row, message):
+    path = tmp_path / "bad.csv"
+    header = "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes"
+    path.write_text(f"{header}\n{row}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=f"line 2: {message}"):
+        open_log(path)
+
+
+def test_canedge_dlc_follows_data_length(tmp_path):
+    path = tmp_path / "dlc.csv"
+    path.write_text(
+        "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes\n"
+        "1;0;123;0;15;8;0;0;0;0;0;0001020304050607\n"
+        "2;0;123;0;8;12;0;1;0;0;0;000102030405060708090A0B\n",
+        encoding="utf-8",
+    )
+    assert open_log(path).frames.dlc.tolist() == [8, 9]
+
+
+def test_canedge_padding_past_data_length_is_dropped(tmp_path):
+    path = tmp_path / "padded.csv"
+    path.write_text(
+        "TimestampEpoch;BusChannel;ID;IDE;DLC;DataLength;Dir;EDL;BRS;ESI;RTR;DataBytes\n"
+        "1;1;123;0;2;2;0;0;0;0;0;AABB000000000000\n",
+        encoding="utf-8",
+    )
+    assert open_log(path).frames.data(0) == b"\xaa\xbb"
 
 
 def test_an_unknown_suffix_names_the_formats_that_open(tmp_path):
@@ -578,3 +727,9 @@ def test_fixed_index_from_codes_rejects_indexes_it_cannot_cover():
         FixedIndex.from_codes(times, np.asarray([0, 4]), codes, values)
     with pytest.raises(ValueError):
         FixedIndex.from_codes(times, np.asarray([0, 1]), np.asarray([0, 1, 0, 0], np.uint16), values)
+
+
+def test_a_regex_finds_the_id_text_whatever_the_case_and_the_word_option(dbcs):
+    view = LogView(_log(_messages()), LogDatabase.load([DbcAssignment(dbcs[0])]))
+    for options in ({}, {"match_case": True}, {"whole_word": True}):
+        assert len(_rows(view, "18ff", regex=True, **options)) == 1  # the extended frame 18FF0001x, by its ID text

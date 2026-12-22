@@ -133,7 +133,7 @@ def test_trace_shows_one_row_per_message_at_cursor_1(window, log_files):
     # A new log opens with cursor 1 on its last frame: every row shows its final frame.
     assert window.graph.cursor_time[0] == pytest.approx(1.0)
     assert [_cell(window, 0, c) for c in range(8)] == [
-        "0.390000", "1", "100", "Engine", "Rx", "CAN", "8", "40 1F 01 00 00 00 00 00",
+        "0.390", "1", "100", "Engine", "Rx", "CAN", "8", "40 1F 01 00 00 00 00 00",
     ]
     assert _cell(window, 2, 2) == "18FF0001x" and _cell(window, 2, 4) == "Tx" and _cell(window, 2, 1) == "2"
     assert _cell(window, 1, 3) == "Error Frame"
@@ -141,7 +141,7 @@ def test_trace_shows_one_row_per_message_at_cursor_1(window, log_files):
     assert "drive.blf" in window.file_label.text() and "1 DBC" in window.file_label.text()
 
     _move_cursor(window, 0.0)
-    assert _cell(window, 0, 0) == "0.000000" and _cell(window, 0, 7).startswith("40 1F 00")
+    assert _cell(window, 0, 0) == "0.000" and _cell(window, 0, 7).startswith("40 1F 00")
     # A message that has not appeared yet keeps its row, empty and greyed.
     assert _cell(window, 2, 2) == "18FF0001x" and _cell(window, 2, 0) == "" and _cell(window, 2, 7) == ""
     assert window.model.data(window.model.index(2, 2), Qt.ItemDataRole.ForegroundRole) is not None
@@ -227,6 +227,7 @@ def test_filters_find_and_time_display(window, log_files):
 
 def test_statistics_and_log_info(window, log_files):
     _load(window, log_files[0])
+    window.show()
     window.open_panel(window.statistics_dock)
     wait_until(lambda: window.statistics.rowCount() == 2)
     names = {window.statistics.item(r, 2).text(): r for r in range(2)}
@@ -252,9 +253,10 @@ def test_bad_file_reports_error_and_vietnamese_labels(window, tmp_path):
 
 def test_export_lives_in_tools_menu_after_the_viewer_entries(window):
     assert window.export_action not in window.file_menu.actions()
-    assert window.export_selection_action not in window.file_menu.actions()
     entries = window.tools_menu.actions()
-    assert entries[:2] == [window.export_action, window.export_selection_action]
+    # One Export: the selection is exported from the trace's right-click menu, through the same window.
+    assert entries[0] is window.export_action
+    assert entries[1] is window.dbc_lookup_action  # the DBC tools follow: Lookup here, Compare below
     assert entries[2].isSeparator() and entries[3] is window.compare_action
     assert window.export_action.shortcut().toString() == "Ctrl+E"
 
@@ -272,6 +274,7 @@ def test_graph_plots_signals_and_syncs_cursor_with_trace(window, log_files):
     tree.setCurrentItem(gear_item)
     gear_item.setSelected(True)
     window.signal_browser.add_button.click()
+    wait_until(lambda: not window.is_decoding())  # one rebuild, and one decode, for the whole selection
     assert [series.ref.signal for series in window.graph.series] == ["Rpm", "Gear"]
     window.plot_signal(rpm_item.data(0, Qt.ItemDataRole.UserRole))
     assert len(window.graph.series) == 2 and "already in the list" in window.status_label.text()
@@ -279,19 +282,19 @@ def test_graph_plots_signals_and_syncs_cursor_with_trace(window, log_files):
     # Cursor 1 drives the trace and the panel's sample-and-hold values.
     panel = window.signal_panel
     window.graph._cursors[0][0].setValue(0.01)
-    assert _cell(window, 0, 0) == "0.010000"
+    assert _cell(window, 0, 0) == "0.010"
     assert _value(panel, 0, 1) == "2000 rpm"
     assert _value(panel, 1, 1) == "Drive"
     assert _value(panel, 1, 2) == "1"  # y carries the number behind the named value
 
     window.graph._cursors[0][0].setValue(0.0251)
-    assert _cell(window, 0, 0) == "0.020000"
+    assert _cell(window, 0, 0) == "0.020"
     assert _value(panel, 1, 1) == "Park"
 
-    window.cursor2_action.setChecked(True)
+    window.cursors_action.setChecked(True)
     assert window.graph.measuring
     window.graph._cursors[1][0].setValue(0.1)
-    assert window.graph.delta_label.text() == "t1 = 0.025100 s   t2 = 0.100000 s   Δt = 0.074900 s"
+    assert window.graph.delta_label.text() == "t1 = 0.025 s   t2 = 0.100 s   Δt = 0.075 s"
     assert _value(panel, 0, 6) == "0"
     assert not panel.view.isColumnHidden(3) and not panel.view.isColumnHidden(6)
 
@@ -344,25 +347,24 @@ def test_export_dialog_validates_the_range_formats_and_name(window, log_files, t
         with pytest.raises(ValueError, match="at least one output format"):
             dialog.build()
         dialog.format_inputs["signals"].setChecked(True)
-        with pytest.raises(ValueError, match="need a DBC"):
+        with pytest.raises(ValueError, match="assigned in the viewer"):
             dialog.build()
-        dialog.config_input.setText(str(tmp_path / "missing.yaml"))
+        dialog.definitions_input.setText(str(tmp_path / "missing.yaml"))
         with pytest.raises(ValueError, match="does not exist"):
             dialog.build()
     finally:
         dialog.deleteLater()
 
 
-def test_export_dialog_warns_until_definitions_are_given(window, log_files, tmp_path):
+def test_signal_formats_need_an_assigned_dbc(window, log_files, tmp_path):
     _load(window, log_files[0])
     dialog = _dialog(window, tmp_path)
     try:
         assert dialog.export_button.isEnabled() and not dialog.error_label.text()
         dialog.format_inputs["dataset"].setChecked(True)
-        assert "need a DBC" in dialog.error_label.text()
-        dialog.config_input.setText(str(tmp_path / "mapping.yaml"))
-        assert not dialog.error_label.text()
-        assert dialog.upgrade_button.isEnabled()
+        assert "assigned in the viewer" in dialog.error_label.text() and not dialog.export_button.isEnabled()
+        dialog.format_inputs["dataset"].setChecked(False)
+        assert dialog.export_button.isEnabled() and not dialog.error_label.text()
         for box in dialog.format_inputs.values():
             box.setChecked(False)
         assert not dialog.export_button.isEnabled()
@@ -409,36 +411,121 @@ def test_export_can_be_cancelled(window, log_files, tmp_path):
     job = dialog.build()
     dialog.deleteLater()
     window.start_export(job)
-    window._cancel_load()
+    window.source_control.cancel_load()
     wait_until(lambda: not window.is_busy())
     assert not list(tmp_path.glob("cancel*.tmp"))
 
 
-def test_excel_template_and_upgraded_config_are_written(window, log_files, tmp_path, monkeypatch):
+def test_export_example_writes_the_assigned_dbcs_and_fills_the_field(window, log_files, tmp_path, monkeypatch):
     from PySide6.QtWidgets import QFileDialog
 
-    from can_toolbox.blf_mat.config import load_config
+    from can_toolbox.blf_mat.definitions import load_definitions
+
+    _load(window, log_files[0])
+    dialog = _dialog(window, tmp_path, dbc_paths=((log_files[1], 0),), use_definitions=False)
+    try:
+        assert not dialog.definitions_input.isEnabled() and not dialog.browse_button.isEnabled()
+        # The suffix of the chosen kind is added to a name typed without one.
+        monkeypatch.setattr(QFileDialog, "getSaveFileName",
+                            lambda *args, **kwargs: (str(tmp_path / "mine"), "CSV (*.csv)"))
+        dialog.example_button.click()
+        written = tmp_path / "mine.csv"
+        assert dialog.definitions_input.text() == str(written) and dialog.use_input.isChecked()
+        assert dialog.definitions_input.isEnabled()
+        interfaces = load_definitions(written).interfaces
+        assert "Engine" in [interface.name for interface in interfaces]
+    finally:
+        dialog.deleteLater()
+
+
+def test_unknown_names_are_asked_about_before_the_export(window, log_files, tmp_path, monkeypatch):
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    _load(window, log_files[0])
+    definitions = tmp_path / "defs.csv"
+    definitions.write_text("Side,Interface,Data Element,CAN Signal\noutput,Bus,Typo,NoSuch\n", encoding="utf-8")
+    dialog = _dialog(window, tmp_path, dbc_paths=((log_files[1], 0),), definitions=str(definitions))
+    asked = []
+    try:
+        for key, box in dialog.format_inputs.items():
+            box.setChecked(key == "signals")
+        monkeypatch.setattr(ExportDialog, "_ask_unknown", lambda _self, check: asked.append(check) and False)
+        dialog._accept()
+        assert [item.element for item in asked[0].unknown] == ["Typo"]
+        assert dialog.job is None and dialog.error_label.text() == "Nothing was exported."
+        monkeypatch.setattr(ExportDialog, "_ask_unknown", lambda _self, check: True)
+        dialog._accept()
+        assert dialog.job.accept_unknown and dialog.job.definitions == definitions
+    finally:
+        dialog.deleteLater()
+
+
+def test_the_unknown_names_box_lists_them_and_defaults_to_cancel(window, log_files, tmp_path, monkeypatch):
+    from PySide6.QtWidgets import QMessageBox
+
+    from can_toolbox.blf_mat.definition_dbc import DefinitionCheck, UnknownReference
 
     _load(window, log_files[0])
     dialog = _dialog(window, tmp_path)
-    try:
-        template = tmp_path / "mapping_template.xlsx"
-        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(template), ""))
-        dialog.template_button.click()
-        assert template.is_file() and dialog.excel_input.text() == str(template)
+    seen = []
 
-        legacy = tmp_path / "legacy.yaml"
-        legacy.write_text(
-            "input_forces:\n- {interface: Inputs, element: Enable, value: 1}\n", encoding="utf-8"
-        )
-        dialog.config_input.setText(str(legacy))
-        upgraded = tmp_path / "legacy_v2.yaml"
-        monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args, **kwargs: (str(upgraded), ""))
-        dialog.upgrade_button.click()
-        assert load_config(upgraded).version == 2
-        assert dialog.config_input.text() == str(upgraded)
+    def run(box):
+        seen.append((box.text(), box.informativeText(), box.defaultButton().text()))
+        return 0
+
+    monkeypatch.setattr(QMessageBox, "exec", run)
+    try:
+        check = DefinitionCheck((UnknownReference("output", "Bus", "Typo", "NoSuch", "", "signal"),), ("bad.dbc",))
+        assert dialog._ask_unknown(check) is False
+        text, listed, default = seen[0]
+        assert "1" in text and "Bus.Typo" in listed and "NoSuch" in listed and "bad.dbc" in listed
+        assert default == "Cancel"
     finally:
         dialog.deleteLater()
+
+
+def test_a_definitions_file_that_cannot_be_read_stops_in_the_dialog(window, log_files, tmp_path):
+    _load(window, log_files[0])
+    definitions = tmp_path / "defs.csv"
+    definitions.write_text("Interface,Data Element\nBus,A\n", encoding="utf-8")
+    dialog = _dialog(window, tmp_path, dbc_paths=((log_files[1], 0),), definitions=str(definitions))
+    try:
+        dialog.format_inputs["signals"].setChecked(True)
+        dialog._accept()
+        assert dialog.job is None and "Side" in dialog.error_label.text()
+        dialog.use_input.setChecked(False)  # DBC names only: the file is kept and not read
+        dialog._accept()
+        assert dialog.job.definitions == definitions and not dialog.job.use_definitions
+    finally:
+        dialog.deleteLater()
+
+
+def test_the_definitions_file_is_kept_in_the_window_and_the_workspace(window, log_files, tmp_path, monkeypatch):
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    _load(window, log_files[0])
+    definitions = tmp_path / "defs.csv"
+    definitions.write_text("Side,Interface,Data Element\ninput,Bus,A\n", encoding="utf-8")
+
+    from PySide6.QtWidgets import QDialog
+
+    def export_with_definitions(dialog):
+        dialog.definitions_input.setText(str(definitions))
+        dialog._accept()
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(ExportDialog, "exec", export_with_definitions)
+    monkeypatch.setattr(type(window), "start_export", lambda *args: None)
+    window.export_log(window.logs.current)
+    assert window.export_definitions == str(definitions) and window.export_use_definitions
+    target = tmp_path / "run.cantoolbox.json"
+    window.export_use_definitions = False
+    assert window.workspace_control.save(target)
+    assert window.workspace_control.new()
+    assert window.export_definitions == "" and window.export_use_definitions
+    window.workspace_control.open(target)
+    wait_until(lambda: not window.is_busy())
+    assert window.export_definitions == str(definitions) and not window.export_use_definitions
 
 
 def test_workspace_restores_log_dbcs_trace_settings_and_plots(app, window, legacy, log_files, tmp_path):
@@ -468,13 +555,13 @@ def test_workspace_restores_log_dbcs_trace_settings_and_plots(app, window, legac
         assert [series.ref.signal for series in other.graph.series] == ["Gear"]
         assert [entry.ref.signal for entry in other.signals.entries()] == ["Gear"]
         assert other.graph.cursor_time == [0.05, 0.2] and other.graph.measuring
-        assert other.cursor2_action.isChecked()
+        assert other.cursors_action.isChecked()
 
         missing = tmp_path / "missing.cantoolbox.json"
         missing.write_text(saved.read_text(encoding="utf-8").replace("drive.blf", "gone.blf"), encoding="utf-8")
         other.open_workspace(missing)
         assert "not found" in other.status_label.text()
-        assert other._workspace_path == missing  # it opens, with the log listed as missing
+        assert other.workspace_control.path == missing  # it opens, with the log listed as missing
         assert [item.name for item in other.logs.missing] == ["gone.blf"]
     finally:
         other.wait_for_workers()
@@ -491,15 +578,25 @@ def test_default_screen_is_graphics_and_trace(window):
     assert window.graph_tabs.currentWidget() is window.graph_splitter
     assert window.graph_splitter.widget(0) is window.signal_panel
     assert window.graph_splitter.widget(1) is window.graph
-    assert not window.browser_window.isVisible()
-    assert not window.trace_dock.isHidden() and not window.graph.toolbar.isHidden()
-    # The filter bar belongs to the trace dock, not to the window
+    assert not window.browser_dock.isVisible()
+    assert window.trace_dock.isVisible() and not window.graph.toolbar.isHidden()
+    # The trace is a dock of the main window, with its filter bar
+    assert not window.trace_dock.isFloating() and window.trace_dock.widget() is window.trace_panel
     assert window.filters.isAncestorOf(window.filters.search_input)
     assert window.trace_panel.isAncestorOf(window.filters)
-    assert window.trace_dock.widget() is window.trace_panel
+    assert window.trace_dock.isAncestorOf(window.trace)
     hidden = {"Statistics": window.statistics_dock, "Log Info": window.info_dock}
     menu = {action.text(): action for action in window.view_menu.actions() if action.text()}
     assert {"Trace", *hidden} <= set(menu)
+    assert menu["Trace"].isCheckable() and menu["Trace"].isChecked()
+    menu["Trace"].trigger()
+    assert not window.trace_dock.isVisible() and not menu["Trace"].isChecked()
+    menu["Trace"].trigger()
+    assert window.trace_dock.isVisible() and menu["Trace"].isChecked()
+    window.trace_dock.close()  # its own close button: the View action follows
+    assert not menu["Trace"].isChecked()
+    window.find_action.trigger()  # Find in Trace brings the trace back
+    assert window.trace_dock.isVisible() and menu["Trace"].isChecked()
     for title, dock in hidden.items():
         assert dock.isHidden(), f"{title} should start hidden"
         menu[title].trigger()
@@ -509,19 +606,16 @@ def test_default_screen_is_graphics_and_trace(window):
     window.hide()
 
 
-def test_panels_open_as_their_own_window_from_the_trace(window, log_files):
+def test_panels_open_in_place_from_the_trace(window, log_files):
     _load(window, log_files[0])
     window.show()
     panel = window.open_panel(window.statistics_dock)
     assert panel is window.statistics_dock
-    assert not panel.isHidden() and panel.isFloating()
-    window.statistics_dock.setFloating(False)
-    window.open_panel(window.statistics_dock)  # a docked panel the user kept stays docked
-    assert not window.statistics_dock.isFloating()
+    assert not panel.isHidden() and panel.isFloating()  # a panel opens as a window of its own
 
     window.signal_search_action.trigger()
-    assert window.browser_window.isVisible() and window.browser_window.widget is window.signal_browser
-    window.browser_window.close()
+    assert window.browser_dock.isVisible() and window.browser_dock.widget() is window.signal_browser
+    window.browser_dock.close()
     window.hide()
 
 
@@ -549,9 +643,9 @@ def test_fit_x_covers_the_log_and_fit_y_follows_the_visible_window(window, log_f
     window.zoom_out_action.trigger()
     assert (window.graph.x_range()[1] - window.graph.x_range()[0]) == pytest.approx(high - low, rel=0.01)
 
-    window.cursor1_action.setChecked(False)
+    window.cursor_action.setChecked(False)
     assert not window.graph._cursors[0][0].isVisible()
-    window.cursor1_action.setChecked(True)
+    window.cursor_action.setChecked(True)
     assert window.graph._cursors[0][0].isVisible()
     window.hide()
 
@@ -566,13 +660,13 @@ def test_switching_a_cursor_on_brings_it_to_the_middle_of_the_view(window, log_f
     low, high = window.graph.x_range()
     centre = (low + high) / 2
 
-    window.cursor1_action.setChecked(False)
-    window.cursor1_action.setChecked(True)
+    window.cursor_action.setChecked(False)
+    window.cursor_action.setChecked(True)
     assert window.graph.cursor_time[0] == pytest.approx(centre)
     # The trace follows the cursor the way it follows a drag.
-    assert _cell(window, 0, 0) == "0.390000"
+    assert _cell(window, 0, 0) == "0.390"
 
-    window.cursor2_action.setChecked(True)
+    window.cursors_action.setChecked(True)
     assert window.graph.cursor_time[1] == pytest.approx(centre + (high - low) / 10)
     assert window.graph.cursor_time[1] != window.graph.cursor_time[0]
     window.hide()
@@ -670,11 +764,11 @@ def test_window_layout_is_remembered(app, settings, legacy):
 
 
 def test_a_docked_panel_stays_docked_when_it_is_reopened(window):
-    """Only a panel the user has never placed opens as its own window."""
+    """Opening a panel never floats it."""
     window.show()
     panel = window.open_panel(window.statistics_dock)
-    assert panel.isFloating()
-    panel.setFloating(False)
+    panel.setFloating(False)  # docked by the user: panels open floating at first
+    assert not panel.isFloating()
     panel.hide()
     window.open_panel(window.statistics_dock)
     assert not panel.isHidden() and not panel.isFloating()
@@ -688,28 +782,6 @@ def test_a_workspace_cannot_be_saved_while_a_log_is_loading(window, log_files):
     assert window.is_busy() and not window.save_workspace_action.isEnabled()
     # The action comes back with the rest of the controls, once the load reports in.
     wait_until(lambda: not window.is_busy() and window.save_workspace_action.isEnabled())
-
-
-def test_a_mapping_file_beside_the_app_counts_as_definitions(window, log_files, tmp_path, monkeypatch):
-    """The engine falls back to signal_mapping.* beside the app, so the dialog must too."""
-    from can_toolbox.blf_mat import options as blf_options
-
-    _load(window, log_files[0])
-    beside = tmp_path / "app"
-    beside.mkdir()
-    (beside / "signal_mapping.yaml").write_text(
-        "input_forces:\n- {interface: Inputs, element: Enable, value: 1}\n", encoding="utf-8"
-    )
-    monkeypatch.setattr(blf_options, "application_directory", lambda: beside)
-    dialog = _dialog(window, tmp_path)
-    try:
-        dialog.format_inputs["signals"].setChecked(True)
-        assert not dialog.error_label.text()
-        job = dialog.build()
-        assert "signals" in job.formats and job.config_path is None
-        assert str(beside) in dialog.config_input.placeholderText()
-    finally:
-        dialog.deleteLater()
 
 
 def test_file_menu_lists_recent_logs_and_drops_missing_ones(window, log_files, tmp_path):
@@ -743,7 +815,7 @@ def test_graph_toolbar_holds_the_window_actions_and_its_own(window, log_files):
     names = [action.property("iconName") for action in graph.toolbar.actions() if action.property("iconName")]
     # Fit, Fit X and Fit Y are pressed often: three buttons, no drop-down.
     assert names == ["fit", "fit-x", "fit-y", "zoom-in", "zoom-out", "cursor-1", "cursor-2", "prev-change",
-                     "next-change", "samples", "remove-plot", "clear-graph"]
+                     "next-change", "samples", "remove-plot"]
     assert not hasattr(graph, "fit_button")
     assert graph.toolbar.actions()[:3] == [window.fit_action, window.fit_x_action, window.fit_y_action]
     assert [action.text() for action in graph.image_button.menu().actions()] == ["Save Image…", "Copy Image"]
@@ -807,7 +879,7 @@ def test_lane_is_named_on_its_axis_with_the_full_name_as_tooltip(window, log_fil
     assert plot.titleLabel.text == ""  # no title row: the lane is short
     axis = plot.getAxis("left")
     assert axis.labelText == ""  # the name is drawn by the axis itself, not by a pyqtgraph label
-    assert axis.name_text == "Rpm [rpm]"
+    assert axis.name_text == "Rpm" and axis.unit_shown == "[rpm]"
     assert axis.toolTip() == "Rpm (Engine, CAN 1) [rpm]"
 
 
@@ -994,7 +1066,7 @@ def test_a_batch_dropped_while_loading_keeps_its_order(window, log_files, tmp_pa
         names.append(str(path))
     window.open_log(str(log_files[0]))  # busy from here
     window.open_logs(names)
-    assert window._queue == names
+    assert window.source_control.reads.queue == names
     wait_until(lambda: not window.is_busy() and len(window.logs) == 3)
     assert [entry.name for entry in window.logs] == ["drive.blf", "queued0.blf", "queued1.blf"]
 
@@ -1107,10 +1179,10 @@ def test_graph_marks_samples_and_dashes_the_missed_ones(window, gappy_log, monke
     assert markers.xData.tolist() == pytest.approx([0.05, 0.06, 0.07, 0.08, 0.09, 0.15, 0.16, 0.17, 0.18, 0.19, 0.2])
 
     # Too dense to read: no markers; switched off: none either, and the choice is kept.
-    monkeypatch.setattr(graphics, "MIN_SAMPLE_SPACING_PX", 10_000)
+    monkeypatch.setattr(graphics, "SAMPLE_GAP_FACTOR", 10_000)
     graph._refresh_lanes()
     assert len(markers.xData if markers.xData is not None else []) == 0
-    monkeypatch.setattr(graphics, "MIN_SAMPLE_SPACING_PX", 4)
+    monkeypatch.setattr(graphics, "SAMPLE_GAP_FACTOR", 2)
     graph.samples_action.trigger()
     assert not graph.show_samples() and len(markers.xData if markers.xData is not None else []) == 0
     assert window._settings.value("graph/show_samples", type=bool) is False
@@ -1132,7 +1204,7 @@ def test_dragged_cursor_snaps_to_samples_unless_shift_is_held(window, log_files,
     line.moving = True  # what a mouse drag sets
     line.setValue(0.0251)
     assert graph.cursor_time[0] == pytest.approx(0.03) and line.value() == pytest.approx(0.03)
-    assert _cell(window, 0, 0) == "0.030000"  # the trace shows the Engine frame at 0.03 s
+    assert _cell(window, 0, 0) == "0.030"  # the trace shows the Engine frame at 0.03 s
 
     monkeypatch.setattr(graphics.QApplication, "keyboardModifiers",
                         staticmethod(lambda: Qt.KeyboardModifier.ShiftModifier))
@@ -1152,7 +1224,7 @@ def test_dragged_cursor_snaps_to_samples_unless_shift_is_held(window, log_files,
     assert graph.cursor_time[0] == pytest.approx(0.02)
     graph.next_sample_action.trigger()
     assert graph.cursor_time[0] == pytest.approx(0.03)
-    assert _cell(window, 0, 0) == "0.030000"
+    assert _cell(window, 0, 0) == "0.030"
     graph.prev_sample_action.trigger()
     assert graph.cursor_time[0] == pytest.approx(0.02)
 
@@ -1165,7 +1237,6 @@ def test_dragged_cursor_snaps_to_samples_unless_shift_is_held(window, log_files,
 
 
 def test_snapping_never_pulls_a_cursor_off_screen_or_onto_the_other(window, log_files):
-    from PySide6.QtTest import QTest
 
     window.show()
     _load(window, log_files[0])
@@ -1185,22 +1256,24 @@ def test_snapping_never_pulls_a_cursor_off_screen_or_onto_the_other(window, log_
     # Cursor 2 lands beside cursor 1, never on the same sample.
     graph._plots[0].setXRange(0.0, 0.01, padding=0)
     graph.set_cursor(0.0)
-    window.cursor2_action.setChecked(True)
+    window.cursors_action.setChecked(True)
     assert graph.cursor_time[1] != graph.cursor_time[0]
-    window.cursor2_action.setChecked(False)
+    window.cursor_action.setChecked(True)  # 2 Cursors off by choosing Cursor again
 
     # Real arrow keys on the plot step cursor 1; a hidden cursor stays put.
     graph._plots[0].setXRange(0.0, 0.4, padding=0)
     graph.set_cursor(0.1)
     graph.set_focus_ref(graph.series[0].ref)
-    window.activateWindow()
-    graph.canvas.setFocus()
-    QTest.keyClick(graph.canvas, Qt.Key.Key_Right)
+    # The arrow keys are the sample actions' shortcuts; Log Info comes up after the load and an offscreen window
+    # cannot be made the active one again, so the actions are run instead of key presses.
+    assert graph.next_sample_action.shortcut().toString() == "Right"
+    assert graph.prev_sample_action.shortcut().toString() == "Left"
+    graph.next_sample_action.trigger()
     assert graph.cursor_time[0] == pytest.approx(0.11)
-    QTest.keyClick(graph.canvas, Qt.Key.Key_Left)
-    QTest.keyClick(graph.canvas, Qt.Key.Key_Left)
+    graph.prev_sample_action.trigger()
+    graph.prev_sample_action.trigger()
     assert graph.cursor_time[0] == pytest.approx(0.09)
-    window.cursor1_action.setChecked(False)
+    window.cursor_action.setChecked(False)
     assert not graph.step_sample(forward=True) and graph.cursor_time[0] == pytest.approx(0.09)
 
 
@@ -1236,7 +1309,7 @@ def test_a_dbc_assigned_after_opening_does_not_read_the_log_again(window, log_fi
     assert {entry.channel for entry in window.source.catalog()} == set()
     _scope_dbc(window, log_files, 1)
     window.apply_databases()
-    wait_until(lambda: not window.is_busy() and not window.is_decoding())
+    wait_until(lambda: window.dbc_worker is None and not window.is_busy() and not window.is_decoding())
     assert window.logs.active.log is log
     assert len(window.view.frames) == 81
     assert [assignment.channel for assignment in window.view.database.assignments] == [1]
@@ -1378,8 +1451,8 @@ def test_a_dbc_change_during_a_load_reaches_that_log(window, log_files):
     _scope_dbc(window, log_files, 2)
     window.open_log(str(log_files[0]))
     window.open_logs([str(log_files[0])])
-    assert window._queue.count(str(log_files[0])) == 1
-    window._queue.clear()
+    assert window.source_control.reads.queue.count(str(log_files[0])) == 1
+    window.source_control.reads.queue.clear()
     _scope_dbc(window, log_files, 0)
     wait_until(lambda: not window.is_busy() and window.view is not None and len(window.view.frames) == 81)
     assert [assignment.channel for assignment in window.view.database.assignments] == [0]
@@ -1452,8 +1525,8 @@ def test_the_trace_switches_between_chronological_and_fixed_position(window, log
     assert window._fixed is None
     assert window.model.top_count() == window.model.rowCount() == 81
     assert "81 shown" in window.status_label.text()
-    assert [_cell(window, 0, c) for c in (0, 2, 3)] == ["0.000000", "100", "Engine"]
-    assert [_cell(window, 1, c) for c in (0, 2, 3)] == ["0.005000", "18FF0001x", ""]
+    assert [_cell(window, 0, c) for c in (0, 2, 3)] == ["0.000", "100", "Engine"]
+    assert [_cell(window, 1, c) for c in (0, 2, 3)] == ["0.005", "18FF0001x", ""]
     assert _cell(window, 80, 3) == "Error Frame"
     # Cursor 1 starts on the last frame, and the trace selects it.
     assert _selected(window) == (80, -1)
@@ -1718,7 +1791,7 @@ def test_go_to_time_dialog_error_is_translated(window, log_files):
 
 def test_go_to_time_is_a_ctrl_g_action_in_the_view_menu(window, log_files):
     action = window.go_to_time_action
-    assert action.shortcut().toString() == "Ctrl+G" and action in window.view_menu.actions()
+    assert action.shortcut().toString() == "Ctrl+G" and action in window.find_menu.actions()
     assert action.text() == "Go to Time…"
     assert not action.isEnabled()  # no log yet
     _load(window, log_files[0])
@@ -1750,8 +1823,8 @@ def test_go_to_time_moves_cursor_1_and_the_fixed_position_trace(window, log_file
     _answer_go_to(monkeypatch, "0.0251")
     window.go_to_time_action.trigger()
     assert window.graph.cursor_time[0] == pytest.approx(0.0251)
-    assert _cell(window, 0, 0) == "0.020000"  # every row shows its newest frame at or before the cursor
-    assert window.graph.delta_label.text() == "t1 = 0.025100 s"
+    assert _cell(window, 0, 0) == "0.020"  # every row shows its newest frame at or before the cursor
+    assert window.graph.delta_label.text() == "t1 = 0.025 s"
 
 
 def test_go_to_time_selects_the_frame_at_or_before_the_time_in_chronological_mode(window, log_files, monkeypatch):
@@ -1770,11 +1843,11 @@ def test_go_to_time_shows_cursor_1_again_and_updates_the_signal_values(window, l
 
     _load(window, log_files[0])
     window.plot_signal(SignalRef(1, 0x100, "Engine", "Gear"))
-    window.cursor_mode_one_action.trigger()  # hides cursor 1
-    assert not window.cursor1_action.isChecked()
+    window.cursor_action.trigger()  # switches Cursor off
+    assert not window.cursor_action.isChecked()
     _answer_go_to(monkeypatch, "0.0251")
     window.go_to_time_action.trigger()
-    assert window.cursor1_action.isChecked() and window.graph.cursor_mode() == "one"
+    assert window.cursor_action.isChecked() and window.graph.cursor_mode() == "one"
     assert _value(window.signal_panel, 0, 1) == "Park"  # frame 2 at 20 ms: Gear = 0
     _answer_go_to(monkeypatch, "0.035")
     window.go_to_time_action.trigger()
@@ -1815,7 +1888,7 @@ def ask(window, monkeypatch):
         return answers.answer
 
     monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
-    monkeypatch.setattr(window, "_ask_save_changes", fake_ask)
+    monkeypatch.setattr(window.workspace_control, "ask_save_changes", fake_ask)
     yield answers
     monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "0")  # so the fixture can close the window quietly
 
@@ -1861,7 +1934,7 @@ def test_opening_a_workspace_leaves_the_window_clean(app, window, legacy, log_fi
         assert not other.is_dirty()
         other.open_workspace(saved)
         wait_until(lambda: other.view is not None and not other.is_busy() and other.graph.series)
-        assert not other.is_dirty() and other._workspace_path == saved
+        assert not other.is_dirty() and other.workspace_control.path == saved
         other.graph.set_cursor(0.1)
         assert not other.is_dirty()
     finally:
@@ -1885,7 +1958,7 @@ def test_new_workspace_empties_the_session(window, log_files, ask, tmp_path):
     assert window.filters.search_input.text() == "" and window.filters.direction() == "all"
     assert window.filters.mode() == "fixed" and window.filters.time_mode() == "relative"
     assert window.graph.cursor_time == [0.0, 0.0] and not window.graph.measuring
-    assert window._workspace_path is None and not window.is_dirty()
+    assert window.workspace_control.path is None and not window.is_dirty()
     assert window.file_label.text().startswith("No log loaded") and "New workspace" in window.status_label.text()
 
 
@@ -1909,7 +1982,7 @@ def test_new_workspace_asks_before_dropping_changes(window, log_files, ask, tmp_
 
     # Save with a known file writes it directly, no dialog.
     _fill_workspace(window, log_files)
-    window._workspace_path = target
+    window.workspace_control.path = target
     target.unlink()
     monkeypatch.setattr(QFileDialog, "getSaveFileName",
                         staticmethod(lambda *_args, **_kwargs: pytest.fail("Save As must not open")))
@@ -1924,6 +1997,19 @@ def test_new_workspace_asks_before_dropping_changes(window, log_files, ask, tmp_
 def test_an_empty_window_without_a_file_never_asks(window, ask):
     window.filters.search_input.setText("engine")  # dirty by the numbers, but nothing worth saving
     assert window.new_workspace() and ask.asked == 0
+
+
+def test_a_signal_list_left_after_closing_the_log_is_not_dropped_without_asking(window, log_files, ask):
+    from PySide6.QtWidgets import QMessageBox
+
+    _fill_workspace(window, log_files)
+    window.close_logs(list(window.logs))
+    wait_until(lambda: not window.is_busy())
+    assert window.view is None and len(window.signals) == 1
+    before = ask.asked
+    assert not window.new_workspace() and ask.asked == before + 1 and len(window.signals) == 1  # cancelled
+    ask.answer = QMessageBox.StandardButton.Discard
+    assert window.new_workspace() and not len(window.signals)
 
 
 def test_opening_a_workspace_asks_before_replacing_unsaved_changes(window, log_files, ask, tmp_path):
@@ -1957,7 +2043,7 @@ def test_closing_the_window_asks_before_dropping_unsaved_changes(window, log_fil
 
 
 def test_the_save_question_stays_off_when_the_environment_says_so(window, log_files, monkeypatch):
-    monkeypatch.setattr(window, "_ask_save_changes", lambda: pytest.fail("must not ask"))
+    monkeypatch.setattr(window.workspace_control, "ask_save_changes", lambda: pytest.fail("must not ask"))
     monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "0")
     _fill_workspace(window, log_files)
     assert window.is_dirty() and window.confirm_discard_workspace()
@@ -2011,26 +2097,136 @@ def test_new_workspace_restores_the_default_display(window, log_files):
     assert window.model.display == TraceDisplay() and window._display_actions[("data_hex", True)].isChecked()
 
 
-def test_the_timestamp_decimals_come_from_settings(app, settings, legacy, log_files):
+def test_the_timestamp_decimals_default_to_three_and_come_from_settings(app, settings, legacy, log_files):
     from can_toolbox.ui.settings_dialog import TIME_DIGITS_KEY
 
-    settings.setValue(TIME_DIGITS_KEY, 3)
+    viewer = MainWindow(settings, legacy=legacy)
+    try:
+        assert viewer.model.time_digits == 3 and viewer._time_digits_actions[3].isChecked()
+    finally:
+        viewer.close()
+        viewer.deleteLater()
+    settings.setValue(TIME_DIGITS_KEY, 9)
     viewer = MainWindow(settings, legacy=legacy)
     try:
         _load(viewer, log_files[0])
-        assert viewer.model.time_digits == 3
-        assert len(viewer.model.index(0, 0).data().split(".")[1]) == 3
-        settings.setValue(TIME_DIGITS_KEY, 9)
-        viewer.apply_graph_settings()
+        assert viewer.model.time_digits == 9
         assert len(viewer.model.index(0, 0).data().split(".")[1]) == 9
         settings.setValue(TIME_DIGITS_KEY, 5)  # not a choice: the default applies
-        viewer.apply_graph_settings()
-        assert viewer.model.time_digits == 6
+        fresh = MainWindow(settings, legacy=legacy)
+        assert fresh.model.time_digits == 3
+        fresh.close()
+        fresh.deleteLater()
     finally:
         viewer.wait_for_workers()
         viewer.close()
         viewer.deleteLater()
         app.processEvents()
+
+
+def _save_settings(window, monkeypatch, **choices):
+    """Open Settings, pick ``choices`` (combo name -> value) and press Save."""
+    from PySide6.QtWidgets import QDialog
+
+    from can_toolbox.ui.settings_dialog import SettingsDialog
+
+    def accept(dialog):
+        for name, value in choices.items():
+            combo = getattr(dialog, name)
+            index = combo.findData(value)
+            assert index >= 0, (name, value)
+            combo.setCurrentIndex(index)
+        return QDialog.DialogCode.Accepted
+
+    monkeypatch.setattr(SettingsDialog, "exec", accept)
+    window.settings_action.trigger()
+
+
+def test_settings_apply_the_trace_and_graph_options_to_the_open_window(window, log_files, monkeypatch):
+    from can_toolbox.ui.settings_dialog import LINE_WIDTH_KEY, TIME_DIGITS_KEY
+
+    _load(window, log_files[0])
+    window.new_graphics_action.trigger()
+    assert len(window.pages.pages) == 2
+    _save_settings(window, monkeypatch, time_digits_input="9", line_width_input="3",
+                   id_format_input="dec", values_input="numeric")
+    assert window.model.time_digits == 9 and window.pinned_panel.model.time_digits == 9
+    assert [page.graph.time_digits() for page in window.pages.pages] == [9, 9]
+    assert [page.graph.line_width() for page in window.pages.pages] == [3, 3]
+    assert window._settings.value(TIME_DIGITS_KEY, type=int) == 9
+    assert window._settings.value(LINE_WIDTH_KEY, type=int) == 3
+    display = window.model.display
+    assert not display.id_hex and display.data_hex and not display.symbolic
+    assert window.pinned_panel.model.display == display
+    assert window._display_actions[("id_hex", False)].isChecked()  # the trace's right-click menu agrees
+    # What the trace menu chose is what Settings shows next, and Save leaves it alone.
+    window._display_actions[("data_hex", False)].trigger()
+    _save_settings(window, monkeypatch)
+    assert not window.model.display.data_hex and not window.model.display.id_hex
+
+
+def test_cancelling_settings_changes_nothing(window, log_files, monkeypatch):
+    from PySide6.QtWidgets import QDialog
+
+    from can_toolbox.ui.settings_dialog import LINE_WIDTH_KEY, TIME_DIGITS_KEY, SettingsDialog
+
+    _load(window, log_files[0])
+    display, width = window.model.display, window.graph.line_width()
+
+    def change_and_cancel(dialog):
+        dialog.id_format_input.setCurrentIndex(dialog.id_format_input.findData("dec"))
+        dialog.line_width_input.setCurrentIndex(dialog.line_width_input.findData("4"))
+        dialog.time_digits_input.setCurrentIndex(dialog.time_digits_input.findData("9"))
+        return QDialog.DialogCode.Rejected
+
+    monkeypatch.setattr(SettingsDialog, "exec", change_and_cancel)
+    window.settings_action.trigger()
+    assert window.model.display == display and window.graph.line_width() == width
+    assert window.model.time_digits == 3 and window._time_digits_actions[3].isChecked()
+    assert not window._settings.contains(LINE_WIDTH_KEY) and not window._settings.contains(TIME_DIGITS_KEY)
+
+
+def _titles(menu):
+    return [action.text() for action in menu.actions() if not action.isSeparator()]
+
+
+def test_the_view_menu_holds_commands_and_the_options_are_in_settings(window):
+    assert _titles(window.view_menu) == [
+        "Trace", "Logs", "Markers", "DBC Files", "Statistics", "Log Info", "Signal Browser",
+        "Expand All", "Collapse All", "Cursor", "2 Cursors", "Default All Y", "Find", "Marker Actions",
+    ]
+    assert _titles(window.find_menu) == ["Find in Trace", "Find Next", "Find Previous", "Go to Time…"]
+    assert _titles(window.marker_menu) == ["New Marker…", "Add Marker at Cursor", "Next Marker", "Previous Marker"]
+    assert window.signal_browser_action.isCheckable() and not window.signal_browser_action.isChecked()
+    assert window.signal_browser_action.icon().isNull()  # an icon would hide the tick
+
+
+def test_signal_browser_is_ticked_like_the_other_panels(window, log_files):
+    window.show()
+    window.signal_browser_action.trigger()
+    assert window.browser_dock.isVisible() and window.signal_browser_action.isChecked()
+    window.browser_dock.close()
+    assert not window.signal_browser_action.isChecked()
+    window.open_log(str(log_files[0]))
+    # A panel can be shown or hidden while a log loads, this one like the others.
+    assert window.is_busy() and window.signal_browser_action.isEnabled()
+    wait_until(lambda: not window.is_busy())
+    window.hide()
+
+
+def test_add_logs_and_add_folder_are_beside_open_log_in_the_file_menu(window):
+    assert _titles(window.file_menu)[:3] == ["Open Log…", "Add Logs…", "Add Folder…"]
+    assert window.add_logs_action not in window.measurement_menu.actions()
+    assert window.add_folder_action not in window.measurement_menu.actions()
+
+
+def test_the_command_search_still_finds_the_options(window, log_files):
+    _load(window, log_files[0])
+    items = {(item.label, item.hint.split("    ")[0]): item for item in window.command_items()}
+    assert ("Dec", "Trace ▸ Display ▸ ID") in items and ("Dec", "Trace ▸ Display ▸ Data") in items
+    items[("3 px", "Settings ▸ Line Width")].run()
+    assert window.graph.line_width() == 3
+    assert any(path == "Settings ▸ Timestamp Decimals" for _title, path in items)
 
 
 # -- copy and export selection ------------------------------------------------------
@@ -2058,7 +2254,7 @@ def test_ctrl_c_copies_the_selected_rows_with_a_header(window, log_files):
     QTest.keyClick(window.trace, Qt.Key.Key_C, Qt.KeyboardModifier.ControlModifier)
     lines = QApplication.clipboard().text().split("\n")
     assert lines[0] == "Time\tChn\tID\tName\tDir\tType\tDLC\tData"
-    assert lines[1].split("\t")[:4] == ["0.000000", "1", "100", "Engine"]
+    assert lines[1].split("\t")[:4] == ["0.000", "1", "100", "Engine"]
     assert lines[2].split("\t")[3] == "Rpm" and lines[3].split("\t")[3] == "Gear"  # signal rows are copied too
     assert lines[4].split("\t")[2] == "18FF0001x" and len(lines) == 5
     assert "Copied 4 rows" in window.status_label.text()
@@ -2156,7 +2352,7 @@ def test_a_workspace_with_missing_logs_never_overwrites_the_previous_file(window
     save_workspace(broken, Workspace(sources=(SourceEntry(str(tmp_path / "gone.blf")),), filter="abc"))
     window.open_workspace(broken)
     assert "not found" in window.status_label.text()
-    assert window._workspace_path == broken and not window.is_dirty()  # it opened: Save goes to b, not a
+    assert window.workspace_control.path == broken and not window.is_dirty()  # it opened: Save goes to b, not a
     assert window.filters.search_input.text() == "abc"
     assert window.confirm_discard_workspace() is True
     assert first.read_text(encoding="utf-8") == saved
@@ -2165,10 +2361,10 @@ def test_a_workspace_with_missing_logs_never_overwrites_the_previous_file(window
 def test_nothing_is_saved_while_a_workspace_is_still_loading(window, log_files, monkeypatch):
     monkeypatch.setenv("CAN_TOOLBOX_SAVE_PROMPT", "1")
     _load(window, log_files[0])
-    window._pending_workspace = object()
-    monkeypatch.setattr(window, "_ask_save_changes", lambda: pytest.fail("a half-loaded state is not offered"))
+    window.workspace_control.pending = object()
+    monkeypatch.setattr(window.workspace_control, "ask_save_changes", lambda: pytest.fail("a half-loaded state is not offered"))
     assert window.confirm_discard_workspace() is True
-    window._pending_workspace = None
+    window.workspace_control.pending = None
 
 
 def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
@@ -2183,7 +2379,7 @@ def test_the_regex_toggle_is_part_of_the_workspace(window, log_files, tmp_path):
     window.filters.regex_button.setChecked(False)
     assert window.is_dirty()
     window.open_workspace(tmp_path / "r.cantoolbox.json")
-    wait_until(lambda: window._pending_workspace is None and not window.is_busy())
+    wait_until(lambda: window.workspace_control.pending is None and not window.is_busy())
     assert window.filters.regex_button.isChecked() and window.filters.search_input.text() == "^(Engine|Brake)"
     assert load_workspace(tmp_path / "r.cantoolbox.json").filter_regex is True
     assert not window.is_dirty()
@@ -2256,6 +2452,87 @@ def test_a_signal_stored_on_two_channels_is_restored_once_and_follows(window, lo
     _load(window, log_files[0])
     pinned = [PlottedSignal(SignalRef(channel, 0x100, "Engine", "Rpm")) for channel in (1, 2)]
     workspace = replace(window.current_workspace(), graphics=(GraphicsPage(signals=tuple(pinned)),))
-    window._restore_view_settings(workspace)
+    window.workspace_control.restore_view_settings(workspace)
     assert [entry.ref for entry in window.signals.entries()] == [SignalRef(1, 0x100, "Engine", "Rpm").follow()]
     assert "was stored for several channels" in window.info.toPlainText()
+
+
+def test_a_workspace_page_with_more_than_twenty_signals_ticks_the_first_twenty(window, log_files):
+    from dataclasses import replace
+
+    from can_toolbox.canlog.refs import SignalRef
+    from can_toolbox.canlog.workspace import GraphicsPage, PlottedSignal, SignalGroup
+    from can_toolbox.ui.logview.signal_set import MAX_SIGNALS
+
+    _load(window, log_files[0])
+    loose = tuple(PlottedSignal(SignalRef(1, 0x100, "Engine", f"S{number}")) for number in range(3))
+    grouped = tuple(PlottedSignal(SignalRef(1, 0x100, "Engine", f"G{number}")) for number in range(22))
+    late = SignalGroup("Late", (PlottedSignal(SignalRef(1, 0x100, "Engine", "Late")),))
+    page = GraphicsPage(groups=(SignalGroup("First", grouped), late), signals=loose)
+    workspace = replace(window.current_workspace(), graphics=(page,))
+    rebuilds = []
+    window.signals.changed.connect(lambda: rebuilds.append(True))
+    window.workspace_control.restore_view_settings(workspace)
+    assert len(rebuilds) <= 2, "one rebuild for the page (and one for plot mode), not one per signal"
+    names = [entry.ref.signal for entry in window.signals.entries()]
+    assert names == [f"G{number}" for number in range(22)] + ["Late", "S0", "S1", "S2"]  # all of them listed
+    assert [entry.ref.signal for entry in window.signals.visible_entries()] == names[:MAX_SIGNALS]
+    assert [entry.visible for entry in window.signals.entries()] == [True] * MAX_SIGNALS + [False] * 6
+    assert [group.name for group in window.signals.groups] == ["First", "Late"]
+    assert "was stored for several channels" not in window.info.toPlainText()
+
+
+def test_export_asks_before_replacing_a_file(window, log_files, tmp_path, monkeypatch):
+    from can_toolbox.ui.logview.export_dialog import ExportDialog
+
+    _load(window, log_files[0])
+    old = tmp_path / "cut.csv"
+    old.write_text("old", encoding="ascii")
+    dialog = _dialog(window, tmp_path)
+    try:
+        for key, box in dialog.format_inputs.items():
+            box.setChecked(key == "csv")
+        monkeypatch.setattr(ExportDialog, "_confirm_replace", lambda _self, _paths: False)
+        dialog._accept()
+        assert dialog.job is None and dialog.error_label.text() == "Nothing was exported."
+        monkeypatch.setattr(ExportDialog, "_confirm_replace", lambda _self, _paths: True)
+        dialog._accept()
+        assert dialog.job.overwrite
+        assert old.read_text(encoding="ascii") == "old"  # the dialog writes nothing itself
+    finally:
+        dialog.deleteLater()
+
+
+def test_open_folder_link_follows_the_last_export(window, log_files, tmp_path, monkeypatch):
+    from PySide6.QtGui import QDesktopServices
+
+    from can_toolbox.canlog.export import JobResult
+
+    opened = []
+    monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()))
+    assert window.open_folder_button.isHidden()
+    window._engine_log = []
+    window._on_exported(JobResult(1, (tmp_path / "cut.csv",), ()))
+    assert not window.open_folder_button.isHidden()
+    window.open_folder_button.click()
+    assert opened == [tmp_path.as_posix()]
+    _load(window, log_files[0])
+    assert window.open_folder_button.isHidden()
+
+
+def test_signals_past_twenty_are_listed_unticked_and_the_window_says_so(window, log_files):
+    from can_toolbox.canlog.refs import SignalRef
+    from can_toolbox.ui.logview.signal_set import MAX_SIGNALS
+
+    _load(window, log_files[0])
+    for number in range(MAX_SIGNALS):
+        window.signals.add(SignalRef(1, 0x100, "Engine", f"S{number}"))
+    window._set_status("Ready")
+    extra = window.signals.add(SignalRef(1, 0x100, "Engine", "Extra"))
+    assert extra is not None and not extra.visible and len(window.signals) == MAX_SIGNALS + 1
+    assert "at most 20 signals" in window.status_label.text()
+    assert "at most 20 signals" in window.graph.delta_label.text()
+    wait_until(lambda: window.decode_worker is None or not window.decode_worker.isRunning())
+    QApplication.processEvents()
+    assert "at most 20 signals" in window.graph.delta_label.text(), "a finished decode wiped the warning"
+    assert extra.ref not in window.logs.current.series and extra.ref not in window._decode_queue

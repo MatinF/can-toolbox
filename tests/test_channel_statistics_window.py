@@ -28,6 +28,7 @@ COLUMNS = ("Chn", "Frames", "Frames/s avg", "Frames/s max (1 s)", "Errors", "Rem
 
 
 def _show_channels(window) -> None:
+    window.show()  # a docked panel is visible only with its window
     window.open_panel(window.statistics_dock)
     window.statistics_tabs.setCurrentWidget(window.channel_panel)
     wait_until(lambda: window.channel_statistics.rowCount() > 0 and window.channel_worker is not None
@@ -99,6 +100,7 @@ def test_the_trace_filter_does_not_change_the_channels_tab(window, log_files):
 
 def test_the_tab_is_not_computed_while_it_is_hidden(window, log_files):
     _load(window, log_files[0])
+    window.show()
     window.open_panel(window.statistics_dock)
     window.statistics_tabs.setCurrentWidget(window.statistics)
     window.set_bitrates({1: Bitrate(500_000)})
@@ -261,3 +263,42 @@ def test_closing_the_last_log_empties_the_channels_tab(window, log_files):
     window.close_logs(list(window.logs))
     wait_until(lambda: window.view is None and not window.is_busy())
     assert window.channel_statistics.rowCount() == 0
+
+
+def test_closing_the_last_log_empties_both_tables_even_when_a_count_is_still_running(window, log_files, monkeypatch):
+    import threading
+
+    from PySide6.QtWidgets import QApplication
+
+    from can_toolbox.canlog import busstats
+    from can_toolbox.canlog.view import LogView
+
+    gate = threading.Event()
+    real_channels, real_messages = busstats.channel_statistics, LogView.statistics
+
+    def channels(*args, **kwargs):
+        gate.wait(30)
+        return real_channels(*args, **kwargs)
+
+    def messages(self):
+        gate.wait(30)
+        return real_messages(self)
+
+    monkeypatch.setattr(busstats, "channel_statistics", channels)
+    monkeypatch.setattr(LogView, "statistics", messages)
+    window.show()
+    window.open_panel(window.statistics_dock)
+    window.statistics_tabs.setCurrentWidget(window.channel_panel)
+    _load(window, log_files[0])
+    window._refresh_statistics()
+    wait_until(lambda: window.channel_worker is not None and window.stats_worker is not None)
+    workers = (window.channel_worker, window.stats_worker)
+
+    window.close_logs(list(window.logs))  # both counts are still waiting for the gate
+    assert window.channel_worker is None and window.stats_worker is None
+    gate.set()
+    for worker in workers:
+        worker.wait(10000)
+    for _ in range(3):
+        QApplication.processEvents()
+    assert window.statistics.rowCount() == 0 and window.channel_statistics.rowCount() == 0
